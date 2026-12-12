@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="#211f1d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2 -2 44 44" fill="#211f1d">
   <path id="leaf" d="M19 19h-9a9 9 0 1 1 9-9Z"/>
   <use href="#leaf" transform="rotate(90 20 20)"/>
   <use href="#leaf" transform="rotate(180 20 20)"/>

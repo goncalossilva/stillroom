@@ -176,7 +176,7 @@ function renderFrames() {
   if (!data.frames.length) {
     const { cadence, times } = data.settings;
     return `<section class="setup">
-      <div class="frame-screen"><div class="mat"><img src="/static/frame-study.svg" alt="" width="640" height="480"></div></div>
+      <div class="frame-screen portrait"><div class="mat"><img src="/static/frame-study.svg" alt="" width="480" height="640"></div></div>
       <div><p class="caption">BLOOMIN8 Canvas</p><h1>Add your first frame</h1>
         <p>Wake your Canvas and connect it to the same network as Stillroom. Keep it awake while you pair it.</p>
         <div class="actions">${button('Discover', 'discover', { primary: true })}${button('Add by IP', 'frame-add')}</div>
