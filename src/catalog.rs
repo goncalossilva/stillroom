@@ -233,7 +233,16 @@ fn unlabel(c: &Connection, input: &Value) -> Result<(), String> {
         )
         .optional()
         .map_err(db_error)?;
-    if let Some(name) = previous {
+    if exists(
+        c,
+        "SELECT EXISTS(SELECT 1 FROM regions WHERE id = ?1 AND model = 'manual')",
+        id,
+    )? {
+        c.execute("DELETE FROM rejections WHERE region_id = ?1", [id])
+            .map_err(db_error)?;
+        c.execute("DELETE FROM regions WHERE id = ?1", [id])
+            .map_err(db_error)?;
+    } else if let Some(name) = previous {
         reject_name(c, id, &name)?;
     }
     Ok(())
@@ -378,7 +387,7 @@ fn read_regions(c: &Connection, photo_id: &str) -> rusqlite::Result<Vec<Value>> 
         "SELECT r.id, r.kind, r.x, r.y, r.w, r.h, l.name,
             CASE WHEN NOT EXISTS (SELECT 1 FROM rejections j
                 WHERE j.region_id = r.id AND j.name = r.suggested_name COLLATE NOCASE)
-                THEN r.suggested_name END
+                THEN r.suggested_name END, r.model = 'manual'
          FROM regions r LEFT JOIN labels l ON l.region_id = r.id WHERE r.photo_id = ?1
          ORDER BY r.y, r.x, r.id",
     )?;
@@ -391,6 +400,7 @@ fn read_regions(c: &Connection, photo_id: &str) -> rusqlite::Result<Vec<Value>> 
                 "w": row.get::<_, f64>(4)?, "h": row.get::<_, f64>(5)?,
                 "label": row.get::<_, Option<String>>(6)?,
                 "suggested_name": row.get::<_, Option<String>>(7)?,
+                "manual": row.get::<_, bool>(8)?,
             }))
         })?
         .collect()
@@ -746,6 +756,11 @@ mod tests {
             assert!(regions[0]["suggested_name"].is_null());
             assert_eq!(regions[1]["label"], "Pip");
         }
+        assert_eq!(regions[1]["manual"], true);
+        mutate(&c, &json!({"op":"unlabel", "region_id":regions[1]["id"]}))?;
+        let remaining = read_regions(&c, "cat")?;
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0]["id"], "detected");
         Ok(())
     }
 

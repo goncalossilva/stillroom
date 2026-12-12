@@ -347,7 +347,7 @@ function openPhoto(photo, focusAction, focusId) {
     <div class="region-stage"><div class="region-board"><img src="${thumbUrl(photo.id)}" alt="Photo being annotated"></div></div>
     <p class="alert image-unavailable" role="status" hidden>The photo preview is unavailable. Existing labels and themes can still be edited.</p>
     <section><div class="section-head"><div><h3>People & cats</h3><p class="help">Each label applies to one region, not the whole photo.</p></div>${button('Draw a region', 'region-draw', { id: photo.id, compact: true, icon: 'plus' })}</div>
-    ${regions.length ? `<ol class="item-list">${regions.map((region, index) => `<li><div><h3>${index + 1}. ${html(kindLabel(region.kind))}${region.label ? ` · ${html(region.label)}` : ''}</h3><p class="help">${region.label ? 'Confirmed label' : region.suggested_name ? `Suggested: ${html(region.suggested_name)}` : 'No label yet'}</p></div><div class="actions">${!region.label && region.suggested_name ? button('Confirm', 'suggestion-confirm', { id: region.id, compact: true, primary: true }) + button('Reject', 'suggestion-reject', { id: region.id, compact: true }) : ''}${button(region.label ? 'Rename' : 'Label', 'region-label', { id: region.id, compact: true })}${region.label ? button('Remove label', 'region-unlabel', { id: region.id, compact: true, extra: `aria-label="Remove label ${html(region.label)} from region ${index + 1}"` }) : ''}</div></li>`).join('')}</ol>` : '<p class="help">No regions have been labeled or detected yet.</p>'}</section>
+    ${regions.length ? `<ol class="item-list">${regions.map(renderRegion).join('')}</ol>` : '<p class="help">No regions have been labeled or detected yet.</p>'}</section>
     <section><div class="section-head"><div><h3>Photo themes</h3><p class="help">Check a theme to assign it. Uncheck a suggested theme to reject it.</p></div></div>
     ${themes.length ? `<ul class="item-list">${themes.map(theme => {
       const assignment = assignedThemes.find(item => item.name === theme.name);
@@ -375,6 +375,16 @@ function openPhoto(photo, focusAction, focusId) {
       });
     });
   }
+}
+
+function renderRegion(region, index) {
+  const { id, kind, label, suggested_name: suggestion, manual } = region;
+  const remove = manual ? `Remove region ${index + 1}` : `Remove label ${html(label)} from region ${index + 1}`;
+  return `<li><div><h3>${index + 1}. ${html(kindLabel(kind))}${label ? ` · ${html(label)}` : ''}</h3>
+    <p class="help">${label ? 'Confirmed label' : suggestion ? `Suggested: ${html(suggestion)}` : 'No label yet'}</p></div>
+    <div class="actions">${!label && suggestion ? button('Confirm', 'suggestion-confirm', { id, compact: true, primary: true }) + button('Reject', 'suggestion-reject', { id, compact: true }) : ''}
+    ${button(label ? 'Rename' : 'Label', 'region-label', { id, compact: true })}
+    ${manual || label ? button(manual ? 'Remove region' : 'Remove label', 'region-unlabel', { id, compact: true, extra: `aria-label="${remove}"` }) : ''}</div></li>`;
 }
 
 function savePhotoTheme(photoId, name, enabled, success) {
@@ -807,8 +817,9 @@ function dispatch(control) {
     }
     case 'region-unlabel': {
       const { photo: owner, region } = regionData(id);
-      return region?.label && run(control, () => save('unlabel', { region_id: region.id }, 'Name removed from region.', {
-        photoId: owner.id, focusAction: 'region-label', focusId: region.id,
+      if (!region || (!region.label && !region.manual)) return;
+      return run(control, () => save('unlabel', { region_id: id }, region.manual ? 'Region removed.' : 'Name removed from region.', {
+        photoId: owner.id, focusAction: region.manual ? 'region-draw' : 'region-label', focusId: region.manual ? owner.id : id,
       }), photoError);
     }
     case 'suggestion-confirm':
