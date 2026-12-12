@@ -61,9 +61,9 @@ class Analyzer:
         self.opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
         cv2.setNumThreads(CPU_THREADS)
 
-    def image_vector(self, source: Path) -> Vector:
+    def image_vector(self, jpeg: bytes) -> Vector:
         # Use the upright JPEG derivative; LiteRT-LM handles decoding, resizing and patchification.
-        return self._embed(litert_lm.Content.ImageFile(str(source)))
+        return self._embed(litert_lm.Content.ImageBytes(jpeg))
 
     def release_image_models(self) -> None:
         for name in ("pet", "yolox", "yunet", "sface"):

@@ -11,6 +11,8 @@ use uuid::Uuid;
 use crate::timestamps::stamp;
 use crate::{catalog, device, selection};
 
+mod photos;
+pub use photos::photo_ids;
 mod protocol;
 pub use protocol::{image, pull, signal};
 #[cfg(test)]
@@ -49,6 +51,7 @@ pub fn action(path: &Path, origin: &str, input: &Value) -> Result<Value> {
     match input["op"].as_str() {
         Some("discover") => return device::discover(),
         Some("frame_add") => return add_frame(path, origin, input),
+        Some("photo_delete") => return photos::delete(path, &input["ids"]).map_err(message),
         _ => {}
     }
     transact(path, |tx| {
@@ -98,17 +101,18 @@ fn frame_list(c: &Connection) -> rusqlite::Result<Vec<Value>> {
          FROM frames f JOIN plans p ON p.frame_id=f.id ORDER BY f.name,f.id"
     )?;
     let mut history = c.prepare(
-        "SELECT photo_id,offered_at,confirmed FROM deliveries
-         WHERE rowid IN (SELECT rowid FROM deliveries WHERE frame_id=?1 AND photo_id IS NOT NULL
+        "SELECT CASE WHEN p.available THEN d.photo_id END, d.offered_at, d.confirmed
+         FROM deliveries d JOIN photos p ON p.id=d.photo_id
+         WHERE d.rowid IN (SELECT rowid FROM deliveries WHERE frame_id=?1 AND photo_id IS NOT NULL
                          ORDER BY offered_at DESC,rowid DESC LIMIT 8)
-            OR rowid = (SELECT rowid FROM deliveries WHERE frame_id=?1 AND photo_id IS NOT NULL AND confirmed=1
+            OR d.rowid = (SELECT rowid FROM deliveries WHERE frame_id=?1 AND photo_id IS NOT NULL AND confirmed=1
                         ORDER BY offered_at DESC,rowid DESC LIMIT 1)
-         ORDER BY offered_at DESC,rowid DESC"
+         ORDER BY d.offered_at DESC,d.rowid DESC"
     )?;
     query.query_map([], |r| {
         let id: String = r.get(0)?;
         let history = history.query_map([&id], |entry| Ok(json!({
-            "photo_id": entry.get::<_,String>(0)?, "offered_at": entry.get::<_,String>(1)?,
+            "photo_id": entry.get::<_,Option<String>>(0)?, "offered_at": entry.get::<_,String>(1)?,
             "confirmed": entry.get::<_,Option<bool>>(2)?
         })))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(json!({

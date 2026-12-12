@@ -159,7 +159,7 @@ fn render_image(db: &Path, filename: &str) -> StoreResult<PathBuf> {
     let c = connect(db)?;
     let (source, width, height, orientation): (String, u32, u32, String) = c.query_row(
         "SELECT p.source,d.width,d.height,d.orientation FROM deliveries d JOIN photos p ON d.photo_id=p.id
-         WHERE filename=? AND expires_at>? AND p.available AND NOT p.excluded",
+         WHERE d.filename=? AND d.expires_at>? AND p.available AND NOT p.excluded",
         params![filename,stamp(Timestamp::now())],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
     ).optional()?.ok_or("Unknown image")?;
     let out = db
@@ -176,7 +176,7 @@ fn render_image(db: &Path, filename: &str) -> StoreResult<PathBuf> {
     )?;
     Ok(out)
 }
-fn valid_file(file: &str) -> bool {
+pub(super) fn valid_file(file: &str) -> bool {
     file.len() == 38
         && (file.ends_with("_P.jpg") || file.ends_with("_L.jpg"))
         && file.as_bytes()[..32].iter().all(u8::is_ascii_hexdigit)

@@ -13,13 +13,16 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use laravel::http::middleware::HandleCors;
-use laravel::prelude::{Application, ToSpan};
+use laravel::prelude::Application;
 
 laravel::db::migrations!(fn migrations = "database/migrations");
 
-fn database_path() -> PathBuf {
+fn data_dir() -> PathBuf {
     PathBuf::from(env::var_os("DATA_DIR").unwrap_or_else(|| "/data".into()))
-        .join("stillroom.sqlite3")
+}
+
+fn database_path() -> PathBuf {
+    data_dir().join("stillroom.sqlite3")
 }
 
 fn main() -> ExitCode {
@@ -56,8 +59,10 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         .with_env("CACHE_STORE", "database")
         .with_migrations(migrations())
         .booted(move |_| async move {
-            if serving || working {
-                // Fail before accepting requests/work if the deploy skipped `migrate --force`.
+            if serving {
+                // Resume any unfinished analysis, including libraries imported before uploads.
+                jobs::enqueue().await?;
+            } else if working {
                 laravel::db::table("jobs").exists().await?;
             }
             Ok(())
@@ -80,12 +85,6 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
                     .api(web::dashboard_routes)
                     .routes(web::public_routes)
                     .health("/up");
-            })
-            .with_ticks(|ticks, _| {
-                ticks
-                    .every(15.minutes(), jobs::enqueue)
-                    .name("reconcile-photo-library")
-                    .immediately();
             });
     }
     Ok(app.run())

@@ -4,17 +4,12 @@ CREATE TABLE IF NOT EXISTS config (
 );
 INSERT OR IGNORE INTO config VALUES (1, 'Europe/Lisbon', 1, '["09:00"]');
 
--- Paths are observations about a mount; human annotations belong to stable content IDs.
+-- The ID is the original upload's SHA-256, independent of its display name.
 CREATE TABLE IF NOT EXISTS photos (
-    id TEXT PRIMARY KEY, captured_at TEXT, width INTEGER NOT NULL, height INTEGER NOT NULL,
+    id TEXT PRIMARY KEY, filename TEXT, captured_at TEXT, width INTEGER NOT NULL, height INTEGER NOT NULL,
     available INTEGER NOT NULL DEFAULT 1, excluded INTEGER NOT NULL DEFAULT 0,
     thumb TEXT NOT NULL, source TEXT NOT NULL, embedding BLOB, model TEXT NOT NULL DEFAULT ''
 );
-CREATE TABLE IF NOT EXISTS paths (
-    path TEXT PRIMARY KEY, photo_id TEXT NOT NULL REFERENCES photos(id),
-    size INTEGER, mtime_ns INTEGER, ctime_ns INTEGER, inode INTEGER
-);
-CREATE INDEX IF NOT EXISTS paths_by_photo ON paths (photo_id);
 CREATE TABLE IF NOT EXISTS regions (
     id TEXT PRIMARY KEY, photo_id TEXT NOT NULL REFERENCES photos(id),
     kind TEXT NOT NULL CHECK (kind IN ('person','cat')),

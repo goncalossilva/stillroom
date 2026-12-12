@@ -11,8 +11,17 @@ import numpy as np
 from PIL import Image
 
 from worker import models
-from worker.index import analyze_photos, candidate, replace_regions, run, suggestions
-from worker.inference import CAT_MODEL, PERSON_MODEL, Analyzer, Region, Vector
+from worker.index import (
+    analyze_photos,
+    candidate,
+    replace_regions,
+    run,
+    score_themes,
+    suggestions,
+    worker_tables,
+)
+from worker.inference import CAT_MODEL, PERSON_MODEL, Analyzer, Region, Vector, theme_score
+from worker.library import import_upload
 from worker.tests.support import FIXTURES, test_catalog
 
 # Service scoring cutoffs in src/selection.rs.
@@ -100,6 +109,79 @@ class ReviewTest(unittest.TestCase):
         )
 
 
+class ConcurrentDeletionTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.data = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        catalog = self.data / "stillroom.sqlite3"
+        self.db = self.enterContext(closing(sqlite3.connect(catalog)))
+        self.writer = self.enterContext(closing(sqlite3.connect(catalog)))
+        self.writer.execute("PRAGMA foreign_keys=ON")
+        test_catalog(self.db)
+        worker_tables(self.db)
+        self.vector = np.array([1.0, 0.0], dtype="<f4")
+        self.analysis = Mock(spec=Analyzer, version="test-model")
+        for pid in ("a", "b", "c"):
+            source = self.data / f"{pid}.jpg"
+            shutil.copyfile(FIXTURES / "astronaut.jpg", source)
+            self.db.execute(
+                "INSERT INTO photos(id,width,height,source,thumb) VALUES(?,200,100,?,'')",
+                (pid, str(source)),
+            )
+        self.db.commit()
+
+    def delete_two_photos(self) -> None:
+        with self.writer:
+            self.writer.execute("DELETE FROM theme_scores WHERE photo_id IN ('a','b')")
+            self.writer.execute("DELETE FROM photos WHERE id='a'")
+            self.writer.execute(
+                """UPDATE photos SET available=0,source='',embedding=NULL,model=''
+                   WHERE id='b'"""
+            )
+        for pid in ("a", "b"):
+            (self.data / f"{pid}.jpg").unlink()
+
+    def test_analysis_survives_deletion_during_embedding_and_before_source_read(self) -> None:
+        def embed(jpeg: bytes) -> Vector:
+            self.assertTrue(jpeg.startswith(b"\xff\xd8"))
+            if self.analysis.image_vector.call_count == 1:
+                self.delete_two_photos()
+            return self.vector
+
+        self.analysis.image_vector.side_effect = embed
+        self.analysis.regions.return_value = [
+            Region("person", (0.25, 0.25, 0.5, 0.5), PERSON_MODEL, self.vector)
+        ]
+        self.assertEqual(analyze_photos(self.db, self.analysis), 1)
+        self.assertEqual(self.analysis.image_vector.call_count, 2)
+        self.assertEqual(
+            self.db.execute("SELECT id,embedding,model FROM photos ORDER BY id").fetchall(),
+            [("b", None, ""), ("c", self.vector.tobytes(), self.analysis.version)],
+        )
+        self.assertEqual(self.db.execute("SELECT photo_id FROM regions").fetchall(), [("c",)])
+
+    def test_theme_scores_do_not_return_for_photos_deleted_after_batch_read(self) -> None:
+        with self.db:
+            self.db.execute("DELETE FROM themes")
+            self.db.execute("INSERT INTO themes(name) VALUES ('Test')")
+            self.db.execute(
+                "UPDATE photos SET model=?,embedding=?",
+                (self.analysis.version, self.vector.tobytes()),
+            )
+        self.analysis.text_vector.return_value = self.vector
+        with patch("worker.index.theme_score") as score:
+
+            def score_after_delete(text: Vector, image: Vector) -> float:
+                if score.call_count == 1:
+                    self.delete_two_photos()
+                return theme_score(text, image)
+
+            score.side_effect = score_after_delete
+            self.assertEqual(score_themes(self.db, self.analysis), 1)
+        self.assertEqual(
+            self.db.execute("SELECT photo_id,score FROM theme_scores").fetchall(), [("c", 1.0)]
+        )
+
+
 class ModelLoadTest(unittest.TestCase):
     def test_missing_model_fails_only_on_use(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -130,7 +212,7 @@ class RealInferenceTest(unittest.TestCase):
         for cat in cats:
             self.assertIsNone(cat.embedding)
 
-    def test_offline_scan_scores_bilingual_themes_and_similar_scenes(self) -> None:
+    def test_offline_analysis_scores_bilingual_themes_and_similar_scenes(self) -> None:
         duplicate = "cat-recompressed.jpg"
         cat_photos = {"cat.jpg", duplicate}
         astronaut_photos = {"astronaut.jpg"}
@@ -145,12 +227,7 @@ class RealInferenceTest(unittest.TestCase):
             ("Passagem de Ano", "Fogo de artifício à meia-noite na passagem de ano.", set()),
         ]
         with tempfile.TemporaryDirectory() as tmp:
-            root, data = Path(tmp) / "photos", Path(tmp) / "data"
-            shutil.copytree(FIXTURES, root)
-            with Image.open(root / "cat.jpg") as image:
-                resized = image.resize((480, 360), Image.Resampling.LANCZOS)
-                resized.save(root / duplicate, quality=75)
-            data.mkdir()
+            data = Path(tmp)
             with closing(sqlite3.connect(data / "stillroom.sqlite3")) as db:
                 test_catalog(db)
                 db.execute("DELETE FROM themes")
@@ -159,16 +236,22 @@ class RealInferenceTest(unittest.TestCase):
                     [(name, prompt) for name, prompt, _ in themes],
                 )
                 db.commit()
+                for name in ("cat.jpg", "astronaut.jpg"):
+                    with (FIXTURES / name).open("rb") as f:
+                        import_upload(db, data, f, name)
                 with (
-                    patch.dict(os.environ, {"LIBRARY_MARKER": ""}),
-                    patch("urllib.request.urlopen", side_effect=AssertionError("offline")),
+                    Image.open(FIXTURES / "cat.jpg") as image,
+                    tempfile.TemporaryFile(dir=data) as f,
                 ):
-                    run(root, data, model_dir=self.model_dir, settle=0)
+                    resized = image.resize((480, 360), Image.Resampling.LANCZOS)
+                    resized.save(f, "JPEG", quality=75)
+                    f.flush()
+                    import_upload(db, data, f, duplicate)
+                with patch("urllib.request.urlopen", side_effect=AssertionError("offline")):
+                    run(data, model_dir=self.model_dir)
                     images = {
-                        path: self.unit_vector(blob)
-                        for path, blob in db.execute(
-                            "SELECT path,embedding FROM photos p JOIN paths t ON p.id=t.photo_id"
-                        )
+                        name: self.unit_vector(blob)
+                        for name, blob in db.execute("SELECT filename,embedding FROM photos")
                     }
                     self.assertEqual(set(images), cat_photos | astronaut_photos)
                     cat = images["cat.jpg"]
@@ -182,7 +265,7 @@ class RealInferenceTest(unittest.TestCase):
                     regions = dict(
                         db.execute(
                             """SELECT r.kind,length(r.embedding) FROM regions r
-                               JOIN paths p ON p.photo_id=r.photo_id WHERE p.path!=?""",
+                               JOIN photos p ON p.id=r.photo_id WHERE p.filename!=?""",
                             (duplicate,),
                         )
                     )
@@ -218,7 +301,7 @@ class RealInferenceTest(unittest.TestCase):
                         "image_vector",
                         side_effect=AssertionError("redundant image encoding"),
                     ):
-                        run(root, data, model_dir=self.model_dir, settle=0)
+                        run(data, model_dir=self.model_dir)
                     updated = self.theme_scores(db)
                     self.assertEqual(updated.keys(), scores.keys())
                     for path, theme in scores:
@@ -227,8 +310,8 @@ class RealInferenceTest(unittest.TestCase):
                         with self.subTest(edited=True, theme=theme, path=path):
                             self.assertAlmostEqual(updated[path, theme], expected, delta=1e-5)
 
-                    # Once all images and prompts are cached, a scan need not open any weights.
-                    run(root, data, model_dir=Path(tmp) / "no-models", settle=0)
+                    # Once all images and prompts are cached, analysis need not open any weights.
+                    run(data, model_dir=data / "no-models")
                     self.assertEqual(self.theme_scores(db), updated)
 
     def unit_vector(self, blob: bytes) -> Vector:
@@ -239,9 +322,9 @@ class RealInferenceTest(unittest.TestCase):
 
     def theme_scores(self, db: sqlite3.Connection) -> dict[tuple[str, str], float]:
         return {
-            (path, theme): score
-            for path, theme, score in db.execute(
-                """SELECT p.path,t.name,s.score FROM theme_scores s
-                   JOIN paths p ON p.photo_id=s.photo_id JOIN themes t ON t.id=s.theme_id"""
+            (name, theme): score
+            for name, theme, score in db.execute(
+                """SELECT p.filename,t.name,s.score FROM theme_scores s
+                   JOIN photos p ON p.id=s.photo_id JOIN themes t ON t.id=s.theme_id"""
             )
         }

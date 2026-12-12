@@ -44,20 +44,21 @@ fn migrate(data: &Path) -> Test {
 }
 
 #[test]
-fn catalog_upgrade_preserves_reviews_and_paths() -> Test {
+fn catalog_upgrade_preserves_photos_and_reviews_without_mount_state() -> Test {
     let data = tempfile::tempdir()?;
     migrate(data.path())?;
     let db = Connection::open(data.path().join("stillroom.sqlite3"))?;
     // Reproduce a populated pre-upgrade catalog with an old plan, not just an empty schema.
     db.execute_batch("
-        DELETE FROM migrations WHERE migration LIKE '2026_12_11_%';
-        DROP TABLE paths;
+        DELETE FROM migrations WHERE migration LIKE '2026_%';
+        ALTER TABLE photos DROP COLUMN filename;
+        CREATE TABLE worker_mount(slot INTEGER PRIMARY KEY,identity TEXT NOT NULL);
         CREATE TABLE paths (path TEXT PRIMARY KEY, photo_id TEXT NOT NULL REFERENCES photos(id));
         CREATE TABLE worker_stats (path TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, ctime INTEGER, inode INTEGER);
         CREATE TABLE sessions (id TEXT PRIMARY KEY, payload TEXT);
         INSERT INTO sessions VALUES('old-session','old-data');
         INSERT INTO photos(id,width,height,source,thumb,embedding,model) VALUES('photo',10,20,'s','t',x'0000803f','siglip2-so400m-int8:catalog-v1');
-        INSERT INTO paths VALUES('kitten.jpg','photo'),('copy.jpg','photo');
+        INSERT INTO paths VALUES('kitten.jpg','photo'),('album/trips/copy.jpg','photo');
         INSERT INTO worker_stats VALUES('kitten.jpg',42,1,2,3);
         INSERT INTO regions(id,photo_id,kind,x,y,w,h,embedding,model) VALUES('face','photo','person',0,0,1,1,x'cafe','sface');
         INSERT INTO labels VALUES('face','Ana');
@@ -69,14 +70,14 @@ fn catalog_upgrade_preserves_reviews_and_paths() -> Test {
         INSERT INTO plans(frame_id,slot,photo_id,reason) VALUES('f','slot','photo','old pick');
     ")?;
     migrate(data.path())?;
-    assert_eq!(db.query_row("SELECT count(*) FROM paths WHERE photo_id='photo' AND ((path='kitten.jpg' AND (size,mtime_ns,ctime_ns,inode)=(42,1,2,3)) OR (path='copy.jpg' AND inode IS NULL))", [], |r| r.get::<_, i64>(0))?, 2);
+    assert_eq!(db.query_row("SELECT filename FROM photos WHERE id='photo' AND available AND source='s' AND thumb='t'", [], |r| r.get::<_, String>(0))?, "copy.jpg");
     let annotation: (bool, String, String, bool) = db.query_row(
         "SELECT p.embedding IS NULL,l.name,hex(r.embedding),pt.enabled FROM photos p
          JOIN regions r ON r.photo_id=p.id JOIN labels l ON l.region_id=r.id JOIN photo_themes pt ON pt.photo_id=p.id",
         [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )?;
     assert_eq!(annotation, (true, "Ana".into(), "CAFE".into(), false));
-    let stale: i64 = db.query_row("SELECT (SELECT count(*) FROM theme_scores) + (SELECT count(*) FROM plans) + (SELECT count(*) FROM sqlite_master WHERE name IN ('worker_theme_text','worker_stats','sessions'))", [], |r| r.get(0))?;
+    let stale: i64 = db.query_row("SELECT (SELECT count(*) FROM theme_scores) + (SELECT count(*) FROM plans) + (SELECT count(*) FROM sqlite_master WHERE name IN ('worker_theme_text','worker_stats','worker_mount','paths','sessions'))", [], |r| r.get(0))?;
     assert_eq!(stale, 0);
     // A routine deployment after this one must not trigger another full reindex.
     db.execute(
@@ -127,10 +128,7 @@ fn lan_dashboard_works_without_a_session_and_shares_the_worker_catalog() -> Test
     let db = Connection::open(data.join("stillroom.sqlite3"))?;
     let count = || db.query_row("SELECT count(*) FROM jobs", [], |row| row.get::<_, i64>(0));
     while count()? == 0 {
-        assert!(
-            Instant::now() < until,
-            "startup tick did not enqueue a scan"
-        );
+        assert!(Instant::now() < until, "startup did not enqueue analysis");
         thread::sleep(Duration::from_millis(50));
     }
 
@@ -156,7 +154,7 @@ fn lan_dashboard_works_without_a_session_and_shares_the_worker_catalog() -> Test
             .post(format!("{backend}/api/action"))
             .header("host", HOST)
     };
-    let scan = json!({"op":"scan"});
+    let edit = json!({"op":"theme_save","name":"Clouds","description":"Cloudy skies"});
     assert_eq!(
         agent
             .get(format!("{backend}/"))
@@ -165,11 +163,21 @@ fn lan_dashboard_works_without_a_session_and_shares_the_worker_catalog() -> Test
             .status(),
         400
     );
-    assert_eq!(action().send_json(&scan)?.status(), 403);
+    let upload = || {
+        agent
+            .post(format!("{backend}/api/photos"))
+            .header("host", HOST)
+    };
+    assert_eq!(upload().send(&b"invalid"[..])?.status(), 403);
+    assert_eq!(
+        upload().header("origin", ORIGIN).send_json(&edit)?.status(),
+        415
+    );
+    assert_eq!(action().send_json(&edit)?.status(), 403);
     assert_eq!(
         action()
             .header("origin", &backend)
-            .send_json(&scan)?
+            .send_json(&edit)?
             .status(),
         403
     );
@@ -177,7 +185,7 @@ fn lan_dashboard_works_without_a_session_and_shares_the_worker_catalog() -> Test
         action()
             .header("origin", ORIGIN)
             .header("content-type", "text/plain")
-            .send(scan.to_string().as_bytes())?
+            .send(edit.to_string().as_bytes())?
             .status(),
         415
     );
@@ -192,10 +200,10 @@ fn lan_dashboard_works_without_a_session_and_shares_the_worker_catalog() -> Test
         401
     );
     assert_eq!(
-        action().header("origin", ORIGIN).send_json(&scan)?.status(),
-        202
+        action().header("origin", ORIGIN).send_json(&edit)?.status(),
+        200
     );
-    assert_eq!(count()?, 1, "startup and manual scans must coalesce");
+    assert_eq!(count()?, 1, "startup and theme edits must coalesce");
 
     // Exercise the real subprocess boundary without installing models. First fail, then let
     // a fresh official worker reclaim the delayed job and acknowledge it successfully.

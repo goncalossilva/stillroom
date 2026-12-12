@@ -28,16 +28,17 @@ pub fn mutate(c: &Connection, input: &Value) -> Result<(), String> {
 
 pub fn library(c: &Connection, offset: usize) -> Result<Value, String> {
     let offset = i64::try_from(offset).map_err(|_| "Photo offset is too large")?;
-    let photo_total = c
-        .query_row("SELECT count(*) FROM photos WHERE available", [], |row| {
-            row.get::<_, i64>(0)
-        })
+    let (photo_total, pending) = c
+        .query_row(
+            "SELECT count(*), count(*) - count(embedding) FROM photos WHERE available",
+            [],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        )
         .map_err(db_error)?;
     let photos = rows(
         c,
-        "SELECT id, captured_at, width, height, excluded,
-             (SELECT min(path) FROM paths WHERE photo_id = p.id)
-         FROM photos p WHERE available ORDER BY captured_at DESC, id LIMIT ?1 OFFSET ?2",
+        "SELECT id, captured_at, width, height, excluded, filename, embedding IS NOT NULL
+         FROM photos WHERE available ORDER BY captured_at DESC, id LIMIT ?1 OFFSET ?2",
         params![PAGE_SIZE, offset],
         |row| read_photo(c, row),
     )?;
@@ -80,7 +81,7 @@ pub fn library(c: &Connection, offset: usize) -> Result<Value, String> {
         )
         .map_err(db_error)?;
     Ok(
-        json!({"photos": photos, "photo_total": photo_total, "names": names,
+        json!({"photos": photos, "photo_total": photo_total, "analysis_pending": pending, "names": names,
         "themes": themes, "rules": rules, "settings": settings}),
     )
 }
@@ -308,7 +309,7 @@ fn exclude(c: &Connection, input: &Value) -> Result<(), String> {
     let excluded = boolean(input, "excluded")?;
     require_change(
         c.execute(
-            "UPDATE photos SET excluded = ?1 WHERE id = ?2",
+            "UPDATE photos SET excluded = ?1 WHERE id = ?2 AND available",
             params![excluded, id],
         ),
         "Photo",
@@ -319,7 +320,11 @@ fn set_photo_theme(c: &Connection, input: &Value) -> Result<(), String> {
     let id = text(input, "photo_id", ID_LIMIT)?;
     let name = text(input, "name", NAME_LIMIT)?;
     let enabled = boolean(input, "enabled")?;
-    if !exists(c, "SELECT EXISTS(SELECT 1 FROM photos WHERE id = ?1)", id)? {
+    if !exists(
+        c,
+        "SELECT EXISTS(SELECT 1 FROM photos WHERE id = ?1 AND available)",
+        id,
+    )? {
         return Err("Photo not found".into());
     }
     c.execute(
@@ -376,7 +381,8 @@ fn read_photo(c: &Connection, row: &Row<'_>) -> rusqlite::Result<Value> {
         "width": row.get::<_, i64>(2)?,
         "height": row.get::<_, i64>(3)?,
         "excluded": row.get::<_, bool>(4)?,
-        "source": row.get::<_, Option<String>>(5)?,
+        "filename": row.get::<_, Option<String>>(5)?,
+        "analyzed": row.get::<_, bool>(6)?,
         "regions": regions,
         "themes": themes,
     }))
@@ -842,7 +848,7 @@ mod tests {
             insert_photo(&c, &format!("photo-{index:02}"), index != 49)?;
         }
         c.execute(
-            "INSERT INTO paths (path, photo_id) VALUES ('Holidays/at-the-beach.jpg', 'photo-00')",
+            "UPDATE photos SET filename='at-the-beach.jpg' WHERE id='photo-00'",
             [],
         )?;
         mutate(
@@ -859,7 +865,7 @@ mod tests {
         assert_eq!(first["photo_total"], 49);
         assert_eq!(photos.len(), 48);
         assert_eq!(photos[0]["id"], "photo-00");
-        assert_eq!(photos[0]["source"], "Holidays/at-the-beach.jpg");
+        assert_eq!(photos[0]["filename"], "at-the-beach.jpg");
         assert_eq!(photos[0]["excluded"], true);
         assert_eq!(first["names"], json!(["Alice"]));
         let next = library(&c, 48)?;

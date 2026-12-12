@@ -1,4 +1,4 @@
-"""One reconciliation job invoked by the Rust queue: python -m worker.index."""
+"""Analyze available photos offline: python -m worker.index."""
 
 import fcntl
 import hashlib
@@ -9,8 +9,8 @@ import sys
 from collections import defaultdict
 from collections.abc import Iterator
 from contextlib import closing, contextmanager, suppress
-from dataclasses import asdict
 from datetime import UTC, datetime
+from io import BytesIO
 from pathlib import Path
 from string import ascii_lowercase, ascii_uppercase
 from traceback import walk_tb
@@ -19,26 +19,19 @@ import numpy as np
 from PIL import Image
 
 from .inference import CAT_MODEL, PERSON_MODEL, Analyzer, Region, Vector, theme_score
-from .library import UnsafeScan, reconcile
+from .library import connect
 from .models import MODEL_DIR
 
 ASCII_LOWER = str.maketrans(ascii_uppercase, ascii_lowercase)
 
 
-def run(root: Path, data: Path, *, model_dir: Path = MODEL_DIR, settle: float = 3) -> None:
+def run(data: Path, *, model_dir: Path = MODEL_DIR) -> None:
     data = data.resolve(strict=True)
-    root = root.resolve(strict=True)
-    if data.is_relative_to(root) or root.is_relative_to(data):
-        raise UnsafeScan("the photo library and data directory must not overlap")
     with (data / "worker.lock").open("a") as lock, closing(connect(data)) as db:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         worker_tables(db)
-        diagnostic("reconcile")
-        scan = reconcile(db, root, data, settle)
-        diagnostic("scanned", **asdict(scan))
-        print(json.dumps({"scan": asdict(scan)}), flush=True)
         if not db.execute("SELECT 1 FROM photos WHERE available LIMIT 1").fetchone():
-            return  # A genuinely empty library has nothing to encode, score or suggest.
+            return
         diagnostic("initialize")
         analysis = Analyzer(model_dir)
         analyzed = analyze_photos(db, analysis)
@@ -60,25 +53,18 @@ def diagnostic(event: str, **fields: int | str | None) -> None:
         print(json.dumps(entry), file=log)
 
 
-def connect(data: Path) -> sqlite3.Connection:
-    # Never create an empty DB when a mount or the server migration is missing.
-    db = sqlite3.connect((data / "stillroom.sqlite3").as_uri() + "?mode=rw", uri=True, timeout=15)
-    db.execute("PRAGMA foreign_keys=ON")
-    return db
-
-
 def worker_tables(db: sqlite3.Connection) -> None:
-    db.executescript("""
-        CREATE TABLE IF NOT EXISTS worker_mount(slot INTEGER PRIMARY KEY, identity TEXT NOT NULL);
+    db.execute("""
         CREATE TABLE IF NOT EXISTS worker_theme_text(
           id INTEGER PRIMARY KEY REFERENCES themes(id) ON DELETE CASCADE,
-          prompt TEXT NOT NULL, model TEXT NOT NULL, embedding BLOB NOT NULL);
+          prompt TEXT NOT NULL, model TEXT NOT NULL, embedding BLOB NOT NULL)
     """)
 
 
 def analyze_photos(db: sqlite3.Connection, analysis: Analyzer) -> int:
     done = 0
     last = ""
+    embedded = detected = False
     while True:
         batch = db.execute(
             """SELECT id,source,model FROM photos WHERE id>? AND available
@@ -89,25 +75,35 @@ def analyze_photos(db: sqlite3.Connection, analysis: Analyzer) -> int:
             return done
         last = batch[-1][0]
         for digest, source, previous_model in batch:
-            if not done:
+            try:
+                # Use one snapshot for both models. A delete may unlink the source at any time.
+                jpeg = Path(source).read_bytes()
+            except FileNotFoundError:
+                continue
+            if not embedded:
                 diagnostic("first_embedding")
-            embedding = analysis.image_vector(Path(source)).tobytes()
+                embedded = True
+            embedding = analysis.image_vector(jpeg).tobytes()
             # Detection and identification did not change with the theme encoder.
             # Even an empty set of regions is a completed result for a known photo.
             regions = None
             if not previous_model:
-                if not done:
+                if not detected:
                     diagnostic("first_detection")
-                with Image.open(source) as image:
+                    detected = True
+                with Image.open(BytesIO(jpeg)) as image:
                     regions = analysis.regions(image)
             with db:
+                changed = db.execute(
+                    """UPDATE photos SET embedding=?,model=?
+                       WHERE id=? AND available AND source=? AND model=?""",
+                    (embedding, analysis.version, digest, source, previous_model),
+                ).rowcount
+                if not changed:
+                    continue  # The photo was deleted or its analysis was reset.
                 if regions is not None:
                     replace_regions(db, digest, regions)
                 db.execute("DELETE FROM theme_scores WHERE photo_id=?", (digest,))
-                db.execute(
-                    "UPDATE photos SET embedding=?,model=? WHERE id=?",
-                    (embedding, analysis.version, digest),
-                )
             done += 1
 
 
@@ -175,15 +171,19 @@ def score_themes(db: sqlite3.Connection, analysis: Analyzer) -> int:
             if not batch:
                 break
             last = batch[-1][0]
-            scores = [(pid, tid, theme_score(text, np.frombuffer(b, "<f4"))) for pid, b in batch]
+            scores = [
+                (tid, theme_score(text, np.frombuffer(b, "<f4")), pid, analysis.version, b)
+                for pid, b in batch
+            ]
             with write_snapshot(db):
                 if not theme_current(db, tid, name, description):
                     break
-                db.executemany(
-                    "INSERT OR REPLACE INTO theme_scores(photo_id,theme_id,score) VALUES (?,?,?)",
+                scored += db.executemany(
+                    """INSERT OR REPLACE INTO theme_scores(photo_id,theme_id,score)
+                       SELECT id,?,? FROM photos
+                       WHERE id=? AND available AND model=? AND embedding=?""",
                     scores,
-                )
-            scored += len(scores)
+                ).rowcount
     return scored
 
 
@@ -206,6 +206,7 @@ def suggestions(db: sqlite3.Connection) -> None:
         galleries[model].append((pid, name, np.frombuffer(embedding, "<f4")))
     with db:
         db.execute("""UPDATE regions SET suggested_name=NULL WHERE suggested_name IS NOT NULL
+                      AND EXISTS(SELECT 1 FROM photos WHERE id=regions.photo_id AND available)
                       AND EXISTS(SELECT 1 FROM rejections WHERE region_id=regions.id
                                  AND name=regions.suggested_name COLLATE NOCASE)""")
     last = ""
@@ -230,7 +231,9 @@ def suggestions(db: sqlite3.Connection) -> None:
                 """UPDATE regions SET suggested_name=CASE WHEN EXISTS(
                      SELECT 1 FROM rejections WHERE region_id=regions.id AND name=?1 COLLATE NOCASE)
                      THEN NULL ELSE ?1 END
-                   WHERE id=?2 AND NOT EXISTS(SELECT 1 FROM labels WHERE region_id=regions.id)""",
+                   WHERE id=?2 AND NOT EXISTS(SELECT 1 FROM labels WHERE region_id=regions.id)
+                     AND EXISTS(SELECT 1 FROM photos WHERE id=regions.photo_id
+                                AND available AND NOT excluded)""",
                 updates,
             )
 
@@ -260,7 +263,7 @@ def candidate(
 
 if __name__ == "__main__":
     try:
-        run(Path("/photos"), Path(os.environ.get("DATA_DIR", "/data")))
+        run(Path(os.environ.get("DATA_DIR", "/data")))
     except Exception as exc:
         # Only report code locations in our own modules. Exception text can contain paths.
         if os.environ.get("STILLROOM_DIAGNOSTICS") == "1":
@@ -272,6 +275,6 @@ if __name__ == "__main__":
             diagnostic(
                 "error", kind=type(exc).__name__, errno=getattr(exc, "errno", None), **locations
             )
-        if isinstance(exc, OSError | sqlite3.Error | ValueError | UnsafeScan):
-            sys.exit(f"Scan not completed: {exc}")
+        if isinstance(exc, OSError | sqlite3.Error | ValueError):
+            sys.exit(f"Analysis not completed: {exc}")
         raise

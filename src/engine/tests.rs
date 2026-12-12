@@ -21,8 +21,9 @@ fn import(db: &Path, id: &str) -> Test {
     let root = db.parent().ok_or("missing root")?;
     let mut files = Vec::new();
     for sub in ["thumbs", "sources"] {
-        std::fs::create_dir_all(root.join(sub))?;
-        let f = root.join(sub).join(format!("{id}.jpg"));
+        let directory = root.join(sub).join(&id[..2]);
+        std::fs::create_dir_all(&directory)?;
+        let f = directory.join(format!("{id}.jpg"));
         std::fs::write(&f, include_bytes!("../../worker/tests/fixtures/cat.jpg"))?;
         files.push(f);
     }
@@ -40,8 +41,8 @@ fn actual_pull_reuses_household_preview_and_render_then_records_feedback() -> Te
     let slot = stamp(Timestamp::now());
     register(&db, "hall", &slot)?;
     register(&db, "den", &slot)?;
-    import(&db, "one")?;
-    import(&db, "two")?;
+    import(&db, &"a".repeat(64))?;
+    import(&db, &"b".repeat(64))?;
     let previews = state_page(&db, 0)?;
     let frames = previews["frames"].as_array().ok_or("no frames")?;
     assert_ne!(
@@ -84,7 +85,7 @@ fn actual_pull_reuses_household_preview_and_render_then_records_feedback() -> Te
         .ok_or("no image")?;
     assert!(file.ends_with("_L.jpg"));
     let rendered = image(&db, file)?;
-    assert_eq!(::image::image_dimensions(rendered)?, (24, 36));
+    assert_eq!(::image::image_dimensions(&rendered)?, (24, 36));
     signal(&db, "hall", "retried", true)?;
     assert!(
         matches!(signal(&db, "den", "retried", true), Err(message) if message == "Unknown receipt")
@@ -108,7 +109,30 @@ fn actual_pull_reuses_household_preview_and_render_then_records_feedback() -> Te
         &json!({"op":"exclude","photo_id":hall,"excluded":true}),
     )?;
     assert!(image(&db, file).is_err());
-    assert!(thumb(&db, hall.as_str().ok_or("photo id")?).is_ok());
+    let thumbnail = thumb(&db, hall.as_str().ok_or("photo id")?)?;
+
+    // A stale selection must not partially remove files. A confirmed deletion revokes
+    // even a cached rendition, but the frame can still acknowledge its original offer.
+    let stale = json!({"op":"photo_delete", "ids":[hall, "missing"]});
+    assert!(action(&db, ORIGIN, &stale).is_err());
+    assert!(rendered.exists() && thumbnail.exists());
+    let ids = super::photo_ids(&db)?;
+    action(&db, ORIGIN, &json!({"op":"photo_delete", "ids":ids}))?;
+    assert!(!rendered.exists() && !thumbnail.exists());
+    assert!(image(&db, file).is_err());
+    signal(&db, "hall", "first", true)?;
+    let state = state_page(&db, 0)?;
+    assert_eq!(state["photo_total"], 0);
+    assert!(
+        state["frames"]
+            .as_array()
+            .ok_or("no frames")?
+            .iter()
+            .any(|frame| {
+                let entry = &frame["history"][0];
+                frame["id"] == "hall" && entry["confirmed"] == true && entry["photo_id"].is_null()
+            })
+    );
     Ok(())
 }
 #[test]

@@ -1,15 +1,23 @@
 use std::net::IpAddr;
 use std::path::PathBuf;
 
+use axum::body::Body;
 use axum::extract::Query;
 use axum::http::HeaderMap;
-use laravel::http::middleware::LimitBody;
+use laravel::http::middleware::{LimitBody, Timeout};
 use laravel::http::{File, Next, middleware};
-use laravel::prelude::{IntoResponse, Json, Params, Request, Response, Router, StatusCode};
+use laravel::prelude::{IntoResponse, Json, Params, Request, Response, Router, StatusCode, ToSpan};
+use laravel::stream::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+use tokio::process::Command;
+use tokio::sync::RwLock;
 
 use crate::{database_path, diagnostics, engine, jobs};
+
+// Serialize decodes; a delete must not race a re-upload or a frame rendition.
+static PHOTO_FILES: RwLock<()> = RwLock::const_new(());
 
 pub fn public_routes(router: &mut Router) {
     router.get("/", index);
@@ -25,6 +33,11 @@ pub fn public_routes(router: &mut Router) {
 pub fn dashboard_routes(api: &mut Router) {
     api.get("/state", state);
     api.get("/thumb/{id}", thumb);
+    api.get("/photo-ids", photo_ids);
+    api.post("/photos", upload)
+        .middleware(dashboard_origin)
+        .middleware(LimitBody::megabytes(256))
+        .middleware(Timeout::after(3.minutes()));
     api.post("/action", action)
         .middleware(dashboard_origin)
         .middleware(LimitBody::bytes(64 * 1024));
@@ -55,15 +68,20 @@ async fn dashboard_origin(request: Request, next: Next) -> Response {
     if request.header("origin") != Some(laravel::config().app.url.as_str()) {
         return failure(StatusCode::FORBIDDEN, "Use the configured dashboard origin");
     }
+    let expected = if request.path() == "/api/photos" {
+        "application/octet-stream"
+    } else {
+        "application/json"
+    };
     if !request.header("content-type").is_some_and(|value| {
         value
             .split(';')
             .next()
-            .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"))
+            .is_some_and(|mime| mime.trim().eq_ignore_ascii_case(expected))
     }) {
         return failure(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "Expected application/json",
+            &format!("Expected {expected}"),
         );
     }
     next.run(request).await
@@ -100,20 +118,76 @@ async fn state(Query(page): Query<Page>) -> laravel::Result<Response> {
     })
 }
 
-async fn action(axum::Json(command): axum::Json<Value>) -> laravel::Result<Response> {
-    if command["op"] == "scan" {
-        jobs::enqueue().await?;
-        return Ok(Json(json!({"ok":true})).with_status(StatusCode::ACCEPTED));
+async fn photo_ids() -> laravel::Result<Response> {
+    let ids = laravel::task::spawn_blocking(|| engine::photo_ids(&database_path())).await?;
+    Ok(match ids {
+        Ok(ids) => Json(ids).into_response(),
+        Err(_) => failure(StatusCode::INTERNAL_SERVER_ERROR, "Could not list photos"),
+    })
+}
+
+async fn upload(headers: HeaderMap, body: Body) -> laravel::Result<Response> {
+    // Use a seekable anonymous file on the data volume, not the small /tmp or a RAM buffer.
+    let file = tempfile::tempfile_in(crate::data_dir())?;
+    let mut file = tokio::fs::File::from_std(file);
+    let mut stream = body.into_data_stream();
+    while let Some(chunk) = stream.next().await {
+        let Ok(chunk) = chunk else {
+            return Ok(failure(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Could not read upload (256 MiB maximum)",
+            ));
+        };
+        file.write_all(&chunk).await?;
     }
-    let rescore = command["op"] == "theme_save";
+    file.rewind().await?;
+    let name = headers
+        .get("x-photo-name")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    let _guard = PHOTO_FILES.write().await;
+    let output = Command::new("python3")
+        .args(["-m", "worker.library"])
+        .env("PHOTO_NAME", name)
+        .stdin(file.into_std().await)
+        .kill_on_drop(true)
+        .output()
+        .await?;
+    if output.status.code() == Some(2) {
+        return Ok(failure(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Use a valid JPEG, PNG or HEIC/HEIF image up to 64 megapixels.",
+        ));
+    }
+    if !output.status.success() {
+        return Ok(failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not import photo",
+        ));
+    }
+    let result: Value = serde_json::from_slice(&output.stdout).map_err(std::io::Error::other)?;
+    if result["status"] == "added" {
+        jobs::enqueue().await?;
+    }
+    Ok(Json(result).into_response())
+}
+
+async fn action(axum::Json(command): axum::Json<Value>) -> laravel::Result<Response> {
+    let op = command["op"].as_str();
+    let refresh = matches!(
+        op,
+        Some("theme_save" | "photo_delete" | "label" | "unlabel" | "exclude")
+    );
     let origin = laravel::config().app.url.clone();
-    let result =
-        laravel::task::spawn_blocking(move || engine::action(&database_path(), &origin, &command))
-            .await?;
+    let result = laravel::task::spawn_blocking(move || {
+        let _guard = (command["op"] == "photo_delete").then(|| PHOTO_FILES.blocking_write());
+        engine::action(&database_path(), &origin, &command)
+    })
+    .await?;
     Ok(match result {
         Ok(data) => {
-            if rescore {
-                jobs::enqueue_after_change().await?;
+            if refresh {
+                jobs::enqueue().await?;
             }
             Json(data).into_response()
         }
@@ -195,8 +269,11 @@ fn no_frame() -> Response {
 }
 
 async fn image(Params(name): Params<String>) -> laravel::Result<Response> {
-    let path =
-        laravel::task::spawn_blocking(move || engine::image(&database_path(), &name)).await?;
+    let path = laravel::task::spawn_blocking(move || {
+        let _guard = PHOTO_FILES.blocking_read();
+        engine::image(&database_path(), &name)
+    })
+    .await?;
     Ok(jpeg(path))
 }
 
