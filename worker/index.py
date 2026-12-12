@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict
 from pathlib import Path
+from string import ascii_lowercase, ascii_uppercase
 
 import numpy as np
 from PIL import Image
@@ -18,6 +19,8 @@ from PIL import Image
 from .inference import CAT_MODEL, PERSON_MODEL, Analyzer, Region, Vector, theme_score
 from .library import UnsafeScan, reconcile
 from .models import MODEL_DIR
+
+ASCII_LOWER = str.maketrans(ascii_uppercase, ascii_lowercase)
 
 
 def run(root: Path, data: Path, *, model_dir: Path = MODEL_DIR, settle: float = 3) -> None:
@@ -215,18 +218,22 @@ def candidate(
     gallery: list[tuple[str, str, Vector]], model: str, photo: str, vector: Vector
 ) -> str | None:
     matches: dict[str, dict[str, float]] = defaultdict(dict)
+    display: dict[str, str] = {}
     for pid, name, anchor in gallery:
         if pid != photo:
-            matches[name][pid] = max(float(vector @ anchor), matches[name].get(pid, -1.0))
+            key = name.translate(ASCII_LOWER)  # Match SQLite NOCASE, not Unicode case folding.
+            display[key] = min(display.get(key, name), name)
+            scores_by_photo = matches[key]
+            scores_by_photo[pid] = max(float(vector @ anchor), scores_by_photo.get(pid, -1.0))
     # Require two independent positives; even a single near tie from a rival vetoes the name.
-    ranked = sorted(((max(v.values()), n) for n, v in matches.items()), reverse=True)
+    ranked = sorted(((max(v.values()), k) for k, v in matches.items()), reverse=True)
     if ranked:
-        _, name = ranked[0]
-        scores = sorted(matches[name].values(), reverse=True)
+        _, key = ranked[0]
+        scores = sorted(matches[key].values(), reverse=True)
         runner = ranked[1][0] if len(ranked) > 1 else -1.0
         floor = 0.80 if model == CAT_MODEL else 0.60
         if len(scores) >= 2 and scores[1] >= floor and scores[1] - runner >= 0.08:
-            return name
+            return display[key]
     return None
 
 

@@ -23,11 +23,16 @@ NEAR_DUPLICATE = 0.92
 class ReviewTest(unittest.TestCase):
     def test_names_require_two_independent_confirmations_and_no_near_tie(self) -> None:
         vector = np.array([1.0, 0.0], dtype="<f4")
-        gallery = [("a", "First", vector), ("b", "First", vector)]
+        gallery = [("a", "Ana", vector), ("a", "ana", vector)]
+        self.assertIsNone(candidate(gallery, CAT_MODEL, "c", vector))
+        gallery.append(("b", "ana", vector))
         self.assertIsNone(candidate(gallery, CAT_MODEL, "a", vector))
-        self.assertEqual(candidate(gallery, CAT_MODEL, "c", vector), "First")
+        self.assertEqual(candidate(gallery, CAT_MODEL, "c", vector), "Ana")
         gallery.append(("d", "Second", vector))
         self.assertIsNone(candidate(gallery, CAT_MODEL, "c", vector))
+        self.assertIsNone(
+            candidate([("a", "Ána", vector), ("b", "ána", vector)], CAT_MODEL, "c", vector)
+        )
 
     def test_reanalysis_preserves_reviewed_regions_and_rejections(self) -> None:
         db = sqlite3.connect(":memory:")
@@ -44,13 +49,13 @@ class ReviewTest(unittest.TestCase):
             )
             rid = db.execute("SELECT id FROM regions WHERE photo_id=?", (pid,)).fetchone()[0]
             ids.append(rid)
-        db.executemany("INSERT INTO labels VALUES(?, 'Family')", [(ids[0],), (ids[1],)])
+        db.executemany("INSERT INTO labels VALUES(?, ?)", [(ids[0], "Family"), (ids[1], "family")])
         suggestions(db)
         self.assertEqual(
             db.execute("SELECT suggested_name FROM regions WHERE id=?", (ids[2],)).fetchone(),
             ("Family",),
         )
-        db.execute("INSERT INTO rejections VALUES(?, 'family')", (ids[2],))
+        db.execute("INSERT INTO rejections VALUES(?, 'FAMILY')", (ids[2],))
         suggestions(db)
         self.assertEqual(
             db.execute("SELECT suggested_name FROM regions WHERE id=?", (ids[2],)).fetchone(),
