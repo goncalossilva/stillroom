@@ -29,7 +29,8 @@ curl -fsSL https://raw.githubusercontent.com/goncalossilva/stillroom/main/.env.e
 1. Open **Calendar** and set your timezone and refresh times.
 2. Wake the frame. In **Frames**, choose **Discover** or enter its private IPv4 address. Confirm the device and orientation. Registration replaces its upstream schedule.
 3. Check **Preview**. After the frame wakes, look for a confirmed display in its history. A download alone doesn’t count, and retries for the same wake reuse the same offer.
-4. In **Library**, confirm or reject suggestions, mark missed people or cats, and review theme matches. Reviews follow the photo if you move or rename it.
+4. In **Library**, confirm or reject suggestions and mark missed people or cats. Reviews follow the photo if you move or rename it.
+5. To group photos by theme, open **Library → Themes** and describe your first theme. Stillroom starts with none.
 
 The highest-priority rule for the frame and local date wins. When a rule specifies both names and themes, a photo needs at least one match from **each** list. Stillroom ranks only eligible photos and uses capture dates for variety, not to infer age.
 

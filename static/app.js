@@ -299,7 +299,7 @@ function showCrop(canvas, photoId, region) {
 function themeEditor(theme) {
   dialog(theme ? 'Edit theme' : 'New theme', `<form class="stack"><p class="help">Use a name you’ll remember and describe what belongs in the theme.</p>
     <label>Name<input name="name" required maxlength="120" value="${html(theme?.name)}" placeholder="São João do Porto"></label>
-    <label>Description<input name="description" required maxlength="1000" value="${html(theme?.description)}" placeholder="Porto street parties, paper decorations, and martelinhos"></label>
+    <label>Description<input name="description" required maxlength="1000" value="${html(theme?.description)}" placeholder="Glowing paper balloons over Porto at night, street parties and martelinhos"></label>
     ${formEnd('Save theme')}</form>`);
   const form = $('.dialog-body form', modal);
   bindForm(form, () => save('theme_save', { ...(theme && { id: theme.id }), name: value(form, 'name'), description: value(form, 'description') }, 'Theme saved.', { close: true }));
