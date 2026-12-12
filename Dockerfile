@@ -59,6 +59,7 @@ RUN groupadd --system --gid 10001 stillroom && \
 COPY --link --from=model-download /models /models
 COPY --from=python-deps /opt/venv /opt/venv
 COPY worker/*.py ./worker/
+COPY LICENSE /usr/share/doc/stillroom/
 COPY worker/licenses/ /usr/share/doc/stillroom/models/
 COPY --from=rust-build /usr/local/bin/stillroom /usr/local/bin/stillroom
 USER stillroom

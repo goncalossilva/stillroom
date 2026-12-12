@@ -35,3 +35,7 @@ curl -fsSL https://raw.githubusercontent.com/goncalossilva/stillroom/main/.env.e
 The highest-priority rule for the frame and local date wins. When a rule specifies both names and themes, a photo needs at least one match from **each** list. Stillroom ranks only eligible photos and uses capture dates for variety, not to infer age.
 
 [Deployment and backups](DEPLOYMENT.md) · [Models and indexing](worker/README.md) · [Frame simulator](tests/frame_simulator/README.md)
+
+## License
+
+Stillroom is licensed under the [MIT License](LICENSE). The [bundled models](worker/licenses/NOTICE.md), dependencies and [test photos](worker/README.md#development-checks) retain their own terms.
