@@ -6,7 +6,9 @@ The Rust queue invokes `python -m worker.index` in the network-isolated worker. 
 
 - **EmbeddingGemma 2** encodes upright photos and theme descriptions into a shared 768-dimensional space. When a theme has no description, the prompt is `a photo of {name}.` Scores are independent cosines, not probabilities. The provisional `0.65` cutoff is not calibrated for any particular household or event. Photo vectors also help the planner avoid repeating similar scenes.
 - **YOLOX-S** finds people and cats. **YuNet** detects faces; **SFace** encodes usable aligned faces. A matched face takes precedence over a duplicate person box. **Pet Recognition Small** encodes usable cat body crops. Tiny, clipped, or frame-filling crops may still be reviewed but are not used to suggest identities.
-- **Unnamed groups** use the saved face and cat vectors. Every pair in an automatic group must be similar and come from different photos. A manual merge or split takes precedence over regrouping.
+- **Face recovery** retries a missed face on a padded crop of the upright JPEG. YuNet must find one high-confidence match with usable landmarks. A face that could belong to two people is left for manual review. Upgrades retry old misses once without replacing region IDs, confirmed names or existing vectors.
+- **Unnamed groups** start with pairs that all match (cosine ≥ `0.72` for faces, `0.90` for cats). An appearance can join if it matches at least two original members and their average score clears the name-suggestion threshold. New arrivals can’t recruit others. The worker never automatically combines appearances from the same photo or across a split or **Keep separate** decision.
+- **Suggested merges** compare the average recognition vectors of unnamed groups, including single appearances. The dashboard shows one pair at a time for review. Manual groups stay together; a suggested merge doesn’t label anyone.
 - Names are suggestions, never confirmations. They need two confirmed examples from different photos, excluding the query photo, with cosine at least `0.60` for people or `0.80` for cats and a margin of `0.08` over a competing name. The crop checks cannot catch every face-only cat shot; use manual review for close-ups and lookalikes.
 
 ## Indexing
@@ -23,7 +25,7 @@ worker/.venv/bin/mypy --config-file worker/pyproject.toml worker
 worker/.venv/bin/python -m unittest discover -s worker/tests -v
 # Use verified weights from the image. Omit the test-only path if they are at /models.
 STILLROOM_TEST_MODEL_DIR=/path/to/models STILLROOM_MODEL_SMOKE=1 \
-  worker/.venv/bin/python -m unittest worker.tests.test_analysis.RealInferenceTest -v
+  worker/.venv/bin/python -m unittest -v worker.tests.test_analysis.RealInferenceTest worker.tests.test_faces.RealFaceRecoveryTest
 ```
 
 The smoke test checks English and Portuguese themes, scene similarity, and reuse of analysis across offline jobs. Two fixtures can catch preprocessing and score regressions, not establish household accuracy. Fixtures: NASA's public-domain Eileen Collins photo via [scikit-image](https://github.com/scikit-image/scikit-image/blob/v0.24.0/skimage/data/astronaut.png), and Aerandir09's [Matisse](https://commons.wikimedia.org/wiki/File:Felis_silvestris_catus_gatto_Matisse.jpg), CC0.

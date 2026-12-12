@@ -24,7 +24,7 @@ from worker.index import (
 )
 from worker.inference import CAT_MODEL, PERSON_MODEL, Analyzer, Region, Vector, theme_score
 from worker.library import import_upload
-from worker.subjects import identity_groups
+from worker.subjects import Group, identity_groups
 from worker.tests.support import FIXTURES, test_catalog
 
 # Service scoring cutoffs in src/selection.rs.
@@ -63,6 +63,7 @@ class ReviewTest(unittest.TestCase):
             ids.append(rid)
         db.executemany("INSERT INTO labels VALUES(?, ?)", [(ids[0], "Family"), (ids[1], "family")])
         db.execute("UPDATE regions SET cluster_id='manual:split' WHERE id=?", (ids[3],))
+        db.commit()
         suggestions(db)
         self.assertEqual(
             db.execute("SELECT suggested_name FROM regions WHERE id=?", (ids[2],)).fetchone(),
@@ -73,6 +74,7 @@ class ReviewTest(unittest.TestCase):
             (None,),
         )
         db.execute("INSERT INTO rejections VALUES(?, 'FAMILY')", (ids[2],))
+        db.commit()
         suggestions(db)
         self.assertEqual(
             db.execute("SELECT suggested_name FROM regions WHERE id=?", (ids[2],)).fetchone(),
@@ -120,7 +122,7 @@ class ReviewTest(unittest.TestCase):
             manual_tags,
         )
 
-    def test_auto_groups_require_all_pairs_on_different_photos(self) -> None:
+    def test_one_shared_match_cannot_bridge_two_groups(self) -> None:
         db = self.enterContext(closing(sqlite3.connect(":memory:")))
         test_catalog(db)
         with db:
@@ -168,6 +170,59 @@ class ReviewTest(unittest.TestCase):
         )
         cluster_subjects(db)
         self.assertEqual(db.execute(sql).fetchall(), rows)
+
+    def test_expansion_requires_two_core_matches_and_respects_review(self) -> None:
+        db = self.enterContext(closing(sqlite3.connect(":memory:")))
+        test_catalog(db)
+        with db:
+            # a/b form the core. c matches both, below the seed threshold for b.
+            # d matches a and c but not b: c cannot recruit it. e shares a photo with c.
+            db.executemany(
+                "INSERT INTO photos(id,width,height,source,thumb) VALUES(?,200,100,'','')",
+                [(pid,) for pid in "1234"],
+            )
+            vectors = np.zeros((5, 128), dtype="<f4")
+            angles = np.deg2rad([0, -8, 41, 0, 41])
+            vectors[:, 0], vectors[:, 1] = np.cos(angles), np.sin(angles)
+            vectors[3, :3] = 0.62, 0.27, 0.737
+            db.executemany(
+                """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,embedding)
+                   VALUES(?,?,'person',0,0,1,1,?,?)""",
+                [
+                    (rid, photo, PERSON_MODEL, vector.tobytes())
+                    for rid, photo, vector in zip("abcde", "12343", vectors, strict=True)
+                ],
+            )
+        cluster_subjects(db)
+        query = "SELECT id,cluster_id FROM regions ORDER BY id"
+        groups = dict(db.execute(query))
+        self.assertIsNotNone(groups["a"])
+        self.assertIsNone(groups["c"])
+        self.assertIsNone(groups["e"])
+        self.assertNotEqual(groups["a"], groups["d"])
+        pair = dict(db.execute("SELECT region_id,pair FROM subject_matches"))
+        self.assertFalse("c" in pair and "e" in pair)
+        with db:
+            db.execute("DELETE FROM regions WHERE id='e'")
+        cluster_subjects(db)
+        groups = dict(db.execute(query))
+        self.assertEqual(groups["a"], groups["c"])
+        self.assertIsNone(groups["d"])
+        count = "SELECT count(*),count(DISTINCT pair) FROM subject_matches"
+        self.assertEqual(db.execute(count).fetchone(), (4, 1))
+        with db:
+            db.execute("INSERT INTO subject_separations SELECT id,'apart',id='d' FROM regions")
+            db.execute("""UPDATE regions SET embedding=(SELECT embedding FROM regions WHERE id='a')
+                          WHERE id='d'""")
+        cluster_subjects(db)
+        self.assertIsNone(dict(db.execute(query))["d"])
+        self.assertEqual(db.execute("SELECT count(*) FROM subject_matches").fetchone(), (0,))
+        with db:
+            db.execute("INSERT INTO labels VALUES('a','Rose'),('b','Rose')")
+        suggestions(db)
+        labels = dict(db.execute("SELECT id,suggested_name FROM regions"))
+        self.assertEqual(labels["c"], "Rose")
+        self.assertIsNone(labels["d"])
 
 
 class ConcurrentEditsTest(unittest.TestCase):
@@ -298,10 +353,12 @@ class ConcurrentEditsTest(unittest.TestCase):
                 [(pid, pid, PERSON_MODEL, vector.tobytes()) for pid in "ab"],
             )
 
-        def group_after_pin(vectors: Vector, photos: list[str], floor: float) -> list[list[int]]:
+        def group_after_pin(
+            vectors: Vector, singles: list[Group], floor: float, support: float
+        ) -> list[Group]:
             with self.writer:
                 self.writer.execute("UPDATE regions SET cluster_id='manual:split' WHERE id='a'")
-            return list(identity_groups(vectors, photos, floor))
+            return identity_groups(vectors, singles, floor, support)
 
         with patch("worker.index.identity_groups", side_effect=group_after_pin):
             cluster_subjects(self.db)

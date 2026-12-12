@@ -20,7 +20,7 @@ from PIL import Image
 from .inference import BODY_MODEL, CAT_MODEL, PERSON_MODEL, Analyzer, Region, Vector, theme_score
 from .library import connect
 from .models import MODEL_DIR
-from .subjects import identity_groups
+from .subjects import Group, identity_groups, possible_merges
 
 ASCII_LOWER = str.maketrans(ascii_uppercase, ascii_lowercase)
 
@@ -228,63 +228,79 @@ def theme_current(db: sqlite3.Connection, tid: int, name: str, description: str)
     )
 
 
-def examples(db: sqlite3.Connection) -> list[tuple[str, str, str, bytes]]:
-    return db.execute(
-        """SELECT r.model,r.photo_id,l.name,r.embedding FROM regions r
-           JOIN labels l ON l.region_id=r.id JOIN photos p ON p.id=r.photo_id
-           WHERE p.available AND NOT p.excluded AND r.embedding IS NOT NULL AND r.model IN (?,?)
-           ORDER BY r.id""",
-        (PERSON_MODEL, CAT_MODEL),
-    ).fetchall()
+Decisions = dict[str, set[tuple[str, int]]]
+NameRow = tuple[str, str, str, str, bytes | None, str | None, str | None]
 
 
 def suggestions(db: sqlite3.Connection) -> None:
-    # Only use confirmed examples from *different* photos of the same kind and embedding model.
-    anchors = examples(db)
+    rows, rejected, decisions = name_inputs(db)
     galleries: dict[str, list[tuple[str, str, Vector]]] = defaultdict(list)
-    for model, pid, label, embedding in anchors:
-        galleries[model].append((pid, label, np.frombuffer(embedding, "<f4")))
-    with db:
-        db.execute("""UPDATE regions SET suggested_name=NULL WHERE suggested_name IS NOT NULL
-                      AND EXISTS(SELECT 1 FROM photos WHERE id=regions.photo_id AND available)
-                      AND EXISTS(SELECT 1 FROM rejections WHERE region_id=regions.id
-                                 AND name=regions.suggested_name COLLATE NOCASE)""")
-    last = ""
-    while True:
-        batch = db.execute(
-            """SELECT r.id,r.model,r.photo_id,r.embedding,r.suggested_name FROM regions r
-               JOIN photos p ON p.id=r.photo_id WHERE r.id>? AND p.available AND NOT p.excluded
-               AND r.model IN (?,?) AND r.embedding IS NOT NULL
-               AND COALESCE(r.cluster_id,'') NOT GLOB 'manual:*'
-               AND NOT EXISTS(SELECT 1 FROM labels WHERE region_id=r.id) ORDER BY r.id LIMIT 128""",
-            (last, PERSON_MODEL, CAT_MODEL),
-        ).fetchall()
-        if not batch:
-            break
-        last = batch[-1][0]
-        updates = []
-        for rid, model, pid, blob, old in batch:
-            name = candidate(galleries[model], model, pid, np.frombuffer(blob, "<f4"))
-            if old != name:
-                updates.append((name, rid, old, model, pid, blob))
-        if not updates:
+    confirmed: set[tuple[str, int, str]] = set()
+    occupied = set()
+    for rid, kind, model, pid, blob, label, _ in rows:
+        if not label:
             continue
+        key = label.translate(ASCII_LOWER)
+        occupied.add((kind, pid, key))
+        confirmed.update((d, side, key) for d, side in decisions.get(rid, ()))
+        if blob is not None:
+            galleries[model].append((pid, label, np.frombuffer(blob, "<f4")))
+
+    # Evaluate competing guesses together: bulk review must never present the same
+    # name twice in one photo or on opposite sides of a human separation.
+    proposed = {}
+    photos: Counter[tuple[str, str, str]] = Counter()
+    sides: set[tuple[str, int, str]] = set()
+    for rid, kind, model, pid, blob, label, _ in rows:
+        if label or blob is None:
+            continue
+        name = candidate(galleries[model], model, pid, np.frombuffer(blob, "<f4"))
+        if not name:
+            continue
+        key = name.translate(ASCII_LOWER)
+        if (
+            (rid, key) in rejected
+            or (kind, pid, key) in occupied
+            or any((d, 1 - side, key) in confirmed for d, side in decisions.get(rid, ()))
+        ):
+            continue
+        proposed[rid] = name
+        photos[kind, pid, key] += 1
+        sides.update((d, side, key) for d, side in decisions.get(rid, ()))
+
+    updates = []
+    for rid, kind, _, pid, _, label, old in rows:
+        if label:
+            continue
+        name = proposed.get(rid)
+        if name:
+            key = name.translate(ASCII_LOWER)
+            if photos[kind, pid, key] > 1 or any(
+                (decision, 1 - side, key) in sides for decision, side in decisions.get(rid, ())
+            ):
+                name = None
+        if old != name:
+            updates.append((name, rid))
+    if updates:
         with write_snapshot(db):
-            # A concurrent rename, split or label edit queues a fresh pass. Never
-            # publish guesses based on the superseded set of confirmations.
-            if examples(db) != anchors:
-                return
-            db.executemany(
-                """UPDATE regions SET suggested_name=CASE WHEN EXISTS(
-                     SELECT 1 FROM rejections WHERE region_id=regions.id AND name=?1 COLLATE NOCASE)
-                     THEN NULL ELSE ?1 END
-                   WHERE id=?2 AND suggested_name IS ?3 AND model=?4 AND photo_id=?5
-                     AND embedding=?6 AND COALESCE(cluster_id,'') NOT GLOB 'manual:*'
-                     AND NOT EXISTS(SELECT 1 FROM labels WHERE region_id=regions.id)
-                     AND EXISTS(SELECT 1 FROM photos WHERE id=regions.photo_id
-                                AND available AND NOT excluded)""",
-                updates,
-            )
+            # Concurrent edits queue another pass. Don't restore a superseded name.
+            if name_inputs(db) == (rows, rejected, decisions):
+                db.executemany("UPDATE regions SET suggested_name=? WHERE id=?", updates)
+
+
+def name_inputs(db: sqlite3.Connection) -> tuple[list[NameRow], set[tuple[str, str]], Decisions]:
+    # Manual labels still occupy a place in a photo, but can't supply a vector.
+    rows = db.execute(
+        """SELECT r.id,r.kind,r.model,r.photo_id,
+                  CASE WHEN NOT p.excluded AND r.model IN (?,?) THEN r.embedding END,
+                  l.name,r.suggested_name FROM regions r
+           JOIN photos p ON p.id=r.photo_id LEFT JOIN labels l ON l.region_id=r.id
+           WHERE p.available AND (l.name IS NOT NULL OR (r.embedding IS NOT NULL
+               AND COALESCE(r.cluster_id,'') NOT GLOB 'manual:*')) ORDER BY r.id""",
+        (PERSON_MODEL, CAT_MODEL),
+    ).fetchall()
+    rejected = set(db.execute("SELECT region_id,lower(name) FROM rejections"))
+    return rows, rejected, separations(db)
 
 
 def candidate(
@@ -304,56 +320,123 @@ def candidate(
         _, key = ranked[0]
         scores = sorted(matches[key].values(), reverse=True)
         runner = ranked[1][0] if len(ranked) > 1 else -1.0
-        floor = 0.80 if model == CAT_MODEL else 0.60
+        floor = SUPPORT[model]
         if len(scores) >= 2 and scores[1] >= floor and scores[1] - runner >= 0.08:
             return display[key]
     return None
 
 
-# Require stronger matches than for a name suggestion, which has confirmed anchors.
+# Starting a group from two appearances requires more evidence than extending it.
 IDENTITIES = (("person", PERSON_MODEL, 128, 0.72), ("cat", CAT_MODEL, 512, 0.90))
-SUBJECTS = """
-    SELECT r.id,r.photo_id,r.embedding FROM regions r JOIN photos p ON p.id=r.photo_id
-    WHERE p.available AND NOT p.excluded AND r.kind=? AND r.model=?
-      AND typeof(r.embedding)='blob' AND length(r.embedding)=?
-      AND (r.cluster_id IS NULL OR r.cluster_id GLOB 'auto:*') AND r.suggested_name IS NULL
-      AND NOT EXISTS(SELECT 1 FROM labels WHERE region_id=r.id)
-"""
+SUPPORT = {PERSON_MODEL: 0.60, CAT_MODEL: 0.80}
+SubjectRow = tuple[str, str, bytes, str | None]
 
 
 def cluster_subjects(db: sqlite3.Connection) -> None:
-    proposed: dict[str, tuple[str, str, bytes, str]] = {}
-    for kind, model, dims, floor in IDENTITIES:
-        rows = db.execute(SUBJECTS + " ORDER BY r.id", (kind, model, dims * 4)).fetchall()
-        if len(rows) < 2:
-            continue
-        vectors = np.stack([np.frombuffer(blob, "<f4") for _, _, blob in rows])
-        for members in identity_groups(vectors, [photo for _, photo, _ in rows], floor):
-            group = "auto:" + hashlib.sha256(rows[members[0]][0].encode()).hexdigest()
-            for i in members:
-                rid, photo, blob = rows[i]
-                proposed[rid] = (photo, model, blob, group)
+    # A concurrent review can invalidate a core, not just the changed row. Recompute
+    # once on conflict; subsequent edits already queued another pass.
+    for _ in range(2):
+        rows, decisions = subject_inputs(db)
+        proposed = {}
+        pairs = []
+        for (_, model, _, floor), items in zip(IDENTITIES, rows, strict=True):
+            if len(items) < 2:
+                continue
+            groups, matches = group_model(items, decisions, floor, SUPPORT[model])
+            proposed.update(groups)
+            pairs.extend(matches)
 
-    with write_snapshot(db):
-        # Revalidate candidates, including their vectors. A concurrent edit can take a
-        # member out of a group and leave a singleton, so only assign surviving groups.
-        valid = []
-        if proposed:
-            for kind, model, dims, _ in IDENTITIES:
-                for rid, photo, blob in db.execute(SUBJECTS, (kind, model, dims * 4)):
-                    expected = proposed.get(rid)
-                    if expected and expected[:3] == (photo, model, blob):
-                        valid.append((rid, expected[3]))
-        sizes = Counter(group for _, group in valid)
-        stale = dict(db.execute("SELECT id,cluster_id FROM regions WHERE cluster_id GLOB 'auto:*'"))
-        updates = []
-        for rid, group in valid:
-            if sizes[group] >= 2 and stale.pop(rid, None) != group:
-                updates.append((group, rid))
-        db.executemany(
-            "UPDATE regions SET cluster_id=? WHERE id=?",
-            chain(updates, ((None, rid) for rid in stale)),
-        )
+        with write_snapshot(db):
+            if subject_inputs(db) != (rows, decisions):
+                continue
+            stale = dict(
+                db.execute("SELECT id,cluster_id FROM regions WHERE cluster_id GLOB 'auto:*'")
+            )
+            updates = [(key, rid) for rid, key in proposed.items() if stale.pop(rid, None) != key]
+            db.executemany(
+                "UPDATE regions SET cluster_id=? WHERE id=?",
+                chain(updates, ((None, rid) for rid in stale)),
+            )
+            db.execute("DELETE FROM subject_matches")
+            db.executemany(
+                "INSERT INTO subject_matches(region_id,pair,group_size) VALUES(?,?,?)",
+                (
+                    (rid, rank, len(group))
+                    for rank, (_, first, second) in enumerate(sorted(pairs, reverse=True), 1)
+                    for group in (first, second)
+                    for rid in group
+                ),
+            )
+            return
+
+
+def group_model(
+    items: list[SubjectRow],
+    decisions: Decisions,
+    seed_floor: float,
+    support_floor: float,
+) -> tuple[dict[str, str], list[tuple[float, list[str], list[str]]]]:
+    vectors = np.stack([np.frombuffer(row[2], "<f4") for row in items])
+    with np.errstate(over="ignore", invalid="ignore"):
+        norms = np.linalg.norm(vectors, axis=1)
+    valid = np.isfinite(norms) & (norms > 1e-8)
+    vectors[~valid] = 0
+    vectors /= np.where(valid, norms, 1)[:, None]
+
+    singles = []
+    pinned: dict[str, Group] = {}
+    for i, (rid, photo, _, pin) in enumerate(items):
+        group = Group([i], {photo}, decisions.get(rid, set()).copy())
+        if pin is None:
+            singles.append(group)
+        elif pin in pinned:
+            pinned[pin].extend(group)
+        else:
+            pinned[pin] = group
+    groups = identity_groups(vectors, singles, seed_floor, support_floor)
+    proposed: dict[str, str] = {}
+    for group in groups:
+        if len(group.members) > 1:
+            seed = items[group.members[0]][0]
+            key = "auto:" + hashlib.sha256(seed.encode()).hexdigest()
+            proposed.update((items[i][0], key) for i in group.members)
+
+    groups.extend(pinned.values())
+    pairs = [
+        (score, [items[i][0] for i in first.members], [items[i][0] for i in second.members])
+        for score, first, second in possible_merges(vectors, groups, support_floor)
+    ]
+    return proposed, pairs
+
+
+def subject_inputs(
+    db: sqlite3.Connection,
+) -> tuple[list[list[SubjectRow]], Decisions]:
+    # Old manual groups lack a record of what was split off. Don't recommend
+    # merging them back. New pins can be compared but never regrouped automatically.
+    sql = """SELECT r.id,r.photo_id,r.embedding,
+                    CASE WHEN r.cluster_id GLOB 'manual:*' THEN r.cluster_id END
+             FROM regions r JOIN photos p ON p.id=r.photo_id
+             WHERE p.available AND NOT p.excluded AND r.kind=? AND r.model=?
+               AND typeof(r.embedding)='blob' AND length(r.embedding)=?
+               AND (r.cluster_id IS NULL OR r.cluster_id GLOB 'auto:*'
+                    OR r.cluster_id GLOB 'manual:merge:*' OR r.cluster_id GLOB 'manual:split:*')
+               AND r.suggested_name IS NULL
+               AND NOT EXISTS(SELECT 1 FROM labels WHERE region_id=r.id)
+             ORDER BY r.id"""
+    rows = [
+        db.execute(sql, (kind, model, dims * 4)).fetchall() for kind, model, dims, _ in IDENTITIES
+    ]
+    return rows, separations(db)
+
+
+def separations(db: sqlite3.Connection) -> Decisions:
+    decisions: Decisions = defaultdict(set)
+    for rid, decision, side in db.execute(
+        "SELECT region_id,decision,side FROM subject_separations"
+    ):
+        decisions[rid].add((decision, side))
+    return decisions
 
 
 if __name__ == "__main__":
