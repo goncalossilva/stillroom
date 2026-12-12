@@ -4,8 +4,26 @@ WITH appearances AS (
            r.model GLOB 'yolox22-person:*' AS body_only,
            p.excluded, p.captured_at,
            l.name AS label,
-           CASE WHEN l.name IS NULL AND NOT p.excluded AND j.region_id IS NULL
-                THEN r.suggested_name END AS suggestion
+           -- A confirmation may have changed since the last worker pass.
+           CASE WHEN r.suggested_name IS NOT NULL AND l.name IS NULL AND NOT p.excluded
+                AND j.region_id IS NULL AND 2 <= (
+                    SELECT count(DISTINCT a.photo_id) FROM labels n
+                    JOIN regions a ON a.id=n.region_id JOIN photos q ON q.id=a.photo_id
+                    WHERE n.name=r.suggested_name AND a.kind=r.kind AND a.model=r.model
+                      AND q.available AND NOT q.excluded AND a.embedding IS NOT NULL
+                      AND a.photo_id<>r.photo_id
+                ) AND NOT EXISTS (
+                    SELECT 1 FROM regions other LEFT JOIN labels n ON n.region_id=other.id
+                    WHERE other.kind=r.kind AND other.id<>r.id
+                      AND coalesce(n.name,other.suggested_name)=r.suggested_name COLLATE NOCASE
+                      AND other.id IN (
+                          SELECT id FROM regions WHERE photo_id=r.photo_id
+                          UNION ALL
+                          SELECT b.region_id FROM subject_separations a
+                          JOIN subject_separations b ON a.decision=b.decision AND a.side<>b.side
+                          WHERE a.region_id=r.id
+                      )
+                ) THEN r.suggested_name END AS suggestion
     FROM regions r JOIN photos p ON p.id=r.photo_id
     LEFT JOIN labels l ON l.region_id=r.id
     LEFT JOIN rejections j ON j.region_id=r.id AND j.name=r.suggested_name

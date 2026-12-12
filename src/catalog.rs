@@ -754,8 +754,18 @@ mod tests {
              VALUES ('detected', 'cat', 'cat', 0, 0, 0.3, 0.3, 'pet-test', 'Mittens')",
             [],
         )?;
+        for id in ["example1", "example2"] {
+            insert_photo(&c, id, true)?;
+            c.execute(
+                "INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,embedding)
+                       VALUES(?1,?1,'cat',0,0,.3,.3,'pet-test',x'01')",
+                [id],
+            )?;
+            save_label(&c, id, "Mittens")?;
+        }
         let reject = json!({"op":"reject", "region_id":"detected", "name":"Mittens"});
         mutate(&c, &reject)?;
+        c.execute("DELETE FROM labels WHERE name='Mittens'", [])?;
         mutate(
             &c,
             &json!({"op":"label", "region_id":"detected", "name":"Tofu"}),
@@ -831,23 +841,39 @@ mod tests {
     #[test]
     fn subject_review_preserves_confirmations_splits_and_calendar_rules() -> TestResult {
         let c = db()?;
-        for id in ["a", "b", "c", "d", "e", "f", "g"] {
+        for id in ["a", "b", "c", "d", "e", "f", "g", "h"] {
             insert_photo(&c, id, true)?;
         }
         c.execute_batch("INSERT INTO regions(id,photo_id,kind,x,y,w,h,embedding,cluster_id)
             SELECT id,id,'person',0,0,.2,.3,x'01',CASE WHEN id IN ('a','b','c') THEN 'auto:1' END FROM photos;
-            INSERT INTO labels VALUES('d','Rosa');
+            INSERT INTO labels VALUES('d','Rosa'),('h','Rosa');
             UPDATE regions SET suggested_name='Rosa' WHERE id IN ('e','f','g');
             INSERT INTO rules(title,kind,start,frame_ids,names,themes,priority)
                 VALUES('Birthday','annual','06-24','[]','[\"Rosa\",\"Rose\"]','[]',1);")?;
         let groups = subjects::list(&c)?;
-        assert_eq!(groups[0]["photos"], 1);
+        assert_eq!(groups[0]["photos"], 2);
         assert_eq!(groups[0]["suggestions"], 3);
         assert_eq!(groups[1]["photos"], 3);
         assert_eq!(library(&c, 0)?["names"], json!(["Rosa"]));
         let unnamed = &groups[1]["key"];
         let rosa = &groups[0]["key"];
         let review = json!({"op":"confirm","key":rosa,"ids":["e","f"]});
+        // A decision on a second tab must block stale bulk and individual confirmations.
+        let edit = c.unchecked_transaction()?;
+        edit.execute(
+            "INSERT INTO subject_separations VALUES('e','split',0),('a','split',1)",
+            [],
+        )?;
+        save_label(&edit, "a", "Rosa")?;
+        assert!(subjects::edit(&edit, &review).is_err());
+        assert!(
+            mutate(
+                &edit,
+                &json!({"op":"confirm","region_id":"e","name":"Rosa"})
+            )
+            .is_err()
+        );
+        edit.rollback()?;
         subjects::edit(&c, &review)?;
         assert!(subjects::edit(&c, &review).is_err());
         subjects::edit(&c, &json!({"op":"reject","key":rosa,"ids":["g"]}))?;
@@ -859,7 +885,7 @@ mod tests {
         subjects::edit(
             &c,
             &json!({"op":"merge","key":rose,"ids":["a","b","c"],
-            "target":rosa,"target_ids":["d","e","f"]}),
+            "target":rosa,"target_ids":["d","e","f","h"]}),
         )?;
         subjects::edit(&c, &json!({"op":"split","key":rosa,"ids":["b","d"]}))?;
         let split = subjects::detail(&c, "b")?;
@@ -867,12 +893,12 @@ mod tests {
         assert_eq!(split["key"], subjects::detail(&c, "d")?["key"]);
         subjects::edit(
             &c,
-            &json!({"op":"name","key":rosa,"ids":["a","c","e","f"],"name":"Rosie"}),
+            &json!({"op":"name","key":rosa,"ids":["a","c","e","f","h"],"name":"Rosie"}),
         )?;
         let library = library(&c, 0)?;
         assert_eq!(library["names"], json!(["Rosie"]));
         assert_eq!(library["rules"][0]["names"], json!(["Rosie"]));
-        assert_eq!(library["examples"][0]["count"], 4);
+        assert_eq!(library["examples"][0]["count"], 5);
         assert_eq!(
             c.query_row(
                 "SELECT count(*) FROM rejections WHERE name='Rosie'",
@@ -881,6 +907,51 @@ mod tests {
             )?,
             3
         );
+        Ok(())
+    }
+
+    #[test]
+    fn subject_recommendations_require_current_membership_and_respect_separation() -> TestResult {
+        let c = db()?;
+        for id in ["a", "b", "c"] {
+            insert_photo(&c, id, true)?;
+        }
+        c.execute_batch(
+            "INSERT INTO regions(id,photo_id,kind,x,y,w,h,embedding,cluster_id)
+             VALUES ('a','a','person',0,0,.2,.3,x'01','auto:1'),
+                    ('b','b','person',0,0,.4,.5,x'01','auto:1'),
+                    ('c','c','person',0,0,.2,.3,x'01',NULL);
+             INSERT INTO subject_matches VALUES ('a',7,2),('b',7,2),('c',7,1);",
+        )?;
+        let mut merge = json!({"op":"merge","key":"person:auto:1","ids":["a","b"],
+            "target":"person:single:c","target_ids":["c"],"recommended":true});
+        let mut groups = subjects::list(&c)?;
+        assert_eq!(groups[0]["cover"]["id"], "b");
+        assert_eq!(groups[0]["match"], 7);
+        assert_eq!(groups[1]["match"], 7);
+
+        let photo_edit = c.unchecked_transaction()?;
+        let label = json!({"op":"label","region_id":"a","name":"Ana"});
+        mutate(&photo_edit, &label)?;
+        let after_label = subjects::list(&photo_edit)?;
+        assert_eq!(after_label[1]["cover"]["id"], "b");
+        assert!(after_label[1]["match"].is_null());
+        let mut smaller_merge = merge.clone();
+        smaller_merge["ids"] = json!(["b"]);
+        assert!(subjects::edit(&photo_edit, &smaller_merge).is_err());
+        photo_edit.rollback()?;
+
+        let mut separate = merge.clone();
+        separate["op"] = json!("separate");
+        subjects::edit(&c, &separate)?;
+        groups[0]["match"] = Value::Null;
+        groups[1]["match"] = Value::Null;
+        assert_eq!(subjects::list(&c)?, groups);
+        assert!(subjects::edit(&c, &merge).is_err());
+        merge["recommended"] = json!(false);
+        subjects::edit(&c, &merge)?;
+        let merged = subjects::detail(&c, "a")?;
+        assert_eq!(merged["members"].as_array().map(Vec::len), Some(3));
         Ok(())
     }
 

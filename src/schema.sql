@@ -24,6 +24,14 @@ CREATE TABLE IF NOT EXISTS rejections (
     region_id TEXT NOT NULL REFERENCES regions(id), name TEXT NOT NULL COLLATE NOCASE,
     PRIMARY KEY (region_id,name)
 );
+CREATE TABLE IF NOT EXISTS subject_separations (
+    region_id TEXT REFERENCES regions(id) ON DELETE CASCADE NOT NULL,
+    decision TEXT NOT NULL, side INTEGER NOT NULL, PRIMARY KEY (region_id,decision)
+);
+CREATE TABLE IF NOT EXISTS subject_matches (
+    region_id TEXT PRIMARY KEY REFERENCES regions(id) ON DELETE CASCADE,
+    pair INTEGER NOT NULL, group_size INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS themes (
     id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, description TEXT NOT NULL DEFAULT ''
 );

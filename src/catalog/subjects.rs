@@ -11,6 +11,11 @@ use crate::engine::StoreResult;
 // are a review aid only; neither is an input to the frame planner.
 pub(super) const MEMBERS: &str = include_str!("members.sql");
 const CHANGED: &str = "These appearances changed. Refresh Subjects and try again.";
+// Check the cached size too: an individual photo edit can shrink a group between passes.
+const MATCH_PAIR: &str = "CASE WHEN count(pair) FILTER (
+    WHERE label IS NULL AND suggestion IS NULL AND NOT excluded AND pair > 0
+) = count(*) AND count(DISTINCT pair) = 1
+    AND count(DISTINCT group_size) = 1 AND count(*) = group_size THEN pair END";
 
 pub fn list(c: &Connection) -> Result<Value, String> {
     // SQLite takes the bare columns from the row with the single max(): prefer a
@@ -20,15 +25,18 @@ pub fn list(c: &Connection) -> Result<Value, String> {
                count(DISTINCT photo_id) FILTER (WHERE suggestion IS NULL) AS photos,
                count(*) FILTER (WHERE suggestion IS NULL), count(suggestion),
                count(DISTINCT photo_id) FILTER (WHERE label IS NOT NULL AND recognizable AND NOT excluded),
-               max(CASE WHEN suggestion IS NULL THEN recognizable + w*h ELSE -1 END) AS quality
-        FROM members GROUP BY subject HAVING count(*) > count(suggestion)
+               max(CASE WHEN suggestion IS NULL THEN recognizable + w*h ELSE -1 END) AS quality,
+               {MATCH_PAIR}
+        FROM members LEFT JOIN subject_matches ON region_id=id
+        GROUP BY subject HAVING count(*) > count(suggestion)
         ORDER BY label IS NULL, photos DESC, label COLLATE NOCASE, quality DESC, subject");
     rows(c, &sql, [], |row| {
         Ok(json!({
             "cover": appearance(row)?, "key": row.get::<_, String>(8)?,
             "kind": row.get::<_, String>(9)?, "name": row.get::<_, Option<String>>(10)?,
             "photos": row.get::<_, i64>(11)?, "count": row.get::<_, i64>(12)?,
-            "suggestions": row.get::<_, i64>(13)?, "examples": row.get::<_, i64>(14)?
+            "suggestions": row.get::<_, i64>(13)?, "examples": row.get::<_, i64>(14)?,
+            "match": row.get::<_, Option<i64>>(16)?
         }))
     })
     .map(Value::Array)
@@ -72,7 +80,8 @@ fn appearance(row: &Row<'_>) -> rusqlite::Result<Value> {
 }
 
 pub fn edit(c: &Connection, input: &Value) -> StoreResult<()> {
-    let group = Group::load(c, text(input, "key", ID_LIMIT)?)?;
+    let key = text(input, "key", ID_LIMIT)?;
+    let group = Group::load(c, key)?;
     let op = text(input, "op", 16)?;
     let ids = selection(input, "ids")?;
     match op {
@@ -81,21 +90,24 @@ pub fn edit(c: &Connection, input: &Value) -> StoreResult<()> {
             if !ids.is_subset(&group.suggestions) {
                 return Err(CHANGED.into());
             }
-            for id in ids {
+            for id in &ids {
                 if op == "confirm" {
-                    save_label(c, &id, name)?;
+                    save_label(c, id, name)?;
                 } else {
-                    reject_name(c, &id, name)?;
+                    reject_name(c, id, name)?;
                 }
             }
+            invalidate_matches(c, &ids)?;
         }
         "split" => {
             if !ids.is_subset(&group.members) || ids == group.members {
                 return Err(CHANGED.into());
             }
-            pin(c, ids, group.name.as_deref())?;
+            record_separation(c, &ids, group.members.difference(&ids))?;
+            pin(c, &ids, group.name.as_deref(), op)?;
+            invalidate_matches(c, &group.members)?;
         }
-        "name" | "merge" => {
+        "name" | "merge" | "separate" => {
             // Never decide a new appearance that arrived after the review screen loaded.
             if ids != group.members {
                 return Err(CHANGED.into());
@@ -111,19 +123,32 @@ pub fn edit(c: &Connection, input: &Value) -> StoreResult<()> {
                     return Err("That name is already in use. Merge the subjects instead.".into());
                 }
                 group.name_as(c, name)?;
+                invalidate_matches(c, &group.members)?;
             } else {
-                let target = Group::load(c, text(input, "target", ID_LIMIT)?)?;
+                let target_key = text(input, "target", ID_LIMIT)?;
+                let target = Group::load(c, target_key)?;
                 if group.kind != target.kind
                     || ids == target.members
                     || target.members != selection(input, "target_ids")?
                 {
                     return Err(CHANGED.into());
                 }
-                match (&group.name, &target.name) {
-                    (_, Some(name)) => group.name_as(c, name)?,
-                    (Some(name), None) => target.name_as(c, name)?,
-                    (None, None) => pin(c, group.members.into_iter().chain(target.members), None)?,
+                if (op == "separate" || input["recommended"] == true)
+                    && !recommended_pair(c, key, target_key)?
+                {
+                    return Err(CHANGED.into());
                 }
+                let members = group.members.iter().chain(&target.members);
+                if op == "separate" {
+                    record_separation(c, &group.members, &target.members)?;
+                } else {
+                    match (&group.name, &target.name) {
+                        (_, Some(name)) => group.name_as(c, name)?,
+                        (Some(name), None) => target.name_as(c, name)?,
+                        (None, None) => pin(c, members.clone(), None, op)?,
+                    }
+                }
+                invalidate_matches(c, members)?;
             }
         }
         _ => return Err("Unknown subject operation".into()),
@@ -211,19 +236,67 @@ fn selection(input: &Value, key: &str) -> StoreResult<HashSet<String>> {
         .collect()
 }
 
-fn pin(
+fn pin<'a>(
     c: &Connection,
-    ids: impl IntoIterator<Item = String>,
+    ids: impl IntoIterator<Item = &'a String>,
     old: Option<&str>,
+    op: &str,
 ) -> StoreResult<()> {
-    let cluster = format!("manual:{}", Uuid::new_v4().simple());
+    let cluster = format!("manual:{op}:{}", Uuid::new_v4().simple());
     let mut update = c.prepare("UPDATE regions SET cluster_id=?,suggested_name=NULL WHERE id=?")?;
     for id in ids {
         if let Some(name) = old {
-            c.execute("DELETE FROM labels WHERE region_id=?", [&id])?;
-            reject_name(c, &id, name)?;
+            c.execute("DELETE FROM labels WHERE region_id=?", [id])?;
+            reject_name(c, id, name)?;
         }
         update.execute(params![cluster, id])?;
     }
+    Ok(())
+}
+
+fn recommended_pair(c: &Connection, key: &str, target: &str) -> rusqlite::Result<bool> {
+    c.query_row(
+        &format!(
+            "{MEMBERS}, matched AS (
+            SELECT subject, {MATCH_PAIR} AS match_pair
+            FROM members LEFT JOIN subject_matches ON region_id=id GROUP BY subject
+        ) SELECT EXISTS (
+            SELECT 1 FROM matched WHERE match_pair IS NOT NULL GROUP BY match_pair
+            HAVING count(*)=2 AND count(*) FILTER (WHERE subject IN (?1,?2))=2
+        )"
+        ),
+        [key, target],
+        |row| row.get(0),
+    )
+}
+
+fn record_separation<'a>(
+    c: &Connection,
+    left: impl IntoIterator<Item = &'a String>,
+    right: impl IntoIterator<Item = &'a String>,
+) -> StoreResult<()> {
+    let decision = Uuid::new_v4().simple().to_string();
+    let mut insert = c.prepare("INSERT INTO subject_separations VALUES (?,?,?)")?;
+    let sides = left
+        .into_iter()
+        .map(|id| (id, 0))
+        .chain(right.into_iter().map(|id| (id, 1)));
+    for (id, side) in sides {
+        insert.execute(params![id, decision, side])?;
+    }
+    Ok(())
+}
+
+fn invalidate_matches<'a>(
+    c: &Connection,
+    ids: impl IntoIterator<Item = &'a String>,
+) -> StoreResult<()> {
+    // Remove the other half of an affected pair as well as the edited appearances.
+    let ids = serde_json::to_string(&ids.into_iter().collect::<Vec<_>>())?;
+    c.execute(
+        "DELETE FROM subject_matches WHERE pair IN
+         (SELECT pair FROM subject_matches WHERE region_id IN (SELECT value FROM json_each(?)))",
+        [ids],
+    )?;
     Ok(())
 }
