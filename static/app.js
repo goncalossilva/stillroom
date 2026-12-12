@@ -504,7 +504,7 @@ function setupDrawing(form) {
 }
 
 function renderCalendar() {
-  const { settings, rules } = data;
+  const { settings } = data;
   const zones = [...new Set([settings.timezone, Intl.DateTimeFormat().resolvedOptions().timeZone, 'UTC', ...(Intl.supportedValuesOf?.('timeZone') || ['Europe/Lisbon'])])];
   return `${page('Calendar')}<div class="calendar"><section aria-labelledby="schedule-title"><div class="section-head"><h2 id="schedule-title">Default schedule</h2></div>
     <form class="settings-form" id="settings-form">
@@ -512,8 +512,12 @@ function renderCalendar() {
       <label>Refresh every (days)<input name="cadence" type="number" min="1" max="365" step="1" value="${html(settings.cadence)}" required></label>
       <div><p class="field-title">Local refresh times</p><div class="time-list"></div></div>${formErrorMarkup()}<div class="form-footer"><button type="submit" class="button primary">Save schedule</button></div>
     </form></section>
-    <section aria-labelledby="rule-list-title"><div class="section-head"><div><h2 id="rule-list-title">Special dates</h2><p class="help">${rules.length ? 'If dates overlap, the rule with the highest priority wins.' : 'Choose different photos or refresh times for a birthday or holiday.'}</p></div>${button('New rule', 'rule-add', { icon: 'plus' })}</div>
-    ${rules.map(renderRule).join('')}</section></div>`;
+    <section id="special-dates" aria-labelledby="rule-list-title">${renderRules()}</section></div>`;
+}
+
+function renderRules() {
+  return `<div class="section-head"><div><h2 id="rule-list-title">Special dates</h2><p class="help">${data.rules.length ? 'If dates overlap, the rule with the highest priority wins.' : 'Choose different photos or refresh times for a birthday or holiday.'}</p></div>${button('New rule', 'rule-add', { icon: 'plus' })}</div>
+    ${data.rules.map(renderRule).join('')}`;
 }
 
 function renderRule(rule) {
@@ -738,7 +742,10 @@ function save(op, fields, success, { close, photoId, themeFocus, focusAction, fo
       flash(`${success} Could not reload the workspace: ${error.message}`, true);
       return;
     }
-    render();
+    // A special date is independent of any edits in the default schedule form.
+    const dates = $('#special-dates');
+    if (dates && (op === 'rule_save' || op === 'rule_delete')) dates.innerHTML = renderRules();
+    else render();
     if (modal.open && body?.isConnected) {
       if (close) modal.close();
       if (photoId != null) {
