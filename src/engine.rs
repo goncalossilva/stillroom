@@ -98,8 +98,12 @@ fn frame_list(c: &Connection) -> rusqlite::Result<Vec<Value>> {
          FROM frames f JOIN plans p ON p.frame_id=f.id ORDER BY f.name,f.id"
     )?;
     let mut history = c.prepare(
-        "SELECT photo_id,offered_at,confirmed FROM deliveries WHERE frame_id=? AND photo_id IS NOT NULL
-         ORDER BY offered_at DESC,rowid DESC LIMIT 8"
+        "SELECT photo_id,offered_at,confirmed FROM deliveries
+         WHERE rowid IN (SELECT rowid FROM deliveries WHERE frame_id=?1 AND photo_id IS NOT NULL
+                         ORDER BY offered_at DESC,rowid DESC LIMIT 8)
+            OR rowid = (SELECT rowid FROM deliveries WHERE frame_id=?1 AND photo_id IS NOT NULL AND confirmed=1
+                        ORDER BY offered_at DESC,rowid DESC LIMIT 1)
+         ORDER BY offered_at DESC,rowid DESC"
     )?;
     query.query_map([], |r| {
         let id: String = r.get(0)?;
