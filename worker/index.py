@@ -6,10 +6,11 @@ import json
 import os
 import sqlite3
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from io import BytesIO
+from itertools import chain
 from pathlib import Path
 from string import ascii_lowercase, ascii_uppercase
 
@@ -19,6 +20,7 @@ from PIL import Image
 from .inference import CAT_MODEL, PERSON_MODEL, Analyzer, Region, Vector, theme_score
 from .library import connect
 from .models import MODEL_DIR
+from .subjects import identity_groups
 
 ASCII_LOWER = str.maketrans(ascii_uppercase, ascii_lowercase)
 
@@ -35,6 +37,7 @@ def run(data: Path, *, model_dir: Path = MODEL_DIR) -> None:
         analysis.release_image_models()
         scored = score_themes(db, analysis)
         suggestions(db)
+        cluster_subjects(db)
         print(json.dumps({"analyzed": analyzed, "scores_updated": scored}), flush=True)
 
 
@@ -106,14 +109,15 @@ def replace_regions(db: sqlite3.Connection, photo: str, regions: list[Region]) -
         old.discard(rid)
     db.executemany(
         """DELETE FROM regions WHERE id=? AND id NOT IN (SELECT region_id FROM labels)
-           AND id NOT IN (SELECT region_id FROM rejections)""",
+           AND id NOT IN (SELECT region_id FROM rejections)
+           AND COALESCE(cluster_id,'') NOT GLOB 'manual:*'""",
         ((rid,) for rid in old),
     )
 
 
 @contextmanager
 def write_snapshot(db: sqlite3.Connection) -> Iterator[None]:
-    # Re-check the theme under a short writer lock; its text may change during inference.
+    # Re-check input data under a short writer lock after computing outside the transaction.
     with db:
         db.execute("BEGIN IMMEDIATE")
         yield
@@ -172,16 +176,22 @@ def theme_current(db: sqlite3.Connection, tid: int, name: str, description: str)
     )
 
 
-def suggestions(db: sqlite3.Connection) -> None:
-    # Only use confirmed examples from *different* photos of the same kind and embedding model.
-    galleries: dict[str, list[tuple[str, str, Vector]]] = defaultdict(list)
-    for model, pid, name, embedding in db.execute(
+def examples(db: sqlite3.Connection) -> list[tuple[str, str, str, bytes]]:
+    return db.execute(
         """SELECT r.model,r.photo_id,l.name,r.embedding FROM regions r
            JOIN labels l ON l.region_id=r.id JOIN photos p ON p.id=r.photo_id
-           WHERE p.available AND NOT p.excluded AND r.embedding IS NOT NULL AND r.model IN (?,?)""",
+           WHERE p.available AND NOT p.excluded AND r.embedding IS NOT NULL AND r.model IN (?,?)
+           ORDER BY r.id""",
         (PERSON_MODEL, CAT_MODEL),
-    ):
-        galleries[model].append((pid, name, np.frombuffer(embedding, "<f4")))
+    ).fetchall()
+
+
+def suggestions(db: sqlite3.Connection) -> None:
+    # Only use confirmed examples from *different* photos of the same kind and embedding model.
+    anchors = examples(db)
+    galleries: dict[str, list[tuple[str, str, Vector]]] = defaultdict(list)
+    for model, pid, label, embedding in anchors:
+        galleries[model].append((pid, label, np.frombuffer(embedding, "<f4")))
     with db:
         db.execute("""UPDATE regions SET suggested_name=NULL WHERE suggested_name IS NOT NULL
                       AND EXISTS(SELECT 1 FROM photos WHERE id=regions.photo_id AND available)
@@ -193,6 +203,7 @@ def suggestions(db: sqlite3.Connection) -> None:
             """SELECT r.id,r.model,r.photo_id,r.embedding,r.suggested_name FROM regions r
                JOIN photos p ON p.id=r.photo_id WHERE r.id>? AND p.available AND NOT p.excluded
                AND r.model IN (?,?) AND r.embedding IS NOT NULL
+               AND COALESCE(r.cluster_id,'') NOT GLOB 'manual:*'
                AND NOT EXISTS(SELECT 1 FROM labels WHERE region_id=r.id) ORDER BY r.id LIMIT 128""",
             (last, PERSON_MODEL, CAT_MODEL),
         ).fetchall()
@@ -203,13 +214,21 @@ def suggestions(db: sqlite3.Connection) -> None:
         for rid, model, pid, blob, old in batch:
             name = candidate(galleries[model], model, pid, np.frombuffer(blob, "<f4"))
             if old != name:
-                updates.append((name, rid))
-        with db:
+                updates.append((name, rid, old, model, pid, blob))
+        if not updates:
+            continue
+        with write_snapshot(db):
+            # A concurrent rename, split or label edit queues a fresh pass. Never
+            # publish guesses based on the superseded set of confirmations.
+            if examples(db) != anchors:
+                return
             db.executemany(
                 """UPDATE regions SET suggested_name=CASE WHEN EXISTS(
                      SELECT 1 FROM rejections WHERE region_id=regions.id AND name=?1 COLLATE NOCASE)
                      THEN NULL ELSE ?1 END
-                   WHERE id=?2 AND NOT EXISTS(SELECT 1 FROM labels WHERE region_id=regions.id)
+                   WHERE id=?2 AND suggested_name IS ?3 AND model=?4 AND photo_id=?5
+                     AND embedding=?6 AND COALESCE(cluster_id,'') NOT GLOB 'manual:*'
+                     AND NOT EXISTS(SELECT 1 FROM labels WHERE region_id=regions.id)
                      AND EXISTS(SELECT 1 FROM photos WHERE id=regions.photo_id
                                 AND available AND NOT excluded)""",
                 updates,
@@ -237,6 +256,52 @@ def candidate(
         if len(scores) >= 2 and scores[1] >= floor and scores[1] - runner >= 0.08:
             return display[key]
     return None
+
+
+# Require stronger matches than for a name suggestion, which has confirmed anchors.
+IDENTITIES = (("person", PERSON_MODEL, 128, 0.72), ("cat", CAT_MODEL, 512, 0.90))
+SUBJECTS = """
+    SELECT r.id,r.photo_id,r.embedding FROM regions r JOIN photos p ON p.id=r.photo_id
+    WHERE p.available AND NOT p.excluded AND r.kind=? AND r.model=?
+      AND typeof(r.embedding)='blob' AND length(r.embedding)=?
+      AND (r.cluster_id IS NULL OR r.cluster_id GLOB 'auto:*') AND r.suggested_name IS NULL
+      AND NOT EXISTS(SELECT 1 FROM labels WHERE region_id=r.id)
+"""
+
+
+def cluster_subjects(db: sqlite3.Connection) -> None:
+    proposed: dict[str, tuple[str, str, bytes, str]] = {}
+    for kind, model, dims, floor in IDENTITIES:
+        rows = db.execute(SUBJECTS + " ORDER BY r.id", (kind, model, dims * 4)).fetchall()
+        if len(rows) < 2:
+            continue
+        vectors = np.stack([np.frombuffer(blob, "<f4") for _, _, blob in rows])
+        for members in identity_groups(vectors, [photo for _, photo, _ in rows], floor):
+            group = "auto:" + hashlib.sha256(rows[members[0]][0].encode()).hexdigest()
+            for i in members:
+                rid, photo, blob = rows[i]
+                proposed[rid] = (photo, model, blob, group)
+
+    with write_snapshot(db):
+        # Revalidate candidates, including their vectors. A concurrent edit can take a
+        # member out of a group and leave a singleton, so only assign surviving groups.
+        valid = []
+        if proposed:
+            for kind, model, dims, _ in IDENTITIES:
+                for rid, photo, blob in db.execute(SUBJECTS, (kind, model, dims * 4)):
+                    expected = proposed.get(rid)
+                    if expected and expected[:3] == (photo, model, blob):
+                        valid.append((rid, expected[3]))
+        sizes = Counter(group for _, group in valid)
+        stale = dict(db.execute("SELECT id,cluster_id FROM regions WHERE cluster_id GLOB 'auto:*'"))
+        updates = []
+        for rid, group in valid:
+            if sizes[group] >= 2 and stale.pop(rid, None) != group:
+                updates.append((group, rid))
+        db.executemany(
+            "UPDATE regions SET cluster_id=? WHERE id=?",
+            chain(updates, ((None, rid) for rid in stale)),
+        )
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ The Rust queue invokes `python -m worker.index` in the network-isolated worker. 
 
 - **EmbeddingGemma 2** encodes upright photos and theme descriptions into a shared 768-dimensional space. When a theme has no description, the prompt is `a photo of {name}.` Scores are independent cosines, not probabilities. The provisional `0.65` cutoff is not calibrated for any particular household or event. Photo vectors also help the planner avoid repeating similar scenes.
 - **YOLOX-S** finds people and cats. **YuNet** detects faces; **SFace** encodes usable aligned faces. A matched face takes precedence over a duplicate person box. **Pet Recognition Small** encodes usable cat body crops. Tiny, clipped, or frame-filling crops may still be reviewed but are not used to suggest identities.
+- **Unnamed groups** use the saved face and cat vectors. Every pair in an automatic group must be similar and come from different photos. A manual merge or split takes precedence over regrouping.
 - Names are suggestions, never confirmations. They need two confirmed examples from different photos, excluding the query photo, with cosine at least `0.60` for people or `0.80` for cats and a margin of `0.08` over a competing name. The crop checks cannot catch every face-only cat shot; use manual review for close-ups and lookalikes.
 
 ## Indexing

@@ -14,6 +14,7 @@ from worker import models
 from worker.index import (
     analyze_photos,
     candidate,
+    cluster_subjects,
     replace_regions,
     run,
     score_themes,
@@ -22,6 +23,7 @@ from worker.index import (
 )
 from worker.inference import CAT_MODEL, PERSON_MODEL, Analyzer, Region, Vector, theme_score
 from worker.library import import_upload
+from worker.subjects import identity_groups
 from worker.tests.support import FIXTURES, test_catalog
 
 # Service scoring cutoffs in src/selection.rs.
@@ -49,7 +51,7 @@ class ReviewTest(unittest.TestCase):
         test_catalog(db)
         vector = np.array([1.0, 0.0], dtype="<f4")
         ids = []
-        for pid in ("1", "2", "3"):
+        for pid in ("1", "2", "3", "4"):
             db.execute(
                 "INSERT INTO photos(id,width,height,source,thumb) VALUES(?,200,100,'','')", (pid,)
             )
@@ -59,10 +61,15 @@ class ReviewTest(unittest.TestCase):
             rid = db.execute("SELECT id FROM regions WHERE photo_id=?", (pid,)).fetchone()[0]
             ids.append(rid)
         db.executemany("INSERT INTO labels VALUES(?, ?)", [(ids[0], "Family"), (ids[1], "family")])
+        db.execute("UPDATE regions SET cluster_id='manual:split' WHERE id=?", (ids[3],))
         suggestions(db)
         self.assertEqual(
             db.execute("SELECT suggested_name FROM regions WHERE id=?", (ids[2],)).fetchone(),
             ("Family",),
+        )
+        self.assertEqual(
+            db.execute("SELECT suggested_name FROM regions WHERE id=?", (ids[3],)).fetchone(),
+            (None,),
         )
         db.execute("INSERT INTO rejections VALUES(?, 'FAMILY')", (ids[2],))
         suggestions(db)
@@ -70,9 +77,13 @@ class ReviewTest(unittest.TestCase):
             db.execute("SELECT suggested_name FROM regions WHERE id=?", (ids[2],)).fetchone(),
             (None,),
         )
-        for pid in ("1", "2", "3"):
+        for pid in ("1", "2", "3", "4"):
             replace_regions(db, pid, [])
-        self.assertEqual(db.execute("SELECT count(*) FROM regions").fetchone(), (3,))
+        self.assertEqual(db.execute("SELECT count(*) FROM regions").fetchone(), (4,))
+        self.assertEqual(
+            db.execute("SELECT cluster_id FROM regions WHERE id=?", (ids[3],)).fetchone(),
+            ("manual:split",),
+        )
         self.assertEqual(db.execute("SELECT count(*) FROM labels").fetchone(), (2,))
         self.assertEqual(db.execute("SELECT count(*) FROM rejections").fetchone(), (1,))
 
@@ -108,8 +119,57 @@ class ReviewTest(unittest.TestCase):
             manual_tags,
         )
 
+    def test_auto_groups_require_all_pairs_on_different_photos(self) -> None:
+        db = self.enterContext(closing(sqlite3.connect(":memory:")))
+        test_catalog(db)
+        with db:
+            db.executemany(
+                "INSERT INTO photos(id,width,height,source,thumb) VALUES(?,200,100,'','')",
+                [(pid,) for pid in "123456"],
+            )
+            angles = np.deg2rad([0, -32, 42, -35, 0, 0, 0])
+            vectors = np.zeros((len(angles), 128), dtype="<f4")
+            vectors[:, 0], vectors[:, 1] = np.cos(angles), np.sin(angles)
+            db.executemany(
+                """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,embedding,cluster_id)
+                   VALUES(?,?,'person',0,0,1,1,?,?,?)""",
+                [
+                    (rid, pid, PERSON_MODEL, vector.tobytes(), cluster)
+                    for rid, pid, vector, cluster in zip(
+                        "abcdefg",
+                        "1231456",
+                        vectors,
+                        (None, None, "auto:stale", None, "manual:split", None, None),
+                        strict=True,
+                    )
+                ],
+            )
+            db.execute("UPDATE regions SET suggested_name='Pending' WHERE id='f'")
+            db.execute("INSERT INTO labels VALUES('g','Family')")
+        # A is above the floor for B and C, but B and C must not be chained via A.
+        cluster_subjects(db)
+        sql = "SELECT id,cluster_id,suggested_name FROM regions ORDER BY id"
+        rows = db.execute(sql).fetchall()
+        group = rows[0][1]
+        self.assertIsNotNone(group)
+        self.assertTrue(group.startswith("auto:"))
+        self.assertEqual(
+            rows,
+            [
+                ("a", group, None),
+                ("b", group, None),
+                ("c", None, None),
+                ("d", None, None),
+                ("e", "manual:split", None),
+                ("f", None, "Pending"),
+                ("g", None, None),
+            ],
+        )
+        cluster_subjects(db)
+        self.assertEqual(db.execute(sql).fetchall(), rows)
 
-class ConcurrentDeletionTest(unittest.TestCase):
+
+class ConcurrentEditsTest(unittest.TestCase):
     def setUp(self) -> None:
         self.data = Path(self.enterContext(tempfile.TemporaryDirectory()))
         catalog = self.data / "stillroom.sqlite3"
@@ -179,6 +239,49 @@ class ConcurrentDeletionTest(unittest.TestCase):
             self.assertEqual(score_themes(self.db, self.analysis), 1)
         self.assertEqual(
             self.db.execute("SELECT photo_id,score FROM theme_scores").fetchall(), [("c", 1.0)]
+        )
+
+    def test_rename_during_matching_does_not_restore_the_old_name(self) -> None:
+        with self.db:
+            self.db.executemany(
+                """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,embedding)
+                   VALUES(?,?,'person',0,0,1,1,?,?)""",
+                [(pid, pid, PERSON_MODEL, self.vector.tobytes()) for pid in "abc"],
+            )
+            self.db.execute("INSERT INTO labels VALUES('a','Rosa'),('b','Rosa')")
+
+        def rename(*_: object) -> str:
+            with self.writer:
+                self.writer.execute("UPDATE labels SET name='Rosie'")
+            return "Rosa"
+
+        with patch("worker.index.candidate", side_effect=rename):
+            suggestions(self.db)
+        query = "SELECT suggested_name FROM regions WHERE id='c'"
+        self.assertEqual(self.db.execute(query).fetchone(), (None,))
+        suggestions(self.db)
+        self.assertEqual(self.db.execute(query).fetchone(), ("Rosie",))
+
+    def test_pinning_during_grouping_preserves_the_pin_and_clears_the_singleton(self) -> None:
+        vector = np.zeros(128, dtype="<f4")
+        vector[0] = 1
+        with self.db:
+            self.db.executemany(
+                """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,embedding,cluster_id)
+                   VALUES(?,?,'person',0,0,1,1,?,?,'auto:old')""",
+                [(pid, pid, PERSON_MODEL, vector.tobytes()) for pid in "ab"],
+            )
+
+        def group_after_pin(vectors: Vector, photos: list[str], floor: float) -> list[list[int]]:
+            with self.writer:
+                self.writer.execute("UPDATE regions SET cluster_id='manual:split' WHERE id='a'")
+            return list(identity_groups(vectors, photos, floor))
+
+        with patch("worker.index.identity_groups", side_effect=group_after_pin):
+            cluster_subjects(self.db)
+        self.assertEqual(
+            self.db.execute("SELECT id,cluster_id FROM regions ORDER BY id").fetchall(),
+            [("a", "manual:split"), ("b", None)],
         )
 
 
@@ -310,9 +413,18 @@ class RealInferenceTest(unittest.TestCase):
                         with self.subTest(edited=True, theme=theme, path=path):
                             self.assertAlmostEqual(updated[path, theme], expected, delta=1e-5)
 
-                    # Once all images and prompts are cached, analysis need not open any weights.
+                    # Existing catalogs group cached identities without any weights.
+                    db.execute("UPDATE regions SET cluster_id=NULL")
+                    db.commit()
                     run(data, model_dir=data / "no-models")
                     self.assertEqual(self.theme_scores(db), updated)
+                    cats = db.execute(
+                        "SELECT cluster_id FROM regions WHERE kind='cat' ORDER BY id"
+                    ).fetchall()
+                    self.assertEqual(len(cats), 2)
+                    self.assertIsNotNone(cats[0][0])
+                    self.assertTrue(cats[0][0].startswith("auto:"))
+                    self.assertEqual(cats[0], cats[1])
 
     def unit_vector(self, blob: bytes) -> Vector:
         vector = np.frombuffer(blob, "<f4")

@@ -52,6 +52,7 @@ fn catalog_upgrade_preserves_photos_and_reviews_without_mount_state() -> Test {
     db.execute_batch("
         DELETE FROM migrations WHERE migration LIKE '2026_%';
         ALTER TABLE photos DROP COLUMN filename;
+        ALTER TABLE regions DROP COLUMN cluster_id;
         CREATE TABLE worker_mount(slot INTEGER PRIMARY KEY,identity TEXT NOT NULL);
         CREATE TABLE paths (path TEXT PRIMARY KEY, photo_id TEXT NOT NULL REFERENCES photos(id));
         CREATE TABLE worker_stats (path TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, ctime INTEGER, inode INTEGER);
@@ -72,7 +73,7 @@ fn catalog_upgrade_preserves_photos_and_reviews_without_mount_state() -> Test {
     migrate(data.path())?;
     assert_eq!(db.query_row("SELECT filename FROM photos WHERE id='photo' AND available AND source='s' AND thumb='t'", [], |r| r.get::<_, String>(0))?, "copy.jpg");
     let annotation: (bool, String, String, bool) = db.query_row(
-        "SELECT p.embedding IS NULL,l.name,hex(r.embedding),pt.enabled FROM photos p
+        "SELECT p.embedding IS NULL AND r.cluster_id IS NULL,l.name,hex(r.embedding),pt.enabled FROM photos p
          JOIN regions r ON r.photo_id=p.id JOIN labels l ON l.region_id=r.id JOIN photo_themes pt ON pt.photo_id=p.id",
         [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )?;
