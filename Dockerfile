@@ -54,8 +54,7 @@ ENV APP_ENV=production \
     OPENBLAS_NUM_THREADS=2
 RUN groupadd --system --gid 10001 stillroom && \
     useradd --system --uid 10001 --gid stillroom --home-dir /data --shell /usr/sbin/nologin stillroom && \
-    install -d -m 0700 -o stillroom -g stillroom /data && \
-    install -d -m 0755 /photos
+    install -d -m 0700 -o stillroom -g stillroom /data
 COPY --link --from=model-download /models /models
 COPY --from=python-deps /opt/venv /opt/venv
 COPY worker/*.py ./worker/

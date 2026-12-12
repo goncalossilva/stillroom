@@ -67,18 +67,28 @@ jobs:
         run: node --check static/app.js
       - name: Boot production Compose and check photo isolation
         run: |
-          sudo install -D -m 0644 /dev/null /srv/photos/probe.txt
           docker build -t ghcr.io/goncalossilva/stillroom:latest .
           docker compose up --pull never --wait --wait-timeout 60
-          docker compose exec -T web test ! -e /photos/probe.txt
+          docker compose exec -T web test ! -e /photos
+          docker compose exec -T worker test ! -e /photos
           docker compose exec -T worker python - <<'PY'
           import os
 
-          assert os.access("/photos/probe.txt", os.R_OK), "worker cannot read originals"
-          assert os.statvfs("/photos").f_flag & os.ST_RDONLY, "worker can write originals"
           assert os.geteuid() != 0, "worker runs as root"
           assert os.listdir("/sys/class/net") == ["lo"], "worker has a non-loopback interface"
           PY
+      - name: Check HTTP upload and deduplication in production Compose
+        shell: bash
+        run: |
+          fixture=worker/tests/fixtures/astronaut.jpg
+          id=$(sha256sum "$fixture" | cut -d' ' -f1)
+          for status in added duplicate; do
+            curl --fail-with-body --silent --show-error --max-time 60 \
+              -H "Host: ${APP_URL#*://}" -H "Origin: $APP_URL" \
+              -H 'Content-Type: application/octet-stream' -H 'X-Photo-Name: astronaut.jpg' \
+              --data-binary "@$fixture" http://127.0.0.1:13536/api/photos \
+              | jq -e --arg status "$status" --arg id "$id" '. == {$status, $id}'
+          done
       - name: Check image-bundled models for both fixture photos offline
         run: |
           docker run --rm --pull=never --network=none --read-only --tmpfs /tmp:mode=1777 \

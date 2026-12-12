@@ -6,11 +6,13 @@ import os
 import socket
 import time
 from datetime import UTC, datetime
+from hashlib import sha256
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
+from pathlib import Path
 from threading import Thread
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 from uuid import uuid4
 
 from PIL import Image, ImageChops, ImageOps, ImageStat
@@ -19,7 +21,7 @@ ORIGIN = os.environ["APP_URL"]
 WEB = urlsplit(ORIGIN)
 SERIAL = "TEST-CANVAS-SERIAL"
 WIDTH, HEIGHT = 480, 800
-PHOTO = "/photos/astronaut.jpg"
+PHOTO = Path("/fixture/astronaut.jpg")
 
 
 class Canvas(BaseHTTPRequestHandler):
@@ -66,6 +68,8 @@ def request(path, *, body=None, headers=None, status=200):
     try:
         if body is None:
             connection.request("GET", path, headers=headers)
+        elif isinstance(body, bytes):
+            connection.request("POST", path, body, headers)
         else:
             headers["Content-Type"] = "application/json"
             connection.request("POST", path, json.dumps(body), headers)
@@ -149,11 +153,21 @@ def run_flow(ip):
     def state():
         return json.loads(request("/api/state")[1])
 
-    photo = wait_for(
-        lambda: next(iter(state()["photos"]), None), 90, "worker did not index a photo"
+    original = PHOTO.read_bytes()
+    photo_id = sha256(original).hexdigest()
+    _, uploaded = request(
+        "/api/photos",
+        body=original,
+        headers={
+            "Origin": ORIGIN,
+            "Content-Type": "application/octet-stream",
+            "X-Photo-Name": quote(PHOTO.name, safe=""),
+        },
     )
-    assert photo["source"] == "astronaut.jpg", photo
-    print("Dashboard catalog includes astronaut.jpg from the offline worker")
+    assert json.loads(uploaded) == {"status": "added", "id": photo_id}, uploaded
+    (photo,) = state()["photos"]
+    assert photo["id"] == photo_id, photo
+    print(f"Dashboard catalog includes uploaded {PHOTO.name}")
 
     action = {
         "op": "frame_add",
@@ -208,7 +222,7 @@ def run_flow(ip):
     (frame,) = state()["frames"]
     assert frame["id"] == SERIAL and frame["battery"] == 83 and frame["next_wake"] == next_wake
     (delivery,) = frame["history"]
-    assert delivery["confirmed"] is True and delivery["photo_id"] == photo["id"], delivery
+    assert delivery["confirmed"] is True and delivery["photo_id"] == photo_id, delivery
     print(
         "Same slot with a new UUID returned the same JPEG URL and wake time; "
         "ack via retry UUID confirmed exactly one dashboard delivery"

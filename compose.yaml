@@ -48,16 +48,8 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
-    environment:
-      LIBRARY_MARKER: ${LIBRARY_MARKER:-}
     volumes:
       - data:/data
-      - type: bind
-        source: /srv/photos # Set to the existing photo directory on the host.
-        target: /photos
-        read_only: true
-        bind:
-          create_host_path: false
     cpus: 2.0
     mem_limit: 4g
 
