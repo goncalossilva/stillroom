@@ -8,12 +8,10 @@ import sqlite3
 import sys
 from collections import defaultdict
 from collections.abc import Iterator
-from contextlib import closing, contextmanager, suppress
-from datetime import UTC, datetime
+from contextlib import closing, contextmanager
 from io import BytesIO
 from pathlib import Path
 from string import ascii_lowercase, ascii_uppercase
-from traceback import walk_tb
 
 import numpy as np
 from PIL import Image
@@ -32,25 +30,12 @@ def run(data: Path, *, model_dir: Path = MODEL_DIR) -> None:
         worker_tables(db)
         if not db.execute("SELECT 1 FROM photos WHERE available LIMIT 1").fetchone():
             return
-        diagnostic("initialize")
         analysis = Analyzer(model_dir)
         analyzed = analyze_photos(db, analysis)
         analysis.release_image_models()
-        diagnostic("score_themes", analyzed=analyzed)
         scored = score_themes(db, analysis)
-        diagnostic("suggest_names", scores_updated=scored)
         suggestions(db)
-        diagnostic("complete")
         print(json.dumps({"analyzed": analyzed, "scores_updated": scored}), flush=True)
-
-
-def diagnostic(event: str, **fields: int | str | None) -> None:
-    if os.environ.get("STILLROOM_DIAGNOSTICS") != "1":
-        return
-    entry = {"at": datetime.now(UTC).isoformat(timespec="seconds"), "event": event, **fields}
-    path = Path(os.environ.get("DATA_DIR", "/data")) / "scan.jsonl"
-    with suppress(OSError), path.open("a") as log:
-        print(json.dumps(entry), file=log)
 
 
 def worker_tables(db: sqlite3.Connection) -> None:
@@ -64,7 +49,6 @@ def worker_tables(db: sqlite3.Connection) -> None:
 def analyze_photos(db: sqlite3.Connection, analysis: Analyzer) -> int:
     done = 0
     last = ""
-    embedded = detected = False
     while True:
         batch = db.execute(
             """SELECT id,source,model FROM photos WHERE id>? AND available
@@ -80,17 +64,11 @@ def analyze_photos(db: sqlite3.Connection, analysis: Analyzer) -> int:
                 jpeg = Path(source).read_bytes()
             except FileNotFoundError:
                 continue
-            if not embedded:
-                diagnostic("first_embedding")
-                embedded = True
             embedding = analysis.image_vector(jpeg).tobytes()
             # Detection and identification did not change with the theme encoder.
             # Even an empty set of regions is a completed result for a known photo.
             regions = None
             if not previous_model:
-                if not detected:
-                    diagnostic("first_detection")
-                    detected = True
                 with Image.open(BytesIO(jpeg)) as image:
                     regions = analysis.regions(image)
             with db:
@@ -264,17 +242,5 @@ def candidate(
 if __name__ == "__main__":
     try:
         run(Path(os.environ.get("DATA_DIR", "/data")))
-    except Exception as exc:
-        # Only report code locations in our own modules. Exception text can contain paths.
-        if os.environ.get("STILLROOM_DIAGNOSTICS") == "1":
-            locations = {
-                Path(frame.f_code.co_filename).stem: line
-                for frame, line in walk_tb(exc.__traceback__)
-                if Path(frame.f_code.co_filename).parent == Path(__file__).parent
-            }
-            diagnostic(
-                "error", kind=type(exc).__name__, errno=getattr(exc, "errno", None), **locations
-            )
-        if isinstance(exc, OSError | sqlite3.Error | ValueError):
-            sys.exit(f"Analysis not completed: {exc}")
-        raise
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        sys.exit(f"Analysis not completed: {exc}")

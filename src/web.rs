@@ -14,16 +14,13 @@ use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::RwLock;
 
-use crate::{database_path, diagnostics, engine, jobs};
+use crate::{database_path, engine, jobs};
 
 // Serialize decodes; a delete must not race a re-upload or a frame rendition.
 static PHOTO_FILES: RwLock<()> = RwLock::const_new(());
 
 pub fn public_routes(router: &mut Router) {
     router.get("/", index);
-    if diagnostics::enabled() {
-        router.get("/logs", logs);
-    }
     router.get("/static/{asset}", asset);
     router.get("/eink_pull", pull);
     router.get("/eink_signal", signal);
@@ -85,18 +82,6 @@ async fn dashboard_origin(request: Request, next: Next) -> Response {
         );
     }
     next.run(request).await
-}
-
-async fn logs() -> laravel::Result<Response> {
-    Ok(
-        match laravel::task::spawn_blocking(diagnostics::snapshot).await? {
-            Ok(data) => Json(data).into_response(),
-            Err(_) => failure(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Cannot read scan diagnostics",
-            ),
-        },
-    )
 }
 
 #[derive(Deserialize)]

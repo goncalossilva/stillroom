@@ -26,15 +26,12 @@ pub async fn enqueue() -> laravel::Result<()> {
 #[job(name = "library.analyze", tries = 3, backoff = [30.seconds(), 5.minutes()], timeout = 12.hours())]
 impl Analyze {
     async fn handle(self) -> laravel::Result<()> {
-        crate::diagnostics::start();
-        let result = Command::new("python3")
+        let status = Command::new("python3")
             .args(["-m", "worker.index"])
             .stdin(Stdio::null())
             .kill_on_drop(true)
             .status()
-            .await;
-        crate::diagnostics::finish(&result);
-        let status = result?;
+            .await?;
         if !status.success() {
             return Err(
                 std::io::Error::other(format!("photo indexer exited with {status}")).into(),
