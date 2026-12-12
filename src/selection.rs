@@ -481,7 +481,9 @@ impl<'a> References<'a> {
             + scene_variety
             + year_variety
             + 0.25 * proximity
-            - (6.0 * exact_repeat).max(3.0 * duplicate)
+            - (6.0 * exact_repeat)
+                .max(3.0 * duplicate)
+                .max(f64::from(photo.offered_this_rotation))
     }
 
     fn subject_variety(&self, photo: &Photo, fixed_name: Option<&str>) -> f64 {
@@ -522,6 +524,7 @@ struct Photo {
     vector: Vec<f32>,
     model: String,
     main_subject: f64,
+    offered_this_rotation: bool,
 }
 
 impl Photo {
@@ -546,8 +549,15 @@ impl Photo {
 fn load_photos(db: &Connection) -> rusqlite::Result<BTreeMap<String, Photo>> {
     // Keep unavailable/excluded photos as comparison references, not as candidates.
     let mut photos = BTreeMap::new();
-    let mut statement =
-        db.prepare("SELECT id,captured_at,embedding,model,available AND NOT excluded FROM photos")?;
+    // Remember exact repeats for a full household rotation without comparing that
+    // many scene embeddings. A run of special dates shouldn't compound the penalty.
+    let mut statement = db.prepare(
+        "SELECT id,captured_at,embedding,model,available AND NOT excluded, id IN (
+            SELECT photo_id FROM deliveries WHERE photo_id IS NOT NULL AND confirmed IS NOT 0
+            ORDER BY offered_at DESC, rowid DESC
+            LIMIT (SELECT count(*) FROM photos WHERE available AND NOT excluded)
+         ) FROM photos",
+    )?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
         let captured: Option<String> = row.get(1)?;
@@ -562,6 +572,7 @@ fn load_photos(db: &Connection) -> rusqlite::Result<BTreeMap<String, Photo>> {
                 vector: raw.as_deref().map_or_else(Vec::new, embedding),
                 model: row.get(3)?,
                 eligible: row.get(4)?,
+                offered_this_rotation: row.get(5)?,
                 ..Photo::default()
             },
         );
@@ -901,6 +912,23 @@ mod tests {
             saved_pick(&db, "kitchen")?.photo_id.as_deref(),
             Some("second")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn rotation_reaches_photos_beyond_the_recent_window() -> TestResult {
+        let db = catalog()?;
+        for n in 0..16 {
+            photo(&db, &format!("photo-{n}"), None, &[], None)?;
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for day in 1..=16 {
+            let slot = format!("2026-06-{day:02}T08:00:00Z");
+            let picks = plan(&db, &[("hall".into(), at(&slot)?)])?;
+            let id = picks["hall"].photo_id.as_deref().ok_or("no pick")?;
+            assert!(seen.insert(id.to_owned()), "repeated {id} on day {day}");
+            delivery(&db, "hall", id, &slot, Some(true))?;
+        }
         Ok(())
     }
 
