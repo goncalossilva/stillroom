@@ -4,6 +4,8 @@ use uuid::Uuid;
 
 use crate::calendar::{RuleDates, parse_cadence, parse_times, parse_timezone};
 
+pub mod subjects;
+
 const PAGE_SIZE: i64 = 48;
 const NAME_LIMIT: usize = 120;
 const ID_LIMIT: usize = 255;
@@ -18,7 +20,7 @@ pub fn mutate(c: &Connection, input: &Value) -> Result<(), String> {
         "rule_delete" => delete_rule(c, input),
         "label" => label(c, input),
         "unlabel" => unlabel(c, input),
-        "reject" => reject(c, input),
+        "confirm" | "reject" => review_suggestion(c, input),
         "region_add" => add_region(c, input),
         "exclude" => exclude(c, input),
         "photo_theme" => set_photo_theme(c, input),
@@ -26,7 +28,20 @@ pub fn mutate(c: &Connection, input: &Value) -> Result<(), String> {
     }
 }
 
-pub fn library(c: &Connection, offset: usize) -> Result<Value, String> {
+const PHOTO_COLUMNS: &str =
+    "SELECT id, captured_at, width, height, excluded, filename, embedding IS NOT NULL
+     FROM photos WHERE available";
+
+pub fn photo(c: &Connection, id: &str) -> Result<Value, String> {
+    c.query_row(&format!("{PHOTO_COLUMNS} AND id=?"), [id], |row| {
+        read_photo(c, row)
+    })
+    .optional()
+    .map_err(db_error)?
+    .ok_or_else(|| "Photo not found".into())
+}
+
+pub fn photos(c: &Connection, offset: usize) -> Result<Value, String> {
     let offset = i64::try_from(offset).map_err(|_| "Photo offset is too large")?;
     let (photo_total, pending) = c
         .query_row(
@@ -37,16 +52,33 @@ pub fn library(c: &Connection, offset: usize) -> Result<Value, String> {
         .map_err(db_error)?;
     let photos = rows(
         c,
-        "SELECT id, captured_at, width, height, excluded, filename, embedding IS NOT NULL
-         FROM photos WHERE available ORDER BY captured_at DESC, id LIMIT ?1 OFFSET ?2",
+        &format!("{PHOTO_COLUMNS} ORDER BY captured_at DESC, id LIMIT ?1 OFFSET ?2"),
         params![PAGE_SIZE, offset],
         |row| read_photo(c, row),
     )?;
+    Ok(json!({"photos": photos, "photo_total": photo_total, "analysis_pending": pending}))
+}
+
+pub fn library(c: &Connection, offset: usize) -> Result<Value, String> {
+    let mut catalog = photos(c, offset)?;
     let names = rows(
         c,
         "SELECT DISTINCT name FROM labels ORDER BY name COLLATE NOCASE, name",
         [],
         |row| row.get::<_, String>(0),
+    )?;
+    let examples = rows(
+        c,
+        "SELECT r.kind, l.name, count(DISTINCT r.photo_id) FROM labels l
+         JOIN regions r ON r.id=l.region_id JOIN photos p ON p.id=r.photo_id
+         WHERE p.available AND NOT p.excluded AND r.embedding IS NOT NULL
+         GROUP BY r.kind, l.name",
+        [],
+        |row| {
+            Ok(
+                json!({"kind":row.get::<_, String>(0)?, "name":row.get::<_, String>(1)?, "count":row.get::<_, i64>(2)?}),
+            )
+        },
     )?;
     let themes = rows(
         c,
@@ -80,10 +112,12 @@ pub fn library(c: &Connection, offset: usize) -> Result<Value, String> {
             },
         )
         .map_err(db_error)?;
-    Ok(
-        json!({"photos": photos, "photo_total": photo_total, "analysis_pending": pending, "names": names,
-        "themes": themes, "rules": rules, "settings": settings}),
-    )
+    catalog["names"] = json!(names);
+    catalog["examples"] = Value::Array(examples);
+    catalog["themes"] = Value::Array(themes);
+    catalog["rules"] = Value::Array(rules);
+    catalog["settings"] = settings;
+    Ok(catalog)
 }
 
 fn save_settings(c: &Connection, input: &Value) -> Result<(), String> {
@@ -249,8 +283,21 @@ fn unlabel(c: &Connection, input: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn reject(c: &Connection, input: &Value) -> Result<(), String> {
-    reject_name(c, region_id(c, input)?, text(input, "name", NAME_LIMIT)?)
+fn review_suggestion(c: &Connection, input: &Value) -> Result<(), String> {
+    let id = region_id(c, input)?;
+    let name = text(input, "name", NAME_LIMIT)?;
+    let current: bool = c.query_row(
+        &format!("{} SELECT EXISTS(SELECT 1 FROM members WHERE id=? AND suggestion=? COLLATE NOCASE)", subjects::MEMBERS),
+        [id, name], |row| row.get(0),
+    ).map_err(db_error)?;
+    if !current {
+        return Err("This suggestion changed. Refresh the library and try again.".into());
+    }
+    if input["op"] == "confirm" {
+        save_label(c, id, name)
+    } else {
+        reject_name(c, id, name)
+    }
 }
 
 fn reject_name(c: &Connection, id: &str, name: &str) -> Result<(), String> {
@@ -363,6 +410,11 @@ fn rename_theme_references(c: &Connection, old: &str, new: &str) -> Result<(), S
 
 fn save_label(c: &Connection, id: &str, name: &str) -> Result<(), String> {
     c.execute(
+        "UPDATE regions SET suggested_name=NULL,cluster_id=NULL WHERE id=?",
+        [id],
+    )
+    .map_err(db_error)?;
+    c.execute(
         "INSERT INTO labels (region_id, name) VALUES (?1, ?2)
          ON CONFLICT (region_id) DO UPDATE SET name = excluded.name",
         params![id, name],
@@ -389,14 +441,11 @@ fn read_photo(c: &Connection, row: &Row<'_>) -> rusqlite::Result<Value> {
 }
 
 fn read_regions(c: &Connection, photo_id: &str) -> rusqlite::Result<Vec<Value>> {
-    let mut statement = c.prepare_cached(
-        "SELECT r.id, r.kind, r.x, r.y, r.w, r.h, l.name,
-            CASE WHEN NOT EXISTS (SELECT 1 FROM rejections j
-                WHERE j.region_id = r.id AND j.name = r.suggested_name COLLATE NOCASE)
-                THEN r.suggested_name END, r.model = 'manual'
-         FROM regions r LEFT JOIN labels l ON l.region_id = r.id WHERE r.photo_id = ?1
-         ORDER BY r.y, r.x, r.id",
-    )?;
+    let mut statement = c.prepare_cached(&format!(
+        "{} SELECT id,kind,x,y,w,h,label,suggestion,manual,recognizable
+         FROM members WHERE photo_id=? ORDER BY y,x,id",
+        subjects::MEMBERS
+    ))?;
     statement
         .query_map([photo_id], |row| {
             Ok(json!({
@@ -407,6 +456,7 @@ fn read_regions(c: &Connection, photo_id: &str) -> rusqlite::Result<Vec<Value>> 
                 "label": row.get::<_, Option<String>>(6)?,
                 "suggested_name": row.get::<_, Option<String>>(7)?,
                 "manual": row.get::<_, bool>(8)?,
+                "recognizable": row.get::<_, bool>(9)?,
             }))
         })?
         .collect()
@@ -703,13 +753,20 @@ mod tests {
              VALUES ('detected', 'cat', 'cat', 0, 0, 0.3, 0.3, 'pet-test', 'Mittens')",
             [],
         )?;
+        let reject = json!({"op":"reject", "region_id":"detected", "name":"Mittens"});
+        mutate(&c, &reject)?;
         mutate(
             &c,
             &json!({"op":"label", "region_id":"detected", "name":"Tofu"}),
         )?;
-        let reject = json!({"op":"reject", "region_id":"detected", "name":"Mittens"});
-        mutate(&c, &reject)?;
-        mutate(&c, &reject)?;
+        assert!(mutate(&c, &reject).is_err());
+        assert!(
+            mutate(
+                &c,
+                &json!({"op":"confirm", "region_id":"detected", "name":"Mittens"})
+            )
+            .is_err()
+        );
         let mut add = json!({"op":"region_add", "photo_id":"cat", "kind":"cat", "name":"Pip",
             "x":0.6, "y":0.6, "w":0.5, "h":0.4});
         assert!(mutate(&c, &add).is_err());
@@ -767,6 +824,62 @@ mod tests {
         let remaining = read_regions(&c, "cat")?;
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0]["id"], "detected");
+        Ok(())
+    }
+
+    #[test]
+    fn subject_review_preserves_confirmations_splits_and_calendar_rules() -> TestResult {
+        let c = db()?;
+        for id in ["a", "b", "c", "d", "e", "f", "g"] {
+            insert_photo(&c, id, true)?;
+        }
+        c.execute_batch("INSERT INTO regions(id,photo_id,kind,x,y,w,h,embedding,cluster_id)
+            SELECT id,id,'person',0,0,.2,.3,x'01',CASE WHEN id IN ('a','b','c') THEN 'auto:1' END FROM photos;
+            INSERT INTO labels VALUES('d','Rosa');
+            UPDATE regions SET suggested_name='Rosa' WHERE id IN ('e','f','g');
+            INSERT INTO rules(title,kind,start,frame_ids,names,themes,priority)
+                VALUES('Birthday','annual','06-24','[]','[\"Rosa\",\"Rose\"]','[]',1);")?;
+        let groups = subjects::list(&c)?;
+        assert_eq!(groups[0]["photos"], 1);
+        assert_eq!(groups[0]["suggestions"], 3);
+        assert_eq!(groups[1]["photos"], 3);
+        assert_eq!(library(&c, 0)?["names"], json!(["Rosa"]));
+        let unnamed = &groups[1]["key"];
+        let rosa = &groups[0]["key"];
+        let review = json!({"op":"confirm","key":rosa,"ids":["e","f"]});
+        subjects::edit(&c, &review)?;
+        assert!(subjects::edit(&c, &review).is_err());
+        subjects::edit(&c, &json!({"op":"reject","key":rosa,"ids":["g"]}))?;
+        subjects::edit(
+            &c,
+            &json!({"op":"name","key":unnamed,"ids":["a","b","c"],"name":"Rose"}),
+        )?;
+        let rose = &subjects::detail(&c, "a")?["key"];
+        subjects::edit(
+            &c,
+            &json!({"op":"merge","key":rose,"ids":["a","b","c"],
+            "target":rosa,"target_ids":["d","e","f"]}),
+        )?;
+        subjects::edit(&c, &json!({"op":"split","key":rosa,"ids":["b","d"]}))?;
+        let split = subjects::detail(&c, "b")?;
+        assert_eq!(split["members"].as_array().map(Vec::len), Some(2));
+        assert_eq!(split["key"], subjects::detail(&c, "d")?["key"]);
+        subjects::edit(
+            &c,
+            &json!({"op":"name","key":rosa,"ids":["a","c","e","f"],"name":"Rosie"}),
+        )?;
+        let library = library(&c, 0)?;
+        assert_eq!(library["names"], json!(["Rosie"]));
+        assert_eq!(library["rules"][0]["names"], json!(["Rosie"]));
+        assert_eq!(library["examples"][0]["count"], 4);
+        assert_eq!(
+            c.query_row(
+                "SELECT count(*) FROM rejections WHERE name='Rosie'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )?,
+            3
+        );
         Ok(())
     }
 
@@ -871,6 +984,7 @@ mod tests {
         let next = library(&c, 48)?;
         assert_eq!(next["photos"].as_array().ok_or("expected photos")?.len(), 1);
         assert_eq!(next["photos"][0]["id"], "photo-48");
+        assert_eq!(photo(&c, "photo-48")?, next["photos"][0]);
         Ok(())
     }
 

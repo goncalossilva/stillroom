@@ -14,7 +14,7 @@ use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::RwLock;
 
-use crate::{database_path, engine, jobs};
+use crate::{catalog, database_path, engine, jobs};
 
 // Serialize decodes; a delete must not race a re-upload or a frame rendition.
 static PHOTO_FILES: RwLock<()> = RwLock::const_new(());
@@ -31,6 +31,13 @@ pub fn dashboard_routes(api: &mut Router) {
     api.get("/state", state);
     api.get("/thumb/{id}", thumb);
     api.get("/photo-ids", photo_ids);
+    api.get("/photos", photos);
+    api.get("/photos/{id}", photo);
+    api.get("/subjects", subjects);
+    api.get("/subjects/{id}", subject);
+    api.post("/subjects", edit_subject)
+        .middleware(dashboard_origin)
+        .middleware(LimitBody::megabytes(2));
     api.post("/photos", upload)
         .middleware(dashboard_origin)
         .middleware(LimitBody::megabytes(256))
@@ -103,6 +110,50 @@ async fn state(Query(page): Query<Page>) -> laravel::Result<Response> {
     })
 }
 
+async fn photos(Query(page): Query<Page>) -> laravel::Result<Response> {
+    library(move |c| catalog::photos(c, page.offset)).await
+}
+
+async fn photo(Params(id): Params<String>) -> laravel::Result<Response> {
+    library(move |c| catalog::photo(c, &id)).await
+}
+
+async fn subjects() -> laravel::Result<Response> {
+    library(catalog::subjects::list).await
+}
+
+async fn subject(Params(id): Params<String>) -> laravel::Result<Response> {
+    library(move |c| catalog::subjects::detail(c, &id)).await
+}
+
+async fn edit_subject(axum::Json(command): axum::Json<Value>) -> laravel::Result<Response> {
+    let result =
+        laravel::task::spawn_blocking(move || engine::edit_subject(&database_path(), &command))
+            .await?;
+    if let Err(message) = result {
+        return Ok(failure(StatusCode::UNPROCESSABLE_ENTITY, &message));
+    }
+    jobs::enqueue().await?;
+    Ok(Json(json!({"ok":true})).into_response())
+}
+
+async fn library(
+    read: impl FnOnce(&rusqlite::Connection) -> Result<Value, String> + Send + 'static,
+) -> laravel::Result<Response> {
+    let result =
+        laravel::task::spawn_blocking(move || engine::read_library(&database_path(), read)).await?;
+    Ok(match result {
+        Ok(data) => Json(data).into_response(),
+        Err(message) if matches!(message.as_str(), "Photo not found" | "Subject not found") => {
+            failure(StatusCode::NOT_FOUND, &message)
+        }
+        Err(_) => failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not read the library",
+        ),
+    })
+}
+
 async fn photo_ids() -> laravel::Result<Response> {
     let ids = laravel::task::spawn_blocking(|| engine::photo_ids(&database_path())).await?;
     Ok(match ids {
@@ -161,7 +212,9 @@ async fn action(axum::Json(command): axum::Json<Value>) -> laravel::Result<Respo
     let op = command["op"].as_str();
     let refresh = matches!(
         op,
-        Some("theme_save" | "photo_delete" | "label" | "unlabel" | "exclude")
+        Some(
+            "theme_save" | "photo_delete" | "label" | "unlabel" | "confirm" | "reject" | "exclude"
+        )
     );
     let origin = laravel::config().app.url.clone();
     let result = laravel::task::spawn_blocking(move || {

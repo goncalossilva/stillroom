@@ -62,6 +62,15 @@ pub fn action(path: &Path, origin: &str, input: &Value) -> Result<Value> {
     .map_err(message)
 }
 
+pub fn edit_subject(path: &Path, input: &Value) -> Result<()> {
+    transact(path, |tx| {
+        catalog::subjects::edit(tx, input)?;
+        tx.execute("DELETE FROM plans", [])?;
+        Ok(())
+    })
+    .map_err(message)
+}
+
 fn add_frame(path: &Path, origin: &str, input: &Value) -> Result<Value> {
     let host = catalog::text(input, "host", 128)?;
     let (name, orientation) = catalog::frame_details(input)?;
@@ -83,6 +92,13 @@ fn add_frame(path: &Path, origin: &str, input: &Value) -> Result<Value> {
     device::provision_verified(&panel.host, &panel.id, origin, &token, &wake)
         .map_err(|why| format!("Frame saved but not armed; wake it and add it again. {why}"))?;
     Ok(json!({"ok":true,"id":panel.id}))
+}
+
+/// Scrolling and reviewing subjects should not take the planner's writer lock.
+pub fn read_library(path: &Path, read: impl FnOnce(&Connection) -> Result<Value>) -> Result<Value> {
+    let mut c = connect(path).map_err(message)?;
+    let tx = c.transaction().map_err(message)?;
+    read(&tx)
 }
 
 pub fn state_page(path: &Path, offset: usize) -> Result<Value> {
