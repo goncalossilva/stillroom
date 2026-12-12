@@ -11,6 +11,15 @@
 .portrait-crop img.loaded { opacity: 1; }
 .subject .portrait-crop { width: 82%; max-width: 134px; border-radius: 50%; margin-bottom: .7rem; }
 .subject:hover .portrait-crop { outline: 1px solid var(--accent); outline-offset: 3px; }
+.recommended-merge, .recommended-pair { display: flex; flex-wrap: wrap; align-items: center; gap: .85rem 1.5rem; }
+.recommended-merge { justify-content: space-between; padding: 1rem clamp(.85rem, 3vw, 1.25rem); border: 1px solid var(--line); border-radius: 12px; }
+.subjects > .recommended-merge + :is(section, details) { margin-top: 1.75rem; padding-top: 0; border-top: 0; }
+.recommended-merge h2 { font-size: 1.35rem; }
+.recommended-merge .caption { margin-bottom: .35rem; }
+.recommended-merge [data-action='recommended-skip'] { border-color: transparent; }
+.recommended-portraits { display: flex; gap: .85rem; }
+.recommended-portraits > div { display: grid; justify-items: center; gap: .25rem; text-align: center; font-size: .8rem; }
+.recommended-portraits .portrait-crop { width: 6rem; border-radius: 50%; }
 .subject-link { text-decoration: underline; text-underline-offset: .15em; color: var(--accent); }
 .subjects-back { display: inline-flex; align-items: center; gap: .45rem; color: var(--accent); }
 .subjects-back .icon { transform: rotate(180deg); }
@@ -27,7 +36,14 @@
 .merge-pair .portrait-crop { max-width: 100px; border-radius: 50%; }
 .merge-review { grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); gap: .5rem; }
 .split-grid, .merge-review { max-height: 48dvh; padding: 5px; overflow-y: auto; }
+.recommended-review { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(.75rem, 3vw, 1.5rem); }
+.recommended-review .merge-review { padding: .5rem 0 0; max-height: none; overflow: visible; }
+@media (max-width: 900px) {
+  .recommended-merge, .recommended-pair, .recommended-merge .actions { justify-content: center; }
+  .recommended-pair { text-align: center; }
+}
 @media (max-width: 700px) {
+  .recommended-review .merge-review { grid-template-columns: repeat(auto-fill, minmax(52px, 1fr)); }
   .subject-grid, .crops, .split-grid { grid-template-columns: repeat(auto-fill, minmax(94px, 1fr)); gap: 1rem .5rem; }
   .appearance-grid:not(.crops) { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
   .subject > span:nth-child(2) { font-size: 1rem; }

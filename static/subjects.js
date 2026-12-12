@@ -22,7 +22,7 @@ async function loadSubjects(root) {
       return;
     }
     if (!id) {
-      root.innerHTML = subjectGallery(groups);
+      showSubjectGallery(root, groups);
       return;
     }
     const group = groups.find(g => g.key === detail.key);
@@ -31,6 +31,96 @@ async function loadSubjects(root) {
   } catch (error) {
     root.innerHTML = empty('Could not open subjects', html(error.message), id ? link('All subjects', '#library/subjects') : button('Try again', 'refresh'));
   }
+}
+
+function showSubjectGallery(root, groups) {
+  const pairs = recommendedMerges(groups);
+  const compact = { compact: true };
+  root.innerHTML = `${pairs.length ? `<section class="recommended-merge" aria-labelledby="recommended-merge-title">
+    <div class="recommended-pair" aria-live="polite" aria-atomic="true"></div>
+    <div class="actions">${button('Merge', 'recommended-merge', { ...compact, primary: true })}
+      ${button('Keep separate', 'recommended-separate', compact)}
+      ${pairs.length > 1 ? button('Skip', 'recommended-skip', compact) : ''}</div>
+  </section>` : ''}${subjectGallery(groups)}`;
+  if (!pairs.length) return;
+
+  const card = $('.recommended-merge', root);
+  const preview = $('.recommended-pair', card);
+  let index = 0;
+  const showPair = () => {
+    const pair = pairs[index];
+    preview.innerHTML = `<div><p class="caption">Suggested merge${pairs.length > 1 ? ` · ${index + 1} of ${pairs.length}` : ''}</p>
+      <h2 id="recommended-merge-title">${matchQuestion(pair[0])}</h2></div>
+      <div class="recommended-portraits">${pair.map(group => `<div>${portraitImage(group.cover)}<p class="help">${appearances(group.count)}</p></div>`).join('')}</div>`;
+  };
+  showPair();
+  const skip = $('[data-action="recommended-skip"]', card);
+  if (skip) skip.onclick = () => {
+    index = (index + 1) % pairs.length;
+    showPair();
+  };
+  for (const op of ['merge', 'separate']) {
+    const control = $(`[data-action="recommended-${op}"]`, card);
+    control.onclick = () => {
+      control.focus({ preventScroll: true });
+      reviewRecommendation(card, pairs[index], op);
+    };
+  }
+}
+
+function recommendedMerges(groups) {
+  const ranks = new Map();
+  for (const group of groups) {
+    const rank = group.match;
+    if (!Number.isInteger(rank) || rank < 1) continue;
+    if (!ranks.has(rank)) ranks.set(rank, []);
+    ranks.get(rank).push(group);
+  }
+  return [...ranks].sort(([a], [b]) => a - b).flatMap(([, pair]) => {
+    const [group, target] = pair;
+    return pair.length === 2 && !group.name && !target.name && group.kind === target.kind && group.key !== target.key ? [pair] : [];
+  });
+}
+
+const matchQuestion = group => `Same ${kindLabel(group.kind).toLowerCase()}?`;
+
+async function reviewRecommendation(card, [group, target], op) {
+  const title = matchQuestion(group);
+  const separate = op === 'separate';
+  const changed = 'These subjects changed. Refresh Subjects and try again.';
+  dialog(title, '<p class="help" role="status">Loading appearances…</p>', true);
+  const loading = $('.dialog-body', modal);
+  try {
+    const [source, other] = await Promise.all([group, target].map(g => api(`subjects/${encodeURIComponent(g.cover.id)}`)));
+    if (!modal.open || !loading.isConnected) return;
+    if (!card.isConnected || source.key !== group.key || other.key !== target.key
+      || source.members.length !== group.count || other.members.length !== target.count) throw new Error(changed);
+
+    dialog(title, `<form class="stack"><p>${separate ? 'Keep these groups separate?' : 'Merge these appearances into one unnamed subject?'}</p>
+      <div class="recommended-review">${[source, other].map(({ members }, i) => `<section aria-labelledby="recommended-group-${i}">
+        <h3 id="recommended-group-${i}">Group ${i + 1}</h3><p class="help">${appearances(members.length)}</p>
+        <div class="merge-review">${members.map(portraitImage).join('')}</div>
+      </section>`).join('')}</div>${formEnd(separate ? 'Keep separate' : 'Merge')}</form>`, true);
+    const form = $('.dialog-body form', modal);
+    // Submit precisely what was reviewed; the server rejects changes made since then.
+    const fields = { ids: appearanceIds(source.members), target: target.key, target_ids: appearanceIds(other.members), recommended: true };
+    bindForm(form, async () => {
+      try {
+        if (!card.isConnected) throw new Error(changed);
+        await saveSubject(group, op, fields, separate ? 'Subjects kept separate.' : 'Subjects merged.');
+      } catch (error) {
+        if (modal.open && form.isConnected) recommendationError(title, error.message);
+      }
+    });
+  } catch (error) {
+    if (modal.open && loading.isConnected) recommendationError(title, error.message);
+  }
+}
+
+function recommendationError(title, message) {
+  dialog(title, `<div class="stack"><p class="alert" role="alert">${html(message)}</p>
+    <div class="actions">${button('Cancel', 'modal-close')}${button('Refresh subjects', 'refresh', { primary: true })}</div></div>`);
+  $('[data-action="refresh"]', modal).onclick = () => modal.close();
 }
 
 function subjectGallery(groups, picking = false) {
