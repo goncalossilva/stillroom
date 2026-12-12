@@ -9,10 +9,13 @@ use laravel::prelude::{IntoResponse, Json, Params, Request, Response, Router, St
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{database_path, engine, jobs};
+use crate::{database_path, diagnostics, engine, jobs};
 
 pub fn public_routes(router: &mut Router) {
     router.get("/", index);
+    if diagnostics::enabled() {
+        router.get("/logs", logs);
+    }
     router.get("/static/{asset}", asset);
     router.get("/eink_pull", pull);
     router.get("/eink_signal", signal);
@@ -64,6 +67,18 @@ async fn dashboard_origin(request: Request, next: Next) -> Response {
         );
     }
     next.run(request).await
+}
+
+async fn logs() -> laravel::Result<Response> {
+    Ok(
+        match laravel::task::spawn_blocking(diagnostics::snapshot).await? {
+            Ok(data) => Json(data).into_response(),
+            Err(_) => failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Cannot read scan diagnostics",
+            ),
+        },
+    )
 }
 
 #[derive(Deserialize)]

@@ -102,6 +102,7 @@ fn lan_dashboard_works_without_a_session_and_shares_the_worker_catalog() -> Test
     let _server = Server(
         binary(data)
             .env("APP_URL", ORIGIN)
+            .env("STILLROOM_DIAGNOSTICS", "1")
             .env("SERVER_HOST", "127.0.0.1")
             .env("SERVER_PORT", port.to_string())
             .stdout(Stdio::null())
@@ -201,6 +202,7 @@ fn lan_dashboard_works_without_a_session_and_shares_the_worker_catalog() -> Test
     let work = || {
         binary(data)
             .args(["queue:work", "--max-jobs=1", "--stop-when-empty"])
+            .env("STILLROOM_DIAGNOSTICS", "1")
             .env("PATH", data)
             .output()
     };
@@ -230,6 +232,15 @@ fn lan_dashboard_works_without_a_session_and_shares_the_worker_catalog() -> Test
         0,
         "successful subprocess must acknowledge the job"
     );
+    let logs: serde_json::Value = agent
+        .get(format!("{backend}/logs"))
+        .header("host", HOST)
+        .call()?
+        .into_body()
+        .read_json()?;
+    assert_eq!(logs["previous"][1]["status"], "exit status: 1");
+    assert_eq!(logs["latest"][1]["status"], "exit status: 0");
+    assert_eq!(logs["queue"], json!([]));
     verify_theme_dispatch(&agent, &backend, &db)?;
     verify_image_origin(&agent, &backend, &db)?;
     Ok(())

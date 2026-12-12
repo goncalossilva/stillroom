@@ -40,12 +40,15 @@ async fn ensure_scan(needs_unclaimed: bool) -> laravel::Result<()> {
 #[job(name = "library.reconcile", tries = 3, backoff = [30.seconds(), 5.minutes()], timeout = 12.hours())]
 impl Reconcile {
     async fn handle(self) -> laravel::Result<()> {
-        let status = Command::new("python3")
+        crate::diagnostics::start();
+        let result = Command::new("python3")
             .args(["-m", "worker.index"])
             .stdin(Stdio::null())
             .kill_on_drop(true)
             .status()
-            .await?;
+            .await;
+        crate::diagnostics::finish(&result);
+        let status = result?;
         if !status.success() {
             return Err(
                 std::io::Error::other(format!("photo indexer exited with {status}")).into(),

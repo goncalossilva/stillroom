@@ -1,6 +1,7 @@
 mod calendar;
 mod catalog;
 mod device;
+mod diagnostics;
 mod engine;
 mod jobs;
 mod selection;
