@@ -13,6 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO
 
+import numpy as np
 import pillow_heif
 from PIL import Image, ImageOps
 
@@ -248,7 +249,15 @@ def derive(f: BinaryIO, thumb: Path, source: Path) -> tuple[int, int, str | None
             original.draft("RGB", (2560, 2560))
             upright = ImageOps.exif_transpose(original)
             upright.thumbnail((2560, 2560), Image.Resampling.LANCZOS)
-            if upright.has_transparency_data:
+            if original.format == "PNG" and upright.mode == "I;16":
+                # Pillow clips these samples to 255 on direct RGB conversion.
+                pixels = np.asarray(upright)
+                gray = (pixels >> 8).astype(np.uint8)
+                transparent = upright.info.get("transparency")
+                if isinstance(transparent, int):
+                    gray[pixels == transparent] = 255
+                rgb = Image.fromarray(gray).convert("RGB")
+            elif upright.has_transparency_data:
                 rgba = upright.convert("RGBA")
                 rgb = Image.new("RGB", upright.size, "white")
                 rgb.paste(rgba, mask=rgba.getchannel("A"))

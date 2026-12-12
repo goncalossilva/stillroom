@@ -148,7 +148,7 @@ class LibraryTest(unittest.TestCase):
             reconcile(self.db, self.root, self.data, 0)
         self.assertEqual(self.db.execute("SELECT available FROM photos").fetchall(), [(1,)])
 
-    def test_exif_orientation_date_and_heif_are_normalized(self) -> None:
+    def test_images_are_normalized(self) -> None:
         self.cat.unlink()
         image = Image.new("RGB", (40, 20), "red")
         exif = Image.Exif()
@@ -156,6 +156,10 @@ class LibraryTest(unittest.TestCase):
         exif[0x8769] = {36867: "2022:06:23 23:10:17", 36881: "+01:00"}
         image.save(self.root / "exif.jpg", exif=exif)
         image.save(self.root / "phone.heic", "HEIF")
+        gray = Image.new("I;16", (64, 16))
+        for i, tone in enumerate((512, 32768, 32769, 65535)):
+            gray.paste(Image.new("I;16", (16, 16), tone), (16 * i, 0))
+        gray.save(self.root / "gray.png", transparency=32769)
         (self.root / "broken.png").write_bytes(b"corrupt")
         self.assertEqual(reconcile(self.db, self.root, self.data, 0).invalid, 1)
         taken, width, height, thumb, source = self.db.execute(
@@ -166,4 +170,14 @@ class LibraryTest(unittest.TestCase):
             with Image.open(path) as derived:
                 self.assertEqual(derived.size, (20, 40))
                 self.assertFalse(derived.getexif())
-        self.assertEqual(self.db.execute("SELECT count(*) FROM photos").fetchone(), (2,))
+        gray_paths = self.db.execute(
+            "SELECT thumb,source FROM photos JOIN paths ON photo_id=id WHERE path='gray.png'"
+        ).fetchone()
+        for path in gray_paths:
+            with Image.open(path) as derived:
+                gray8 = derived.convert("L")
+                for i, expected in enumerate((2, 128, 255, 255)):
+                    actual = gray8.getpixel((16 * i + 8, 8))
+                    assert isinstance(actual, int)
+                    self.assertAlmostEqual(actual, expected, delta=3)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM photos").fetchone(), (3,))
