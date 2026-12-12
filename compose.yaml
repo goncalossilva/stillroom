@@ -1,0 +1,65 @@
+name: stillroom
+
+x-runtime: &runtime
+  image: ghcr.io/goncalossilva/stillroom:latest
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+
+services:
+  migrate:
+    <<: *runtime
+    command: [migrate, --force]
+    network_mode: none
+    volumes:
+      - data:/data
+    cpus: 1.0
+    mem_limit: 512m
+
+  web:
+    <<: *runtime
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      APP_URL: ${APP_URL:?Set APP_URL in .env to the origin your frames can reach}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    volumes:
+      - data:/data
+    cpus: 1.0
+    mem_limit: 1g
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:13536/up', timeout=2).close()"]
+      start_period: 10s
+      interval: 20s
+      timeout: 3s
+      retries: 3
+
+  worker:
+    <<: *runtime
+    command: [queue:work, --concurrency=1]
+    network_mode: none
+    restart: unless-stopped
+    stop_grace_period: 2m
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      LIBRARY_MARKER: ${LIBRARY_MARKER:-}
+    volumes:
+      - data:/data
+      - type: bind
+        source: /srv/photos # Set to the existing photo directory on the host.
+        target: /photos
+        read_only: true
+        bind:
+          create_host_path: false
+    cpus: 2.0
+    mem_limit: 4g
+
+volumes:
+  data:

@@ -1,0 +1,152 @@
+//! Calendar values shared by catalog writes and planner reads.
+use jiff::{
+    ToSpan,
+    civil::{Date, Time},
+    tz::TimeZone,
+};
+
+type MonthDay = (i8, i8);
+
+pub(crate) enum RuleDates {
+    Once {
+        start: Date,
+        end: Option<Date>,
+    },
+    Annual {
+        start: MonthDay,
+        end: Option<MonthDay>,
+    },
+    Easter {
+        days_before: i64,
+    },
+}
+
+impl RuleDates {
+    pub(crate) fn parse(
+        kind: &str,
+        start: Option<&str>,
+        end: Option<&str>,
+    ) -> Result<Self, String> {
+        let annual = match kind {
+            "once" => false,
+            "annual" => true,
+            "easter" | "carnival" if start.is_none() && end.is_none() => {
+                return Ok(Self::Easter {
+                    days_before: if kind == "carnival" { 47 } else { 0 },
+                });
+            }
+            "easter" | "carnival" => {
+                return Err("Easter and Carnival dates are calculated automatically".into());
+            }
+            _ => return Err("Rule kind must be once, annual, easter, or carnival".into()),
+        };
+        let start = parse_date(start.ok_or("Enter a start date")?, annual, "start")?;
+        let end = end
+            .map(|value| parse_date(value, annual, "end"))
+            .transpose()?;
+        if annual {
+            let month_day = |date: Date| (date.month(), date.day());
+            return Ok(Self::Annual {
+                start: month_day(start),
+                end: end.map(month_day),
+            });
+        }
+        if end.is_some_and(|end| end < start) {
+            return Err("End date must be on or after the start date".into());
+        }
+        Ok(Self::Once { start, end })
+    }
+
+    pub(crate) fn storage_dates(&self) -> (Option<String>, Option<String>) {
+        match *self {
+            Self::Once { start, end } => (Some(start.to_string()), end.map(|end| end.to_string())),
+            Self::Annual { start, end } => {
+                let format = |(month, day)| format!("{month:02}-{day:02}");
+                (Some(format(start)), end.map(format))
+            }
+            Self::Easter { .. } => (None, None),
+        }
+    }
+
+    pub(crate) fn anchor(&self, date: Date) -> Option<Date> {
+        match *self {
+            Self::Once { start, end } => {
+                (start <= date && date <= end.unwrap_or(start)).then_some(start)
+            }
+            Self::Annual { start, end } => {
+                let end = end.unwrap_or(start);
+                [date.year(), date.year() - 1].into_iter().find_map(|year| {
+                    let a = Date::new(year, start.0, start.1).ok()?;
+                    let b = Date::new(year + i16::from(end < start), end.0, end.1).ok()?;
+                    (a <= date && date <= b).then_some(a)
+                })
+            }
+            Self::Easter { days_before } => {
+                let event = easter(date.year())?.checked_sub(days_before.days()).ok()?;
+                (date == event).then_some(event)
+            }
+        }
+    }
+}
+
+pub(crate) fn parse_timezone(name: &str) -> Result<TimeZone, &'static str> {
+    TimeZone::get(name).map_err(|_| "Choose a valid IANA timezone, e.g. Europe/Lisbon")
+}
+
+pub(crate) fn parse_cadence(days: Option<i64>) -> Result<i64, &'static str> {
+    days.filter(|days| (1..=365).contains(days))
+        .ok_or("cadence must be a whole number between 1 and 365")
+}
+
+pub(crate) fn parse_times(times: &[impl AsRef<str>]) -> Result<Vec<Time>, &'static str> {
+    if times.is_empty() {
+        return Err("Enter at least one refresh time");
+    }
+    times
+        .iter()
+        .map(|time| {
+            let time = time.as_ref();
+            Time::strptime("%H:%M", time)
+                .ok()
+                .filter(|parsed| time.len() == 5 && parsed.strftime("%H:%M").to_string() == time)
+                .ok_or("Refresh times must be valid 24-hour times in HH:MM format")
+        })
+        .collect()
+}
+
+fn parse_date(value: &str, annual: bool, field: &str) -> Result<Date, String> {
+    let full = if annual && value.len() == 5 {
+        format!("2000-{value}") // Validate against a leap year so 02-29 can recur.
+    } else {
+        value.to_owned()
+    };
+    Date::strptime("%F", &full)
+        .ok()
+        .filter(|date| full.len() == 10 && !full.starts_with("0000") && date.to_string() == full)
+        .ok_or_else(|| {
+            format!(
+                "Enter a valid {field} date ({})",
+                if annual {
+                    "MM-DD or YYYY-MM-DD"
+                } else {
+                    "YYYY-MM-DD"
+                }
+            )
+        })
+}
+
+/// Gregorian computus (Meeus/Jones/Butcher).
+fn easter(year: i16) -> Option<Date> {
+    let a = year % 19;
+    let b = year / 100;
+    let c = year % 100;
+    let d = (19 * a + b - b / 4 - (b - (b + 8) / 25 + 1) / 3 + 15) % 30;
+    let e = (32 + 2 * (b % 4) + 2 * (c / 4) - d - c % 4) % 7;
+    let f = d + e - 7 * ((a + 11 * d + 22 * e) / 451) + 114;
+    Date::new(
+        year,
+        (f / 31).try_into().ok()?,
+        (f % 31 + 1).try_into().ok()?,
+    )
+    .ok()
+}

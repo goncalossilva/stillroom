@@ -1,0 +1,25 @@
+# Keep deployment secrets and local photo/state directories out of the build context.
+*
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!src/
+!src/**
+!database/
+!database/**
+!static/
+!static/**
+!tests/
+!tests/**
+!worker/
+!worker/**
+
+**/.env
+**/.env.*
+**/.venv
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/.DS_Store

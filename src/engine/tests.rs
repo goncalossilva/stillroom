@@ -1,0 +1,184 @@
+use std::error::Error;
+use std::path::Path;
+
+use jiff::{SignedDuration, Timestamp};
+use rusqlite::params;
+use serde_json::{Value, json};
+use tempfile::tempdir;
+
+use super::{action, connect, image, init, pull, signal, stamp, state_page, thumb};
+use crate::selection::Planner;
+use crate::timestamps::parse;
+
+type Test = Result<(), Box<dyn Error>>;
+const ORIGIN: &str = "http://192.168.1.10:13536";
+
+fn register(db: &Path, frame: &str, wake: &str) -> Test {
+    connect(db)?.execute("INSERT INTO frames(id,name,host,orientation,width,height,token,next_wake) VALUES(?,?,'192.168.1.25','landscape',36,24,?,?)",params![frame,frame,frame,wake])?;
+    Ok(())
+}
+fn import(db: &Path, id: &str) -> Test {
+    let root = db.parent().ok_or("missing root")?;
+    let mut files = Vec::new();
+    for sub in ["thumbs", "sources"] {
+        std::fs::create_dir_all(root.join(sub))?;
+        let f = root.join(sub).join(format!("{id}.jpg"));
+        std::fs::write(&f, include_bytes!("../../worker/tests/fixtures/cat.jpg"))?;
+        files.push(f);
+    }
+    connect(db)?.execute(
+        "INSERT INTO photos(id,width,height,thumb,source) VALUES(?,100,100,?,?)",
+        params![id, files[0].to_str(), files[1].to_str()],
+    )?;
+    Ok(())
+}
+#[test]
+fn actual_pull_reuses_household_preview_and_render_then_records_feedback() -> Test {
+    let dir = tempdir()?;
+    let db = dir.path().join("db");
+    init(&db)?;
+    let slot = stamp(Timestamp::now());
+    register(&db, "hall", &slot)?;
+    register(&db, "den", &slot)?;
+    import(&db, "one")?;
+    import(&db, "two")?;
+    let previews = state_page(&db, 0)?;
+    let frames = previews["frames"].as_array().ok_or("no frames")?;
+    assert_ne!(
+        frames[0]["preview"]["photo_id"],
+        frames[1]["preview"]["photo_id"]
+    );
+    let hall = &frames
+        .iter()
+        .find(|f| f["id"] == "hall")
+        .ok_or("missing hall")?["preview"]["photo_id"];
+    let offer = pull(
+        &db,
+        ORIGIN,
+        "hall",
+        "wire-hall",
+        "first",
+        Some(&slot),
+        Some(75),
+    )?;
+    assert_eq!(offer["status"], 200);
+    assert_eq!(
+        offer,
+        pull(
+            &db,
+            ORIGIN,
+            "hall",
+            "wire-hall",
+            "retried",
+            Some(&slot),
+            Some(81)
+        )?
+    );
+    assert_eq!(
+        offer,
+        pull(&db, ORIGIN, "hall", "wire-hall", "first", None, None)?
+    );
+    let file = offer["data"]["image_url"]
+        .as_str()
+        .and_then(|s| s.strip_prefix(&format!("{ORIGIN}/images/")))
+        .ok_or("no image")?;
+    assert!(file.ends_with("_L.jpg"));
+    let rendered = image(&db, file)?;
+    assert_eq!(::image::image_dimensions(rendered)?, (24, 36));
+    signal(&db, "hall", "retried", true)?;
+    assert!(
+        matches!(signal(&db, "den", "retried", true), Err(message) if message == "Unknown receipt")
+    );
+    assert!(matches!(
+        pull(&db, ORIGIN, "hall", "wrong wire ID", "other", None, None),
+        Err(message) if message == "Unknown frame"
+    ));
+    let state = state_page(&db, 0)?;
+    let h = state["frames"]
+        .as_array()
+        .and_then(|fs| fs.iter().find(|f| f["id"] == "hall"))
+        .ok_or("missing hall")?;
+    assert_eq!(&h["history"][0]["photo_id"], hall);
+    assert_eq!(h["history"][0]["confirmed"], true);
+    assert_eq!(h["history"].as_array().map(Vec::len), Some(1));
+    assert_eq!(h["battery"], 81);
+    action(
+        &db,
+        ORIGIN,
+        &json!({"op":"exclude","photo_id":hall,"excluded":true}),
+    )?;
+    assert!(image(&db, file).is_err());
+    assert!(thumb(&db, hall.as_str().ok_or("photo id")?).is_ok());
+    Ok(())
+}
+#[test]
+fn cached_preview_does_not_apply_yesterdays_birthday_to_a_late_frame() -> Test {
+    let dir = tempdir()?;
+    let db = dir.path().join("db");
+    init(&db)?;
+    let before = parse("2027-06-23T22:59:00Z")?;
+    let after = before + SignedDuration::from_mins(2); // Europe/Lisbon crosses midnight.
+    register(&db, "hall", &stamp(before))?;
+    register(&db, "den", &stamp(after))?;
+    import(&db, "ordinary")?;
+    import(&db, "other")?;
+    let c = connect(&db)?;
+    c.execute("INSERT INTO rules(title,kind,start,frame_ids,names,themes,priority) VALUES('Birthday','annual','06-23','[\"hall\"]','[\"Ana\"]','[]',1)", [])?;
+    Planner::new(&c)?.ensure_plans(before)?;
+    let chosen = || {
+        c.query_row(
+            "SELECT photo_id FROM plans WHERE frame_id='hall'",
+            [],
+            |r| r.get::<_, Option<String>>(0),
+        )
+    };
+    assert_eq!(chosen()?, None, "no confirmed birthday photos");
+    c.execute(
+        "UPDATE plans SET reason='Keep this cached plan' WHERE frame_id='den'",
+        [],
+    )?;
+    Planner::new(&c)?.ensure_plans(after)?;
+    assert_eq!(
+        chosen()?.as_deref(),
+        Some("other"),
+        "den already has ordinary planned"
+    );
+    let reason: String = c.query_row("SELECT reason FROM plans WHERE frame_id='den'", [], |r| {
+        r.get(0)
+    })?;
+    assert_eq!(reason, "Keep this cached plan");
+    Ok(())
+}
+
+#[test]
+fn cache_hit_does_not_load_calendar_rules() -> Test {
+    let dir = tempdir()?;
+    let db = dir.path().join("db");
+    init(&db)?;
+    let now = parse("2027-06-24T08:00:00Z")?;
+    register(&db, "hall", &stamp(now))?;
+    let c = connect(&db)?;
+    Planner::new(&c)?.ensure_plans(now)?;
+    c.execute("INSERT INTO rules(title,kind,start,frame_ids,names,themes,priority) VALUES('Bad rule','once',NULL,'[]','[]','[]',1)", [])?;
+    Planner::new(&c)?.ensure_plans(now)?;
+    assert!(Planner::new(&c)?.next("hall", now).is_err());
+    Ok(())
+}
+
+#[test]
+fn empty_cycle_still_has_next_wake_and_stale_paths_cannot_escape() -> Test {
+    let dir = tempdir()?;
+    let db = dir.path().join("db");
+    init(&db)?;
+    register(
+        &db,
+        "frame",
+        &stamp(Timestamp::now() - SignedDuration::from_mins(1)),
+    )?;
+    let r = pull(&db, ORIGIN, "frame", "wire", "pull", None, None)?;
+    assert_eq!(r["status"], 204);
+    assert_eq!(r["data"]["image_url"], Value::Null);
+    assert!(parse(r["data"]["next_cron_time"].as_str().ok_or("no next wake")?)? > Timestamp::now());
+    assert!(image(&db, "../secret").is_err());
+    Ok(())
+}

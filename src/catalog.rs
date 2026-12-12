@@ -1,0 +1,869 @@
+use rusqlite::{Connection, OptionalExtension, Params, Row, params, types::Type};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::calendar::{RuleDates, parse_cadence, parse_times, parse_timezone};
+
+const PAGE_SIZE: i64 = 48;
+const NAME_LIMIT: usize = 120;
+const ID_LIMIT: usize = 255;
+
+/// The engine supplies the transaction, including for mutations with multiple writes.
+pub fn mutate(c: &Connection, input: &Value) -> Result<(), String> {
+    match text(input, "op", 30)? {
+        "settings" => save_settings(c, input),
+        "frame_update" => update_frame(c, input),
+        "theme_save" => save_theme(c, input),
+        "rule_save" => save_rule(c, input),
+        "rule_delete" => delete_rule(c, input),
+        "label" => label(c, input),
+        "unlabel" => unlabel(c, input),
+        "reject" => reject(c, input),
+        "region_add" => add_region(c, input),
+        "exclude" => exclude(c, input),
+        "photo_theme" => set_photo_theme(c, input),
+        _ => Err("Unknown catalog operation".into()),
+    }
+}
+
+pub fn library(c: &Connection, offset: usize) -> Result<Value, String> {
+    let offset = i64::try_from(offset).map_err(|_| "Photo offset is too large")?;
+    let photo_total = c
+        .query_row("SELECT count(*) FROM photos WHERE available", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .map_err(db_error)?;
+    let photos = rows(
+        c,
+        "SELECT id, captured_at, width, height, excluded,
+             (SELECT min(path) FROM paths WHERE photo_id = p.id)
+         FROM photos p WHERE available ORDER BY captured_at DESC, id LIMIT ?1 OFFSET ?2",
+        params![PAGE_SIZE, offset],
+        |row| read_photo(c, row),
+    )?;
+    let names = rows(
+        c,
+        "SELECT DISTINCT name FROM labels ORDER BY name COLLATE NOCASE, name",
+        [],
+        |row| row.get::<_, String>(0),
+    )?;
+    let themes = rows(
+        c,
+        "SELECT id, name, description FROM themes ORDER BY name COLLATE NOCASE, id",
+        [],
+        |row| {
+            Ok(json!({
+                "id": row.get::<_, i64>(0)?,
+                "name": row.get::<_, String>(1)?,
+                "description": row.get::<_, String>(2)?,
+            }))
+        },
+    )?;
+    let rules = rows(
+        c,
+        "SELECT id, title, kind, start, end, frame_ids, names, themes, priority, cadence, times
+         FROM rules ORDER BY priority DESC, id",
+        [],
+        read_rule,
+    )?;
+    let settings = c
+        .query_row(
+            "SELECT timezone, cadence, times FROM config WHERE id = 1",
+            [],
+            |row| {
+                Ok(json!({
+                    "timezone": row.get::<_, String>(0)?,
+                    "cadence": row.get::<_, i64>(1)?,
+                    "times": read_json(row, 2)?,
+                }))
+            },
+        )
+        .map_err(db_error)?;
+    Ok(
+        json!({"photos": photos, "photo_total": photo_total, "names": names,
+        "themes": themes, "rules": rules, "settings": settings}),
+    )
+}
+
+fn save_settings(c: &Connection, input: &Value) -> Result<(), String> {
+    let timezone = text(input, "timezone", NAME_LIMIT)?;
+    parse_timezone(timezone)?;
+    let cadence = cadence(input)?.ok_or("Enter a refresh cadence in days")?;
+    let times = times(input)?.ok_or("Enter at least one refresh time")?;
+    require_change(
+        c.execute(
+            "UPDATE config SET timezone = ?1, cadence = ?2, times = ?3 WHERE id = 1",
+            params![timezone, cadence, times],
+        ),
+        "Household settings",
+    )
+}
+
+fn update_frame(c: &Connection, input: &Value) -> Result<(), String> {
+    let id = text(input, "id", ID_LIMIT)?;
+    let (name, orientation) = frame_details(input)?;
+    require_change(
+        c.execute(
+            "UPDATE frames SET name = ?1, orientation = ?2 WHERE id = ?3",
+            params![name, orientation, id],
+        ),
+        "Frame",
+    )
+}
+
+pub(crate) fn frame_details(input: &Value) -> Result<(&str, &str), String> {
+    let name = text(input, "name", NAME_LIMIT)?;
+    match text(input, "orientation", 10)? {
+        orientation @ ("portrait" | "landscape") => Ok((name, orientation)),
+        _ => Err("Orientation must be portrait or landscape".into()),
+    }
+}
+
+fn save_theme(c: &Connection, input: &Value) -> Result<(), String> {
+    let id = optional_integer(input, "id", 1, i64::MAX)?;
+    let name = text(input, "name", NAME_LIMIT)?;
+    let description = input["description"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("Enter a description for the theme")?;
+    if description.chars().count() > 1_000
+        || description
+            .chars()
+            .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
+    {
+        return Err(
+            "Description must be at most 1000 characters and contain no unprintable characters"
+                .into(),
+        );
+    }
+    if c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM themes WHERE name = ?1 COLLATE NOCASE AND id IS NOT ?2)",
+        params![name, id],
+        |row| row.get::<_, bool>(0),
+    )
+    .map_err(db_error)?
+    {
+        return Err("A theme with that name already exists".into());
+    }
+
+    let Some(id) = id else {
+        return c
+            .execute(
+                "INSERT INTO themes (name, description) VALUES (?1, ?2)",
+                params![name, description],
+            )
+            .map(|_| ())
+            .map_err(db_error);
+    };
+    let (old_name, old_description): (String, String) = c
+        .query_row(
+            "SELECT name, description FROM themes WHERE id = ?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(db_error)?
+        .ok_or("Theme not found")?;
+    c.execute(
+        "UPDATE themes SET name = ?1, description = ?2 WHERE id = ?3",
+        params![name, description, id],
+    )
+    .map_err(db_error)?;
+    if old_description != description || old_name != name {
+        c.execute("DELETE FROM theme_scores WHERE theme_id = ?1", [id])
+            .map_err(db_error)?;
+    }
+    if old_name != name {
+        rename_theme_references(c, &old_name, name)?;
+    }
+    Ok(())
+}
+
+fn save_rule(c: &Connection, input: &Value) -> Result<(), String> {
+    let id = optional_integer(input, "id", 1, i64::MAX)?;
+    let title = text(input, "title", NAME_LIMIT)?;
+    let kind = text(input, "kind", 8)?;
+    let start = optional_text(input, "start", 10)?;
+    let end = optional_text(input, "end", 10)?;
+    let (start, end) = RuleDates::parse(kind, start, end)?.storage_dates();
+    let frame_ids = string_list(input, "frame_ids", ID_LIMIT)?;
+    let names = string_list(input, "names", NAME_LIMIT)?;
+    let themes = string_list(input, "themes", NAME_LIMIT)?;
+    let priority = integer(input, "priority", i32::MIN.into(), i32::MAX.into())?;
+    let cadence = cadence(input)?;
+    let times = times(input)?;
+    for id in &frame_ids {
+        if !exists(c, "SELECT EXISTS(SELECT 1 FROM frames WHERE id = ?1)", id)? {
+            return Err(format!("Frame '{id}' was not found"));
+        }
+    }
+    let frame_ids = json!(frame_ids).to_string();
+    let names = json!(names).to_string();
+    let themes = json!(themes).to_string();
+    let args = params![
+        id, title, kind, start, end, frame_ids, names, themes, priority, cadence, times
+    ];
+    let sql = if id.is_some() {
+        "UPDATE rules SET title = ?2, kind = ?3, start = ?4, end = ?5, frame_ids = ?6,
+         names = ?7, themes = ?8, priority = ?9, cadence = ?10, times = ?11 WHERE id = ?1"
+    } else {
+        "INSERT INTO rules (id, title, kind, start, end, frame_ids, names, themes, priority, cadence, times)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
+    };
+    require_change(c.execute(sql, args), "Rule")
+}
+
+fn delete_rule(c: &Connection, input: &Value) -> Result<(), String> {
+    let id = integer(input, "id", 1, i64::MAX)?;
+    require_change(c.execute("DELETE FROM rules WHERE id = ?1", [id]), "Rule")
+}
+
+fn label(c: &Connection, input: &Value) -> Result<(), String> {
+    save_label(c, region_id(c, input)?, text(input, "name", NAME_LIMIT)?)
+}
+
+fn unlabel(c: &Connection, input: &Value) -> Result<(), String> {
+    let id = region_id(c, input)?;
+    let previous: Option<String> = c
+        .query_row(
+            "DELETE FROM labels WHERE region_id = ?1 RETURNING name",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db_error)?;
+    if let Some(name) = previous {
+        reject_name(c, id, &name)?;
+    }
+    Ok(())
+}
+
+fn reject(c: &Connection, input: &Value) -> Result<(), String> {
+    reject_name(c, region_id(c, input)?, text(input, "name", NAME_LIMIT)?)
+}
+
+fn reject_name(c: &Connection, id: &str, name: &str) -> Result<(), String> {
+    c.execute(
+        "INSERT INTO rejections (region_id, name) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+        params![id, name],
+    )
+    .map_err(db_error)?;
+    c.execute(
+        "UPDATE regions SET suggested_name = NULL WHERE id = ?1 AND suggested_name = ?2 COLLATE NOCASE",
+        params![id, name],
+    )
+    .map(|_| ())
+    .map_err(db_error)
+}
+
+fn add_region(c: &Connection, input: &Value) -> Result<(), String> {
+    let photo_id = text(input, "photo_id", ID_LIMIT)?;
+    let kind = text(input, "kind", 12)?;
+    if !matches!(kind, "person" | "cat") {
+        return Err("Region kind must be person or cat".into());
+    }
+    let x = coordinate(input, "x")?;
+    let y = coordinate(input, "y")?;
+    let w = coordinate(input, "w")?;
+    let h = coordinate(input, "h")?;
+    if x == 1.0
+        || y == 1.0
+        || w <= 0.0
+        || h <= 0.0
+        || x + w > 1.0 + f64::EPSILON
+        || y + h > 1.0 + f64::EPSILON
+    {
+        return Err("Draw a nonempty region within the photo".into());
+    }
+    let name = text(input, "name", NAME_LIMIT)?;
+    if !exists(
+        c,
+        "SELECT EXISTS(SELECT 1 FROM photos WHERE id = ?1 AND available)",
+        photo_id,
+    )? {
+        return Err("Photo is no longer available".into());
+    }
+    let id = Uuid::new_v4().to_string();
+    c.execute(
+        "INSERT INTO regions (id, photo_id, kind, x, y, w, h, model)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'manual')",
+        params![id, photo_id, kind, x, y, w.min(1.0 - x), h.min(1.0 - y)],
+    )
+    .map_err(db_error)?;
+    save_label(c, &id, name)
+}
+
+fn exclude(c: &Connection, input: &Value) -> Result<(), String> {
+    let id = text(input, "photo_id", ID_LIMIT)?;
+    let excluded = boolean(input, "excluded")?;
+    require_change(
+        c.execute(
+            "UPDATE photos SET excluded = ?1 WHERE id = ?2",
+            params![excluded, id],
+        ),
+        "Photo",
+    )
+}
+
+fn set_photo_theme(c: &Connection, input: &Value) -> Result<(), String> {
+    let id = text(input, "photo_id", ID_LIMIT)?;
+    let name = text(input, "name", NAME_LIMIT)?;
+    let enabled = boolean(input, "enabled")?;
+    if !exists(c, "SELECT EXISTS(SELECT 1 FROM photos WHERE id = ?1)", id)? {
+        return Err("Photo not found".into());
+    }
+    c.execute(
+        "INSERT INTO photo_themes (photo_id, name, enabled) VALUES (?1, ?2, ?3)
+         ON CONFLICT (photo_id, name) DO UPDATE SET enabled = excluded.enabled",
+        params![id, name, enabled],
+    )
+    .map(|_| ())
+    .map_err(db_error)
+}
+
+fn rename_theme_references(c: &Connection, old: &str, new: &str) -> Result<(), String> {
+    // If both names already have a manual override, preserve the destination decision.
+    c.execute(
+        "UPDATE OR IGNORE photo_themes SET name = ?2 WHERE name = ?1 COLLATE NOCASE",
+        params![old, new],
+    )
+    .map_err(db_error)?;
+    if !old.eq_ignore_ascii_case(new) {
+        c.execute(
+            "DELETE FROM photo_themes WHERE name = ?1 COLLATE NOCASE",
+            [old],
+        )
+        .map_err(db_error)?;
+    }
+    c.execute(
+        "UPDATE rules SET themes = (SELECT json_group_array(name) FROM (
+             SELECT DISTINCT CASE WHEN value = ?1 COLLATE NOCASE THEN ?2 ELSE value END AS name
+             FROM json_each(rules.themes)))
+         WHERE EXISTS(SELECT 1 FROM json_each(rules.themes) WHERE value = ?1 COLLATE NOCASE)",
+        params![old, new],
+    )
+    .map(|_| ())
+    .map_err(db_error)
+}
+
+fn save_label(c: &Connection, id: &str, name: &str) -> Result<(), String> {
+    c.execute(
+        "INSERT INTO labels (region_id, name) VALUES (?1, ?2)
+         ON CONFLICT (region_id) DO UPDATE SET name = excluded.name",
+        params![id, name],
+    )
+    .map(|_| ())
+    .map_err(db_error)
+}
+
+fn read_photo(c: &Connection, row: &Row<'_>) -> rusqlite::Result<Value> {
+    let id = row.get::<_, String>(0)?;
+    let regions = read_regions(c, &id)?;
+    let themes = read_photo_themes(c, &id)?;
+    Ok(json!({
+        "id": id,
+        "captured_at": row.get::<_, Option<String>>(1)?,
+        "width": row.get::<_, i64>(2)?,
+        "height": row.get::<_, i64>(3)?,
+        "excluded": row.get::<_, bool>(4)?,
+        "source": row.get::<_, Option<String>>(5)?,
+        "regions": regions,
+        "themes": themes,
+    }))
+}
+
+fn read_regions(c: &Connection, photo_id: &str) -> rusqlite::Result<Vec<Value>> {
+    let mut statement = c.prepare_cached(
+        "SELECT r.id, r.kind, r.x, r.y, r.w, r.h, l.name,
+            CASE WHEN NOT EXISTS (SELECT 1 FROM rejections j
+                WHERE j.region_id = r.id AND j.name = r.suggested_name COLLATE NOCASE)
+                THEN r.suggested_name END
+         FROM regions r LEFT JOIN labels l ON l.region_id = r.id WHERE r.photo_id = ?1
+         ORDER BY r.y, r.x, r.id",
+    )?;
+    statement
+        .query_map([photo_id], |row| {
+            Ok(json!({
+                "id": row.get::<_, String>(0)?,
+                "kind": row.get::<_, String>(1)?,
+                "x": row.get::<_, f64>(2)?, "y": row.get::<_, f64>(3)?,
+                "w": row.get::<_, f64>(4)?, "h": row.get::<_, f64>(5)?,
+                "label": row.get::<_, Option<String>>(6)?,
+                "suggested_name": row.get::<_, Option<String>>(7)?,
+            }))
+        })?
+        .collect()
+}
+
+fn read_photo_themes(c: &Connection, photo_id: &str) -> rusqlite::Result<Vec<Value>> {
+    let mut statement = c.prepare_cached(
+        "SELECT COALESCE(t.name, p.name) AS name, p.enabled, 1 FROM photo_themes p
+         LEFT JOIN themes t ON t.name = p.name COLLATE NOCASE WHERE p.photo_id = ?1
+         UNION ALL
+         SELECT t.name, 1, 0 FROM theme_scores s JOIN themes t ON t.id = s.theme_id
+          WHERE s.photo_id = ?1 AND s.score >= ?2 AND NOT EXISTS
+            (SELECT 1 FROM photo_themes p WHERE p.photo_id = s.photo_id AND p.name = t.name COLLATE NOCASE)
+         ORDER BY name COLLATE NOCASE",
+    )?;
+    statement
+        .query_map(params![photo_id, crate::selection::THEME_FLOOR], |row| {
+            Ok(json!({
+                "name": row.get::<_, String>(0)?,
+                "enabled": row.get::<_, bool>(1)?,
+                "manual": row.get::<_, bool>(2)?,
+            }))
+        })?
+        .collect()
+}
+
+fn read_rule(row: &Row<'_>) -> rusqlite::Result<Value> {
+    Ok(json!({
+        "id": row.get::<_, i64>(0)?,
+        "title": row.get::<_, String>(1)?,
+        "kind": row.get::<_, String>(2)?,
+        "start": row.get::<_, Option<String>>(3)?,
+        "end": row.get::<_, Option<String>>(4)?,
+        "frame_ids": read_json(row, 5)?,
+        "names": read_json(row, 6)?,
+        "themes": read_json(row, 7)?,
+        "priority": row.get::<_, i64>(8)?,
+        "cadence": row.get::<_, Option<i64>>(9)?,
+        "times": read_json(row, 10)?,
+    }))
+}
+
+fn times(input: &Value) -> Result<Option<String>, String> {
+    if input["times"].is_null() {
+        return Ok(None);
+    }
+    let mut times = string_list(input, "times", 5)?;
+    parse_times(&times)?;
+    times.sort_unstable();
+    times.dedup();
+    Ok(Some(json!(times).to_string()))
+}
+
+fn cadence(input: &Value) -> Result<Option<i64>, String> {
+    let value = &input["cadence"];
+    if value.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(parse_cadence(value.as_i64())?))
+}
+
+fn string_list<'a>(input: &'a Value, key: &str, max_length: usize) -> Result<Vec<&'a str>, String> {
+    let values = input[key]
+        .as_array()
+        .ok_or_else(|| format!("{key} must be a list"))?;
+    if values.len() > 1_440 {
+        return Err(format!("{key} has too many entries"));
+    }
+    values
+        .iter()
+        .map(|value| checked_text(value, key, max_length))
+        .collect()
+}
+
+pub(crate) fn text<'a>(input: &'a Value, key: &str, max_length: usize) -> Result<&'a str, String> {
+    checked_text(&input[key], key, max_length)
+}
+
+fn optional_text<'a>(
+    input: &'a Value,
+    key: &str,
+    max_length: usize,
+) -> Result<Option<&'a str>, String> {
+    if input[key].is_null() {
+        Ok(None)
+    } else {
+        text(input, key, max_length).map(Some)
+    }
+}
+
+fn checked_text<'a>(value: &'a Value, key: &str, max_length: usize) -> Result<&'a str, String> {
+    let value = value
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| format!("{key} must be nonempty text"))?;
+    if value.chars().count() > max_length || value.chars().any(char::is_control) {
+        return Err(format!(
+            "{key} must be at most {max_length} characters and contain no control characters"
+        ));
+    }
+    Ok(value)
+}
+
+fn integer(input: &Value, key: &str, min: i64, max: i64) -> Result<i64, String> {
+    input[key]
+        .as_i64()
+        .filter(|value| (min..=max).contains(value))
+        .ok_or_else(|| format!("{key} must be a whole number between {min} and {max}"))
+}
+
+fn optional_integer(input: &Value, key: &str, min: i64, max: i64) -> Result<Option<i64>, String> {
+    if input[key].is_null() {
+        Ok(None)
+    } else {
+        integer(input, key, min, max).map(Some)
+    }
+}
+
+fn boolean(input: &Value, key: &str) -> Result<bool, String> {
+    input[key]
+        .as_bool()
+        .ok_or_else(|| format!("{key} must be true or false"))
+}
+
+fn coordinate(input: &Value, key: &str) -> Result<f64, String> {
+    input[key]
+        .as_f64()
+        .filter(|value| (0.0..=1.0).contains(value))
+        .ok_or_else(|| format!("{key} must be a number between 0 and 1"))
+}
+
+fn region_id<'a>(c: &Connection, input: &'a Value) -> Result<&'a str, String> {
+    let id = text(input, "region_id", ID_LIMIT)?;
+    if !exists(c, "SELECT EXISTS(SELECT 1 FROM regions WHERE id = ?1)", id)? {
+        return Err("Region not found".into());
+    }
+    Ok(id)
+}
+
+fn exists(c: &Connection, sql: &str, id: &str) -> Result<bool, String> {
+    c.query_row(sql, [id], |row| row.get(0)).map_err(db_error)
+}
+
+fn require_change(result: rusqlite::Result<usize>, item: &str) -> Result<(), String> {
+    if result.map_err(db_error)? == 0 {
+        return Err(format!("{item} not found"));
+    }
+    Ok(())
+}
+
+fn rows<T>(
+    c: &Connection,
+    sql: &str,
+    params: impl Params,
+    map: impl FnMut(&Row<'_>) -> rusqlite::Result<T>,
+) -> Result<Vec<T>, String> {
+    let mut statement = c.prepare_cached(sql).map_err(db_error)?;
+    statement
+        .query_map(params, map)
+        .map_err(db_error)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(db_error)
+}
+
+fn read_json(row: &Row<'_>, index: usize) -> rusqlite::Result<Value> {
+    row.get::<_, Option<String>>(index)?
+        .map_or(Ok(Value::Null), |raw| {
+            serde_json::from_str(&raw).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(index, Type::Text, Box::new(error))
+            })
+        })
+}
+
+fn db_error(error: rusqlite::Error) -> String {
+    format!("Catalog database: {error}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn settings_validate_timezone_cadence_and_times_before_writing() -> TestResult {
+        let c = db()?;
+        let valid = json!({"op":"settings", "timezone":"Europe/Lisbon", "cadence":2,
+            "times":["18:30", "09:00", "18:30"]});
+        mutate(&c, &valid)?;
+        for (field, value) in [
+            ("timezone", json!("Europe/Atlantis")),
+            ("cadence", json!(0)),
+            ("cadence", json!("2")),
+            ("times", json!(["24:00"])),
+            ("times", json!(["9:00"])),
+            ("times", json!([])),
+        ] {
+            let mut invalid = valid.clone();
+            invalid[field] = value;
+            assert!(mutate(&c, &invalid).is_err(), "accepted {invalid}");
+        }
+        assert_eq!(
+            library(&c, 0)?["settings"],
+            json!({"timezone":"Europe/Lisbon",
+            "cadence":2, "times":["09:00", "18:30"]})
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn updates_frame_label_and_orientation_without_replacing_registration() -> TestResult {
+        let c = db()?;
+        c.execute(
+            "INSERT INTO frames (id, host, name, orientation, width, height, token, next_wake)
+             VALUES ('serial', '192.168.1.40', 'Canvas', 'portrait', 480, 800, 'existing-token', '2026-06-24T08:00:00Z')",
+            [],
+        )?;
+        let mut input =
+            json!({"op":"frame_update", "id":"serial", "name":"  ", "orientation":"landscape"});
+        assert!(mutate(&c, &input).is_err());
+        input["name"] = json!(" Kitchen ");
+        input["orientation"] = json!("square");
+        assert!(mutate(&c, &input).is_err());
+        input["orientation"] = json!("landscape");
+        mutate(&c, &input)?;
+        let frame = c.query_row(
+            "SELECT json_array(name,orientation,host,width,height,token) FROM frames WHERE id='serial'",
+            [], |row| read_json(row, 0),
+        )?;
+        assert_eq!(
+            frame,
+            json!([
+                "Kitchen",
+                "landscape",
+                "192.168.1.40",
+                480,
+                800,
+                "existing-token"
+            ])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn calendar_validates_dates_and_round_trips_rule_identity() -> TestResult {
+        let c = db()?;
+        let mut rule = json!({"op":"rule_save", "title":"Birthday", "kind":"once", "start":"2025-02-29",
+            "end":null, "frame_ids":[], "names":["Mittens"], "themes":[], "priority":4,
+            "cadence":null, "times":null});
+        assert!(mutate(&c, &rule).is_err());
+        rule["start"] = json!("2026-03-01");
+        rule["end"] = json!("2026-02-28");
+        assert_eq!(
+            mutate(&c, &rule),
+            Err("End date must be on or after the start date".into())
+        );
+        rule["kind"] = json!("annual");
+        rule["start"] = json!("2000-02-29");
+        rule["end"] = json!("03-01");
+        rule["frame_ids"] = json!(["no-such-frame"]);
+        assert!(mutate(&c, &rule).is_err());
+        rule["frame_ids"] = json!([]);
+        assert_eq!(library(&c, 0)?["rules"], json!([]));
+        mutate(&c, &rule)?;
+        let saved = library(&c, 0)?["rules"][0].clone();
+        assert_eq!(saved["start"], "02-29");
+        assert_eq!(saved["end"], "03-01");
+        assert_eq!(saved["names"], json!(["Mittens"]));
+        let id = saved["id"].as_i64().ok_or("expected integer rule ID")?;
+        rule["id"] = json!(id);
+        rule["kind"] = json!("easter");
+        assert!(mutate(&c, &rule).is_err());
+        rule["start"] = Value::Null;
+        rule["end"] = Value::Null;
+        mutate(&c, &rule)?;
+        let updated = library(&c, 0)?["rules"][0].clone();
+        assert_eq!(updated["id"], id);
+        assert_eq!(updated["kind"], "easter");
+        assert!(updated["start"].is_null());
+        let delete = json!({"op":"rule_delete", "id":id});
+        mutate(&c, &delete)?;
+        assert_eq!(library(&c, 0)?["rules"], json!([]));
+        assert!(mutate(&c, &delete).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn confirmed_labels_and_suggestion_rejections_are_independent() -> TestResult {
+        let c = db()?;
+        insert_photo(&c, "cat", true)?;
+        c.execute(
+            "INSERT INTO regions (id, photo_id, kind, x, y, w, h, model, suggested_name)
+             VALUES ('detected', 'cat', 'cat', 0, 0, 0.3, 0.3, 'pet-test', 'Mittens')",
+            [],
+        )?;
+        mutate(
+            &c,
+            &json!({"op":"label", "region_id":"detected", "name":"Tofu"}),
+        )?;
+        let reject = json!({"op":"reject", "region_id":"detected", "name":"Mittens"});
+        mutate(&c, &reject)?;
+        mutate(&c, &reject)?;
+        let mut add = json!({"op":"region_add", "photo_id":"cat", "kind":"cat", "name":"Pip",
+            "x":0.6, "y":0.6, "w":0.5, "h":0.4});
+        assert!(mutate(&c, &add).is_err());
+        add["w"] = json!(0.4);
+        mutate(&c, &add)?;
+        let page = library(&c, 0)?;
+        let regions = page["photos"][0]["regions"]
+            .as_array()
+            .ok_or("expected regions")?;
+        assert_eq!(regions.len(), 2);
+        assert_eq!(regions[0]["id"], "detected");
+        assert_eq!(regions[0]["label"], "Tofu");
+        assert!(regions[0]["suggested_name"].is_null());
+        assert_eq!(regions[1]["kind"], "cat");
+        assert_eq!(regions[1]["label"], "Pip");
+        assert_eq!(page["names"], json!(["Pip", "Tofu"]));
+
+        mutate(
+            &c,
+            &json!({"op":"rule_save", "title":"Tofu's birthday", "kind":"annual",
+            "start":"06-24", "frame_ids":[], "names":["Tofu"], "themes":[], "priority":1}),
+        )?;
+        let slots = [("hall".to_owned(), "2026-06-24T08:00:00Z".parse()?)];
+        assert_eq!(
+            crate::selection::plan(&c, &slots)?["hall"]
+                .photo_id
+                .as_deref(),
+            Some("cat")
+        );
+        let unlabel = json!({"op":"unlabel", "region_id":"detected"});
+        mutate(&c, &unlabel)?;
+        mutate(&c, &unlabel)?;
+        assert!(
+            crate::selection::plan(&c, &slots)?["hall"]
+                .photo_id
+                .is_none()
+        );
+
+        // Neither the old rejected suggestion nor the withdrawn confirmation should reappear.
+        for name in ["Mittens", "Tofu"] {
+            c.execute(
+                "UPDATE regions SET suggested_name = ?1 WHERE id = 'detected'",
+                [name],
+            )?;
+            let page = library(&c, 0)?;
+            assert_eq!(page["names"], json!(["Pip"]));
+            let regions = &page["photos"][0]["regions"];
+            assert_eq!(regions[0]["id"], "detected");
+            assert!(regions[0]["label"].is_null());
+            assert!(regions[0]["suggested_name"].is_null());
+            assert_eq!(regions[1]["label"], "Pip");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn photo_overrides_supersede_scores_and_survive_theme_renames() -> TestResult {
+        let c = db()?;
+        insert_photo(&c, "party", true)?;
+        mutate(
+            &c,
+            &json!({"op":"theme_save", "name":"São João", "description":"Street party"}),
+        )?;
+        mutate(
+            &c,
+            &json!({"op":"theme_save", "name":"Winter", "description":"Snow"}),
+        )?;
+        let id: i64 = c.query_row(
+            "SELECT id FROM themes WHERE name = 'São João'",
+            [],
+            |row| row.get(0),
+        )?;
+        c.execute(
+            "INSERT INTO theme_scores (photo_id, theme_id, score)
+             SELECT 'party', id, CASE WHEN name = 'São João' THEN 1.0 ELSE 0.0 END FROM themes",
+            [],
+        )?;
+        let before = library(&c, 0)?;
+        assert_eq!(
+            before["photos"][0]["themes"],
+            json!([
+                {"name":"São João", "enabled":true, "manual":false}
+            ])
+        );
+        mutate(
+            &c,
+            &json!({"op":"photo_theme", "photo_id":"party", "name":"São João", "enabled":false}),
+        )?;
+        assert_eq!(
+            library(&c, 0)?["photos"][0]["themes"],
+            json!([
+                {"name":"São João", "enabled":false, "manual":true}
+            ])
+        );
+        mutate(
+            &c,
+            &json!({"op":"photo_theme", "photo_id":"party", "name":"Family", "enabled":true}),
+        )?;
+        mutate(
+            &c,
+            &json!({"op":"rule_save", "title":"Party", "kind":"annual", "start":"06-23",
+            "end":"06-24", "frame_ids":[], "names":[], "themes":["São João"], "priority":4}),
+        )?;
+        mutate(
+            &c,
+            &json!({"op":"theme_save", "id":id, "name":"São João at home", "description":"Our São João party"}),
+        )?;
+        let after = library(&c, 0)?;
+        assert!(
+            after["themes"]
+                .as_array()
+                .ok_or("expected themes")?
+                .iter()
+                .any(|theme| theme["name"] == "São João at home" && theme["id"] == id)
+        );
+        assert_eq!(after["rules"][0]["themes"], json!(["São João at home"]));
+        assert_eq!(
+            after["photos"][0]["themes"],
+            json!([
+                {"name":"Family", "enabled":true, "manual":true},
+                {"name":"São João at home", "enabled":false, "manual":true}
+            ])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn paginates_available_photos_including_excluded_and_lists_off_page_names() -> TestResult {
+        let c = db()?;
+        for index in 0..50 {
+            insert_photo(&c, &format!("photo-{index:02}"), index != 49)?;
+        }
+        c.execute(
+            "INSERT INTO paths (path, photo_id) VALUES ('Holidays/at-the-beach.jpg', 'photo-00')",
+            [],
+        )?;
+        mutate(
+            &c,
+            &json!({"op":"exclude", "photo_id":"photo-00", "excluded":true}),
+        )?;
+        mutate(
+            &c,
+            &json!({"op":"region_add", "photo_id":"photo-48", "kind":"person", "name":"Alice",
+            "x":0, "y":0, "w":1, "h":1}),
+        )?;
+        let first = library(&c, 0)?;
+        let photos = first["photos"].as_array().ok_or("expected photos")?;
+        assert_eq!(first["photo_total"], 49);
+        assert_eq!(photos.len(), 48);
+        assert_eq!(photos[0]["id"], "photo-00");
+        assert_eq!(photos[0]["source"], "Holidays/at-the-beach.jpg");
+        assert_eq!(photos[0]["excluded"], true);
+        assert_eq!(first["names"], json!(["Alice"]));
+        let next = library(&c, 48)?;
+        assert_eq!(next["photos"].as_array().ok_or("expected photos")?.len(), 1);
+        assert_eq!(next["photos"][0]["id"], "photo-48");
+        Ok(())
+    }
+
+    fn db() -> rusqlite::Result<Connection> {
+        let c = Connection::open_in_memory()?;
+        c.execute_batch(include_str!("schema.sql"))?;
+        Ok(c)
+    }
+
+    fn insert_photo(c: &Connection, id: &str, available: bool) -> rusqlite::Result<usize> {
+        c.execute(
+            "INSERT INTO photos (id, source, thumb, width, height, available)
+             VALUES (?1, '/data/sources/' || ?1, '/data/thumbs/' || ?1, 960, 720, ?2)",
+            params![id, available],
+        )
+    }
+}

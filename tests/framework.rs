@@ -1,0 +1,292 @@
+//! Exercise the shipped application and its official worker against one real WAL database.
+use std::net::TcpListener;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use rusqlite::Connection;
+use serde_json::json;
+
+type Test = Result<(), Box<dyn std::error::Error>>;
+const ORIGIN: &str = "https://stillroom.example";
+const HOST: &str = "stillroom.example";
+
+struct Server(Child);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn binary(data: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_stillroom"));
+    command
+        .current_dir(data)
+        .env("DATA_DIR", data)
+        .env_remove("ADMIN_PASSWORD")
+        .env_remove("APP_KEY")
+        .env_remove("APP_URL");
+    command
+}
+
+fn migrate(data: &Path) -> Test {
+    let output = binary(data).args(["migrate", "--force"]).output()?;
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}
+
+#[test]
+fn catalog_upgrade_preserves_reviews_and_paths() -> Test {
+    let data = tempfile::tempdir()?;
+    migrate(data.path())?;
+    let db = Connection::open(data.path().join("stillroom.sqlite3"))?;
+    // Reproduce a populated pre-upgrade catalog with an old plan, not just an empty schema.
+    db.execute_batch("
+        DELETE FROM migrations WHERE migration LIKE '2026_12_11_%';
+        DROP TABLE paths;
+        CREATE TABLE paths (path TEXT PRIMARY KEY, photo_id TEXT NOT NULL REFERENCES photos(id));
+        CREATE TABLE worker_stats (path TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, ctime INTEGER, inode INTEGER);
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, payload TEXT);
+        INSERT INTO sessions VALUES('old-session','old-data');
+        INSERT INTO photos(id,width,height,source,thumb,embedding,model) VALUES('photo',10,20,'s','t',x'0000803f','siglip2-so400m-int8:catalog-v1');
+        INSERT INTO paths VALUES('kitten.jpg','photo'),('copy.jpg','photo');
+        INSERT INTO worker_stats VALUES('kitten.jpg',42,1,2,3);
+        INSERT INTO regions(id,photo_id,kind,x,y,w,h,embedding,model) VALUES('face','photo','person',0,0,1,1,x'cafe','sface');
+        INSERT INTO labels VALUES('face','Ana');
+        INSERT INTO photo_themes VALUES('photo','Christmas',0);
+        INSERT INTO theme_scores SELECT 'photo',id,0.9 FROM themes WHERE name='Christmas';
+        CREATE TABLE worker_theme_text(id INTEGER PRIMARY KEY, prompt TEXT, model TEXT, embedding BLOB);
+        INSERT INTO frames(id,name,host,orientation,width,height,token,next_wake) VALUES('f','Hall','host','portrait',10,20,'token','slot');
+        INSERT INTO plans(frame_id,slot,photo_id,reason) VALUES('f','slot','photo','old pick');
+    ")?;
+    migrate(data.path())?;
+    assert_eq!(db.query_row("SELECT count(*) FROM paths WHERE photo_id='photo' AND ((path='kitten.jpg' AND (size,mtime_ns,ctime_ns,inode)=(42,1,2,3)) OR (path='copy.jpg' AND inode IS NULL))", [], |r| r.get::<_, i64>(0))?, 2);
+    let annotation: (bool, String, String, bool) = db.query_row(
+        "SELECT p.embedding IS NULL,l.name,hex(r.embedding),pt.enabled FROM photos p
+         JOIN regions r ON r.photo_id=p.id JOIN labels l ON l.region_id=r.id JOIN photo_themes pt ON pt.photo_id=p.id",
+        [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )?;
+    assert_eq!(annotation, (true, "Ana".into(), "CAFE".into(), false));
+    let stale: i64 = db.query_row("SELECT (SELECT count(*) FROM theme_scores) + (SELECT count(*) FROM plans) + (SELECT count(*) FROM sqlite_master WHERE name IN ('worker_theme_text','worker_stats','sessions'))", [], |r| r.get(0))?;
+    assert_eq!(stale, 0);
+    // A routine deployment after this one must not trigger another full reindex.
+    db.execute(
+        "INSERT INTO theme_scores SELECT 'photo',id,0.75 FROM themes WHERE name='Christmas'",
+        [],
+    )?;
+    migrate(data.path())?;
+    assert_eq!(
+        db.query_row("SELECT score FROM theme_scores", [], |r| r.get::<_, f64>(0))?,
+        0.75
+    );
+    Ok(())
+}
+
+#[test]
+fn lan_dashboard_works_without_a_session_and_shares_the_worker_catalog() -> Test {
+    let temp = tempfile::tempdir()?;
+    let data = temp.path();
+    migrate(data)?;
+    // Bind only to a random loopback port. Drop the probe immediately before starting the server.
+    let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+    let backend = format!("http://127.0.0.1:{port}");
+    let _server = Server(
+        binary(data)
+            .env("APP_URL", ORIGIN)
+            .env("SERVER_HOST", "127.0.0.1")
+            .env("SERVER_PORT", port.to_string())
+            .stdout(Stdio::null())
+            .spawn()?,
+    );
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .proxy(None)
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(3)))
+        .build()
+        .into();
+    let until = Instant::now() + Duration::from_secs(15);
+    while !agent
+        .get(format!("{backend}/up"))
+        .call()
+        .is_ok_and(|r| r.status().is_success())
+    {
+        assert!(Instant::now() < until, "server failed to start");
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    let db = Connection::open(data.join("stillroom.sqlite3"))?;
+    let count = || db.query_row("SELECT count(*) FROM jobs", [], |row| row.get::<_, i64>(0));
+    while count()? == 0 {
+        assert!(
+            Instant::now() < until,
+            "startup tick did not enqueue a scan"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    let state = agent
+        .get(format!("{backend}/api/state"))
+        .header("host", HOST)
+        .call()?;
+    assert_eq!(state.status(), 200);
+    assert!(!state.headers().contains_key("set-cookie"));
+    let other_site = agent
+        .get(format!("{backend}/api/state"))
+        .header("host", HOST)
+        .header("origin", "https://elsewhere.invalid")
+        .call()?;
+    assert!(
+        !other_site
+            .headers()
+            .contains_key("access-control-allow-origin"),
+        "an unrelated website must not be able to read the catalog"
+    );
+    let action = || {
+        agent
+            .post(format!("{backend}/api/action"))
+            .header("host", HOST)
+    };
+    let scan = json!({"op":"scan"});
+    assert_eq!(
+        agent
+            .get(format!("{backend}/"))
+            .header("host", "elsewhere.invalid")
+            .call()?
+            .status(),
+        400
+    );
+    assert_eq!(action().send_json(&scan)?.status(), 403);
+    assert_eq!(
+        action()
+            .header("origin", &backend)
+            .send_json(&scan)?
+            .status(),
+        403
+    );
+    assert_eq!(
+        action()
+            .header("origin", ORIGIN)
+            .header("content-type", "text/plain")
+            .send(scan.to_string().as_bytes())?
+            .status(),
+        415
+    );
+    assert_eq!(
+        agent
+            .get(format!(
+                "{backend}/eink_pull?device_id=frame&pull_id=unknown"
+            ))
+            .header("host", HOST)
+            .call()?
+            .status(),
+        401
+    );
+    assert_eq!(
+        action().header("origin", ORIGIN).send_json(&scan)?.status(),
+        202
+    );
+    assert_eq!(count()?, 1, "startup and manual scans must coalesce");
+
+    // Exercise the real subprocess boundary without installing models. First fail, then let
+    // a fresh official worker reclaim the delayed job and acknowledge it successfully.
+    let work = || {
+        binary(data)
+            .args(["queue:work", "--max-jobs=1", "--stop-when-empty"])
+            .env("PATH", data)
+            .output()
+    };
+    let python = data.join("python3");
+    std::os::unix::fs::symlink("/usr/bin/false", &python)?;
+    work()?;
+    let attempts: i64 = db.query_row(
+        "SELECT attempts FROM jobs WHERE reserved_at IS NULL",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(
+        attempts, 1,
+        "index failure must release for retry, not acknowledge"
+    );
+    db.execute("UPDATE jobs SET available_at=created_at", [])?;
+    std::fs::remove_file(&python)?;
+    std::os::unix::fs::symlink("/usr/bin/true", python)?;
+    let restarted = work()?;
+    assert!(
+        restarted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&restarted.stderr)
+    );
+    assert_eq!(
+        count()?,
+        0,
+        "successful subprocess must acknowledge the job"
+    );
+    verify_theme_dispatch(&agent, &backend, &db)?;
+    verify_image_origin(&agent, &backend, &db)?;
+    Ok(())
+}
+
+fn verify_image_origin(agent: &ureq::Agent, backend: &str, db: &Connection) -> Test {
+    db.execute(
+        "INSERT INTO photos(id,width,height,source,thumb) VALUES('one',10,20,'s','t')",
+        [],
+    )?;
+    db.execute("INSERT INTO frames(id,name,host,orientation,width,height,token,next_wake) VALUES('canvas','Hall','192.168.1.8','portrait',160,240,'token',?)", [format!("{:.0}", jiff::Timestamp::now())])?;
+    let offer: serde_json::Value = agent
+        .get(format!(
+            "{backend}/eink_pull?device_id=canvas&pull_id=first"
+        ))
+        .header("host", HOST)
+        .header("X-Access-Token", "token")
+        .call()?
+        .into_body()
+        .read_json()?;
+    let url = url::Url::parse(
+        offer["data"]["image_url"]
+            .as_str()
+            .ok_or("no image offer")?,
+    )?;
+    assert_eq!(url.origin().ascii_serialization(), ORIGIN);
+    assert!(url.path().starts_with("/images/"));
+    Ok(())
+}
+
+fn verify_theme_dispatch(agent: &ureq::Agent, backend: &str, db: &Connection) -> Test {
+    let save = |description: &str, id: Option<i64>| {
+        let mut command = json!({"op":"theme_save", "name":"Coast", "description":description});
+        if let Some(id) = id {
+            command["id"] = json!(id);
+        }
+        agent
+            .post(format!("{backend}/api/action"))
+            .header("host", HOST)
+            .header("origin", ORIGIN)
+            .send_json(command)
+    };
+    let pending = || {
+        db.query_row(
+            "SELECT count(*) FROM jobs WHERE reserved_at IS NULL",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+    };
+    assert!(save("", None)?.status().is_client_error());
+    assert_eq!(pending()?, 0, "invalid edits should not enqueue work");
+    assert!(save("Sand", None)?.status().is_success());
+    assert_eq!(pending()?, 1);
+    let id: i64 = db.query_row("SELECT id FROM themes WHERE name='Coast'", [], |r| r.get(0))?;
+    // The active pass may already have encoded 'Sand'. One follow-up must see the latest prompt.
+    db.execute("UPDATE jobs SET reserved_at=created_at", [])?;
+    assert!(save("Sand and waves", Some(id))?.status().is_success());
+    assert!(save("Cliffs and waves", Some(id))?.status().is_success());
+    assert_eq!(pending()?, 1, "edits must coalesce into one unclaimed pass");
+    Ok(())
+}

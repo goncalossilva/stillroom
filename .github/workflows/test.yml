@@ -1,0 +1,92 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: ${{ matrix.target }} (offline)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [rust-check, python-check]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker buildx build --progress=plain --target '${{ matrix.target }}' .
+
+  advisories:
+    name: Dependency advisories (${{ matrix.lockfile }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        lockfile: [Cargo.lock, worker/uv.lock]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Query OSV for the locked dependencies
+        env:
+          LOCKFILE: ${{ matrix.lockfile }}
+        run: |
+          lock_path="/locks/${LOCKFILE##*/}"
+          docker run --rm --read-only --user 65532:65532 \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --mount "type=bind,source=$PWD/$LOCKFILE,target=$lock_path,readonly" \
+            ghcr.io/google/osv-scanner:v2.7.1@sha256:a70ffffc2bfd33482953e5d6b64c6fcdb30239717a07b0f0d3ab2859ce3e4cde \
+            scan source --lockfile="$lock_path"
+
+  image:
+    name: Compose image (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    env:
+      COMPOSE_PROJECT_NAME: stillroom-ci
+      APP_URL: https://stillroom.example.test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check dashboard JavaScript syntax
+        run: node --check static/app.js
+      - name: Boot production Compose and check photo isolation
+        run: |
+          sudo install -D -m 0644 /dev/null /srv/photos/probe.txt
+          docker build -t ghcr.io/goncalossilva/stillroom:latest .
+          docker compose up --pull never --wait --wait-timeout 60
+          docker compose exec -T web test ! -e /photos/probe.txt
+          docker compose exec -T worker python - <<'PY'
+          import os
+
+          assert os.access("/photos/probe.txt", os.R_OK), "worker cannot read originals"
+          assert os.statvfs("/photos").f_flag & os.ST_RDONLY, "worker can write originals"
+          assert os.geteuid() != 0, "worker runs as root"
+          assert os.listdir("/sys/class/net") == ["lo"], "worker has a non-loopback interface"
+          PY
+      - name: Check image-bundled models for both fixture photos offline
+        run: |
+          docker run --rm --pull=never --network=none --read-only --tmpfs /tmp:mode=1777 \
+            -e STILLROOM_MODEL_SMOKE=1 \
+            --mount "type=bind,source=$PWD/worker/tests,target=/app/worker/tests,readonly" \
+            --mount "type=bind,source=$PWD/src/schema.sql,target=/app/src/schema.sql,readonly" \
+            --entrypoint python ghcr.io/goncalossilva/stillroom:latest -m unittest worker.tests.test_analysis.RealInferenceTest -v
+      - if: ${{ failure() }}
+        run: docker compose logs --no-color
+      - if: ${{ always() }}
+        run: docker compose down --volumes

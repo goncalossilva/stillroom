@@ -1,0 +1,306 @@
+//! Direct local control of awake BLOOMIN8 frames; no Home Assistant or BLE.
+//!
+//! Wire formats: [BLOOMIN8 Schedule Pull API][pull]. Device verification follows
+//! the vendor's `_http._tcp.local.` discovery flow.
+//!
+//! [pull]: https://github.com/ARPOBOT-BLOOMIN8/eink_canvas_home_assistant_component/blob/main/docs/Schedule_Pull_API.md
+
+mod rendition;
+#[cfg(test)]
+mod tests;
+
+pub use rendition::render;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use jiff::Timestamp;
+use mdns_sd::{ServiceDaemon, ServiceEvent};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use ureq::Agent;
+use ureq::http::Response;
+
+const DEVICE_INFO: &str = "/deviceInfo";
+const PULL_SETTINGS: &str = "/upstream/pull_settings";
+const HTTP_SERVICE: &str = "_http._tcp.local.";
+const HTTP_PORT: u16 = 80;
+const BROWSE_TIME: Duration = Duration::from_secs(5);
+const HTTP_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_CANDIDATES: usize = 25;
+const MAX_DEVICE_JSON: u64 = 32 * 1024;
+const DEFAULT_PANEL_SIZE: (u32, u32) = (1200, 1600);
+const MAX_PANEL_DIMENSION: u32 = 4096;
+
+#[derive(Debug)]
+pub struct Panel {
+    /// Device serial, never its current DHCP address or its pull `device_id`.
+    pub id: String,
+    pub width: u32,
+    pub height: u32,
+    pub host: String,
+}
+
+/// Browse DNS-SD, then return only candidates verified by their local API.
+pub fn discover() -> Result<Value, String> {
+    let daemon = ServiceDaemon::new().map_err(|err| format!("mDNS unavailable: {err}"))?;
+    let addresses = browse_addresses(&daemon);
+    let _ = daemon.shutdown();
+    let addresses = addresses?;
+    let agent = device_agent();
+
+    // _http._tcp is not specific to canvases. Bound HTTP fanout and wait time.
+    let candidates = thread::scope(|scope| {
+        let probes: Vec<_> = addresses
+            .into_iter()
+            .filter_map(|ip| {
+                let agent = &agent;
+                thread::Builder::new()
+                    .spawn_scoped(scope, move || {
+                        verify_at(agent, SocketAddrV4::new(ip, HTTP_PORT))
+                    })
+                    .ok()
+            })
+            .collect();
+        let mut by_serial = BTreeMap::new();
+        for (panel, name) in probes
+            .into_iter()
+            .filter_map(|probe| probe.join().ok()?.ok())
+        {
+            by_serial.entry(panel.id).or_insert((panel.host, name));
+        }
+        by_serial
+            .into_values()
+            .map(|(host, name)| json!({"host": host, "name": name}))
+            .collect::<Vec<_>>()
+    });
+    Ok(json!({"candidates": candidates}))
+}
+
+/// Verify a manually entered frame address. Call from a blocking worker.
+pub fn probe(host: &str) -> Result<Panel, String> {
+    verify_at(&device_agent(), endpoint(host)?).map(|(panel, _)| panel)
+}
+
+/// Configure an awake frame after confirming that its serial matches the approved device.
+/// The caller must supply the validated, canonical `APP_URL` origin and persist the token first.
+pub(crate) fn provision_verified(
+    host: &str,
+    expected_serial: &str,
+    origin: &str,
+    token: &str,
+    first_wake: &str,
+) -> Result<(), String> {
+    provision_at(endpoint(host)?, expected_serial, origin, token, first_wake)
+}
+
+fn browse_addresses(daemon: &ServiceDaemon) -> Result<BTreeSet<Ipv4Addr>, String> {
+    let events = daemon
+        .browse(HTTP_SERVICE)
+        .map_err(|err| format!("Could not browse for awake frames: {err}"))?;
+    let deadline = Instant::now() + BROWSE_TIME;
+    let mut addresses = BTreeSet::new();
+    while addresses.len() < MAX_CANDIDATES {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match events.recv_timeout(remaining) {
+            Ok(ServiceEvent::ServiceResolved(service)) if service.get_port() == HTTP_PORT => {
+                for address in service.get_addresses() {
+                    if let IpAddr::V4(ip) = address.to_ip_addr()
+                        && trusted_ip(ip)
+                    {
+                        addresses.insert(ip);
+                        if addresses.len() == MAX_CANDIDATES {
+                            break;
+                        }
+                    }
+                }
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    Ok(addresses)
+}
+
+fn device_agent() -> Agent {
+    Agent::config_builder()
+        .proxy(None)
+        .max_redirects(0)
+        .timeout_global(Some(HTTP_TIMEOUT))
+        .max_response_header_size(16 * 1024)
+        .build()
+        .into()
+}
+
+fn endpoint(host: &str) -> Result<SocketAddrV4, String> {
+    let ip = host
+        .trim()
+        .parse::<Ipv4Addr>()
+        .ok()
+        .filter(|&ip| trusted_ip(ip))
+        .ok_or("Enter the frame's private IPv4 address without a port, path, or scheme")?;
+    Ok(SocketAddrV4::new(ip, HTTP_PORT))
+}
+
+fn trusted_ip(ip: Ipv4Addr) -> bool {
+    // RFC 1918 only: no DNS lookups, loopback, cloud link-local, or special-use ranges.
+    ip.is_private()
+}
+
+fn verify_at(agent: &Agent, endpoint: SocketAddrV4) -> Result<(Panel, String), String> {
+    let response = agent.get(format!("http://{endpoint}{DEVICE_INFO}")).call();
+    let info: DeviceInfo = device_json(response, "verify the awake frame")?;
+    info.verify(*endpoint.ip())
+}
+
+fn provision_at(
+    endpoint: SocketAddrV4,
+    expected_serial: &str,
+    origin: &str,
+    token: &str,
+    first_wake: &str,
+) -> Result<(), String> {
+    let settings = PullSettings::new(origin, token, first_wake)?;
+    let agent = device_agent();
+    let (panel, _) = verify_at(&agent, endpoint)?;
+    if expected_serial != panel.id {
+        return Err("The serial at this address changed; verify the frame again".into());
+    }
+    let response = agent
+        .put(format!("http://{endpoint}{PULL_SETTINGS}"))
+        .send_json(&settings);
+    let updated: PullSettingsResponse = device_json(response, "enable scheduled pulling")?;
+    if !updated.upstream_on {
+        return Err("The frame did not enable scheduled pulling".into());
+    }
+    Ok(())
+}
+
+fn device_json<T: serde::de::DeserializeOwned>(
+    response: Result<Response<ureq::Body>, ureq::Error>,
+    action: &str,
+) -> Result<T, String> {
+    let mut response = match response {
+        Ok(response) if response.status().is_success() => response,
+        Ok(response) => {
+            return Err(format!("Could not {action}: HTTP {}", response.status()));
+        }
+        Err(ureq::Error::StatusCode(code)) => {
+            return Err(format!("Could not {action}: HTTP {code}"));
+        }
+        Err(_) => return Err(format!("Could not {action}: frame unreachable")),
+    };
+    response
+        .body_mut()
+        .with_config()
+        .limit(MAX_DEVICE_JSON)
+        .read_json()
+        .map_err(|_| format!("Could not {action}: invalid response from the frame"))
+}
+
+#[derive(Deserialize)]
+struct DeviceInfo {
+    sn: Option<String>,
+    bt_mac: Option<String>,
+    ms_code: Option<String>,
+    #[serde(rename = "type")]
+    device_type: Option<String>,
+    name: Option<String>,
+    width: Option<u32>,
+    height: Option<u32>,
+}
+
+impl DeviceInfo {
+    fn verify(self, ip: Ipv4Addr) -> Result<(Panel, String), String> {
+        // Match the official integration's discovery signature, not a mutable device name.
+        let serial = self.sn.as_deref().map(str::trim).unwrap_or_default();
+        let vendor_matches = self.ms_code.as_deref().map(str::trim) == Some("ARPO")
+            || self.device_type.as_deref().map(str::trim) == Some("warptrek");
+        if !vendor_matches
+            || serial.is_empty()
+            || serial.len() > 128
+            || serial.chars().any(char::is_control)
+            || !self.bt_mac.as_deref().is_some_and(valid_mac)
+        {
+            return Err("The local API did not identify a BLOOMIN8 Canvas".into());
+        }
+        let (width, height) = self.width.zip(self.height).unwrap_or(DEFAULT_PANEL_SIZE);
+        let (width, height) = portrait_dimensions(width, height)?;
+        let mut name = self.name.as_deref().unwrap_or_default().trim().to_owned();
+        if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
+            name = format!("BLOOMIN8 Canvas ({serial})");
+        }
+        Ok((
+            Panel {
+                id: serial.to_owned(),
+                width,
+                height,
+                host: ip.to_string(),
+            },
+            name,
+        ))
+    }
+}
+
+fn valid_mac(mac: &str) -> bool {
+    let mut hex_digits = 0;
+    for byte in mac.trim().bytes() {
+        match byte {
+            b'0'..=b'9' | b'A'..=b'F' | b'a'..=b'f' => hex_digits += 1,
+            b':' | b'-' => {}
+            _ => return false,
+        }
+    }
+    hex_digits == 12
+}
+
+fn portrait_dimensions(width: u32, height: u32) -> Result<(u32, u32), String> {
+    let short = width.min(height);
+    let long = width.max(height);
+    if short == 0 || short == long || long > MAX_PANEL_DIMENSION {
+        return Err("Invalid BLOOMIN8 panel dimensions".into());
+    }
+    Ok((short, long))
+}
+
+#[derive(Serialize)]
+struct PullSettings<'a> {
+    upstream_on: bool,
+    upstream_url: &'a str,
+    token: &'a str,
+    cron_time: String,
+}
+
+impl<'a> PullSettings<'a> {
+    fn new(origin: &'a str, token: &'a str, first_wake: &str) -> Result<Self, String> {
+        if token.is_empty()
+            || token.len() > 256
+            || !token
+                .bytes()
+                .all(|byte| matches!(byte, b'-' | b'_' | b'.') || byte.is_ascii_alphanumeric())
+        {
+            return Err("Invalid frame enrollment token".into());
+        }
+        let wake = crate::timestamps::parse(first_wake)
+            .map_err(|_| "Provide the first wake in ISO 8601 format")?;
+        if wake.as_second() <= Timestamp::now().as_second() {
+            return Err("The first wake must be in the future".into());
+        }
+        Ok(Self {
+            upstream_on: true,
+            upstream_url: origin,
+            token,
+            cron_time: crate::timestamps::stamp(wake),
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct PullSettingsResponse {
+    upstream_on: bool,
+}
