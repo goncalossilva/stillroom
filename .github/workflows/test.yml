@@ -95,7 +95,8 @@ jobs:
             -e STILLROOM_MODEL_SMOKE=1 \
             --mount "type=bind,source=$PWD/worker/tests,target=/app/worker/tests,readonly" \
             --mount "type=bind,source=$PWD/src/schema.sql,target=/app/src/schema.sql,readonly" \
-            --entrypoint python ghcr.io/goncalossilva/stillroom:latest -m unittest worker.tests.test_analysis.RealInferenceTest -v
+            --entrypoint python ghcr.io/goncalossilva/stillroom:latest -m unittest -v \
+            worker.tests.test_analysis.RealInferenceTest worker.tests.test_faces.RealFaceRecoveryTest
       - if: ${{ failure() }}
         run: docker compose logs --no-color
       - if: ${{ always() }}

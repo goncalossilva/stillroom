@@ -15,6 +15,7 @@ from worker.index import (
     analyze_photos,
     candidate,
     cluster_subjects,
+    recover_faces,
     replace_regions,
     run,
     score_themes,
@@ -218,6 +219,31 @@ class ConcurrentEditsTest(unittest.TestCase):
             [("b", None, ""), ("c", self.vector.tobytes(), self.analysis.version)],
         )
         self.assertEqual(self.db.execute("SELECT photo_id FROM regions").fetchall(), [("c",)])
+
+    def test_face_recovery_is_in_place_and_only_retries_old_misses_once(self) -> None:
+        with self.db:
+            self.db.execute(
+                """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,cluster_id)
+                VALUES('body','a','person',0,0,1,1,'yolox22-person:v1','manual:old'),
+                      ('face','a','person',0,0,.1,.1,?,NULL),
+                      ('manual','a','person',.8,.8,.2,.2,'manual',NULL)""",
+                (PERSON_MODEL,),
+            )
+            self.db.execute("INSERT INTO labels VALUES('body','Rose')")
+        self.analysis.recover_faces.return_value = [
+            Region("person", (0.2, 0.1, 0.2, 0.3), PERSON_MODEL, self.vector),
+            Region("person", (0, 0, 0.1, 0.1), "yunet23:v2"),
+            Region("person", (0.8, 0.8, 0.2, 0.2), "manual"),
+        ]
+        recover_faces(self.db, self.analysis)
+        recover_faces(self.db, self.analysis)
+        self.analysis.recover_faces.assert_called_once()
+        self.assertEqual(len(self.analysis.recover_faces.call_args.args[1]), 3)
+        self.assertEqual(
+            self.db.execute("""SELECT name,x,model,embedding,cluster_id
+            FROM regions JOIN labels ON region_id=id""").fetchone(),
+            ("Rose", 0.2, PERSON_MODEL, self.vector.tobytes(), "manual:old"),
+        )
 
     def test_theme_scores_do_not_return_for_photos_deleted_after_batch_read(self) -> None:
         with self.db:

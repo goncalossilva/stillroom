@@ -17,7 +17,7 @@ from string import ascii_lowercase, ascii_uppercase
 import numpy as np
 from PIL import Image
 
-from .inference import CAT_MODEL, PERSON_MODEL, Analyzer, Region, Vector, theme_score
+from .inference import BODY_MODEL, CAT_MODEL, PERSON_MODEL, Analyzer, Region, Vector, theme_score
 from .library import connect
 from .models import MODEL_DIR
 from .subjects import identity_groups
@@ -34,6 +34,7 @@ def run(data: Path, *, model_dir: Path = MODEL_DIR) -> None:
             return
         analysis = Analyzer(model_dir)
         analyzed = analyze_photos(db, analysis)
+        recover_faces(db, analysis)
         analysis.release_image_models()
         scored = score_themes(db, analysis)
         suggestions(db)
@@ -86,6 +87,57 @@ def analyze_photos(db: sqlite3.Connection, analysis: Analyzer) -> int:
                     replace_regions(db, digest, regions)
                 db.execute("DELETE FROM theme_scores WHERE photo_id=?", (digest,))
             done += 1
+
+
+def recover_faces(db: sqlite3.Connection, analysis: Analyzer) -> None:
+    # Old misses have no vector. Retry just those crops once, using the other
+    # detections for context. A miss gets the new detector version too.
+    old_body = "yolox22-person:v1"
+    photos = db.execute(
+        """SELECT p.id,p.source FROM photos p WHERE p.available AND EXISTS(
+               SELECT 1 FROM regions WHERE photo_id=p.id AND kind='person'
+               AND embedding IS NULL AND model IN (?,?))""",
+        (PERSON_MODEL, old_body),
+    ).fetchall()
+    context = """SELECT id,model,x,y,w,h,embedding FROM regions WHERE photo_id=?
+                 AND kind='person' ORDER BY id"""
+    for pid, source in photos:
+        rows = db.execute(context, (pid,)).fetchall()
+        people = [
+            Region(
+                "person",
+                (x, y, w, h),
+                BODY_MODEL if model == old_body else model,
+                np.frombuffer(blob, "<f4") if blob else None,
+            )
+            for _, model, x, y, w, h, blob in rows
+        ]
+        try:
+            jpeg = Path(source).read_bytes()
+        except FileNotFoundError:
+            continue
+        with Image.open(BytesIO(jpeg)) as image:
+            recovered = analysis.recover_faces(image, people)
+        # A newly drawn box may claim a recovered face. Keep all existing ids and reviews.
+        with write_snapshot(db):
+            if db.execute(context, (pid,)).fetchall() != rows:
+                continue
+            db.executemany(
+                """UPDATE regions SET x=?,y=?,w=?,h=?,model=?,embedding=?
+                   WHERE id=? AND photo_id=? AND model=? AND embedding IS NULL""",
+                [
+                    (
+                        *face.box,
+                        face.model,
+                        face.embedding.tobytes() if face.embedding is not None else None,
+                        row[0],
+                        pid,
+                        row[1],
+                    )
+                    for row, face in zip(rows, recovered, strict=True)
+                    if row[-1] is None and row[1] in (PERSON_MODEL, old_body)
+                ],
+            )
 
 
 def replace_regions(db: sqlite3.Connection, photo: str, regions: list[Region]) -> None:
