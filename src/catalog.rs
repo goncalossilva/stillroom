@@ -442,7 +442,7 @@ fn read_photo(c: &Connection, row: &Row<'_>) -> rusqlite::Result<Value> {
 
 fn read_regions(c: &Connection, photo_id: &str) -> rusqlite::Result<Vec<Value>> {
     let mut statement = c.prepare_cached(&format!(
-        "{} SELECT id,kind,x,y,w,h,label,suggestion,manual,recognizable
+        "{} SELECT id,kind,x,y,w,h,label,suggestion,manual,recognizable,body_only
          FROM members WHERE photo_id=? ORDER BY y,x,id",
         subjects::MEMBERS
     ))?;
@@ -457,6 +457,7 @@ fn read_regions(c: &Connection, photo_id: &str) -> rusqlite::Result<Vec<Value>> 
                 "suggested_name": row.get::<_, Option<String>>(7)?,
                 "manual": row.get::<_, bool>(8)?,
                 "recognizable": row.get::<_, bool>(9)?,
+                "body_only": row.get::<_, bool>(10)?,
             }))
         })?
         .collect()

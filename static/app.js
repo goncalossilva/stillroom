@@ -821,13 +821,20 @@ function openPhoto(photo, focusAction, focusId) {
   }
 }
 
+function recognitionHint(region, excluded) {
+  if (excluded) return 'Excluded photos don’t count toward name suggestions.';
+  if (region.manual) return 'Drawn regions don’t count toward name suggestions.';
+  if (region.recognizable) return '';
+  if (region.kind === 'cat') return 'This crop doesn’t show enough of the cat for matching.';
+  return region.body_only ? 'No clear face was found for this person.' : 'This face is too small or unclear for matching.';
+}
+
 function renderRegion(region, index, excluded) {
   const { id, kind, label, suggested_name: suggestion, manual } = region;
   let status = suggestion ? `Suggested: ${html(suggestion)}` : 'No label yet';
   if (label) {
     const examples = data.examples.find(e => e.kind === kind && sameName(e.name, label))?.count || 0;
-    const hint = !region.recognizable ? 'This region can’t be used for name suggestions.'
-      : excluded ? 'Excluded photos don’t count toward name suggestions.' : exampleHint(kind, examples);
+    const hint = recognitionHint(region, excluded) || exampleHint(kind, examples);
     status = `Confirmed · <a class="subject-link" href="${subjectUrl(id)}">View subject</a>${hint ? `<br>${hint}` : ''}`;
   }
   const remove = manual ? `Remove region ${index + 1}` : `Remove label ${html(label)} from region ${index + 1}`;
@@ -848,7 +855,8 @@ function photoError(error) {
 
 function regionEditor(photo, region) {
   if (region) {
-    dialog('Label this region', `<form class="stack"><p class="help">${!region.recognizable || photo.excluded ? 'The name will apply to this photo only. This region can’t help suggest matches.' : 'Confirm the same name in two different photos to get suggestions in Subjects.'}</p><canvas class="label-crop" width="240" height="180" role="img" aria-label="Region being labeled"></canvas>${nameInput(region.label || region.suggested_name)}${formEnd('Save label', photo.id)}</form>`);
+    const hint = recognitionHint(region, photo.excluded);
+    dialog('Label this region', `<form class="stack"><p class="help">${hint ? `${hint} The name will apply to this photo only.` : 'Confirm the same name in two different photos to get suggestions in Subjects.'}</p><canvas class="label-crop" width="240" height="180" role="img" aria-label="Region being labeled"></canvas>${nameInput(region.label || region.suggested_name)}${formEnd('Save label', photo.id)}</form>`);
     showCrop($('canvas', modal), photo.id, region);
     const form = $('.dialog-body form', modal);
     bindForm(form, () => save('label', { region_id: region.id, name: value(form, 'name') }, 'Label saved.', { photoId: photo.id }));
