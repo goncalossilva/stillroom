@@ -5,7 +5,7 @@ Stillroom is a self-hosted photo scheduler for one or more BLOOMIN8 Canvas frame
 For a birthday, you can show only photos of someone you’ve named. For a holiday, describe a theme in your own words. Stillroom varies the scenes, companions and years across frames. If nothing fits, the frame keeps its current picture.
 
 - **Local by design.** Stillroom keeps a resized JPEG and thumbnail, not the original. The offline worker analyzes photos on the CPU. No GPU, cloud photo service or Home Assistant is required.
-- **You decide who’s who.** Stillroom suggests names for people and cats. Only confirmed names count toward rules. Your theme choices override the model.
+- **You decide who’s who.** Stillroom groups similar faces and cats. Only names you confirm count toward calendar rules. Your theme choices override the model.
 - **The frame sets the pace.** Stillroom uses [Schedule Pull](https://github.com/ARPOBOT-BLOOMIN8/eink_canvas_home_assistant_component/blob/main/docs/Schedule_Pull_API.md). A sleeping frame gets changes on its next wake, not immediately.
 
 ## Quick start
@@ -29,14 +29,18 @@ curl -fsSL https://raw.githubusercontent.com/goncalossilva/stillroom/main/.env.e
 1. Open **Calendar** and set your timezone and refresh times.
 2. Wake the frame. In **Frames**, choose **Discover** or enter its private IPv4 address. Confirm the device and orientation. Registration replaces its upstream schedule.
 3. Check **Preview**. After the frame wakes, look for a confirmed display in its history. A download alone doesn’t count, and retries for the same wake reuse the same offer.
-4. In **Library**, confirm or reject suggestions and mark missed people or cats.
+4. In **Library → Subjects**, check the groups and name people or cats. You can also open a photo to label someone Stillroom missed.
 5. Open **Library → Themes** to edit the six starter themes or describe your own.
 
 The highest-priority rule for the frame and local date wins. When a rule specifies both names and themes, a photo needs at least one match from **each** list. Stillroom ranks only eligible photos and uses capture dates for variety, not to infer age.
 
 ## Manage your library
 
-Choose **Select** to pick photos, then **Delete** to remove them together. To select a range, pick the first photo and Shift-click the last. Deletion removes Stillroom’s copies, names, annotations and scores for those photos, but keeps delivery history. To keep a photo and its reviews without showing it on frames, use **Exclude from frames** instead.
+Photos load as you scroll. Choose **Select** to pick photos, then **Delete** to remove them together. To select a range, pick the first photo and Shift-click the last, even if the first is no longer on screen. Deletion removes Stillroom’s copies, names, annotations and scores for those photos, but keeps delivery history. To keep a photo and its reviews without showing it on frames, use **Exclude from frames** instead.
+
+In **Subjects**, use **Split** to separate appearances that don’t belong together, or **Merge** to combine two groups. Naming a group confirms all its appearances. Renaming a subject also updates calendar rules.
+
+Stillroom can suggest a name after you confirm it in at least two different photos with a clear face or usable cat crop. Drawn boxes and excluded photos don’t count toward those examples. Open the subject to confirm or reject suggested matches together.
 
 [Deployment and backups](DEPLOYMENT.md) · [Models and indexing](worker/README.md) · [Frame simulator](tests/frame_simulator/README.md)
 

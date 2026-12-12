@@ -9,7 +9,9 @@ const routes = new Set(['frames', 'library', 'calendar', 'preview']);
 const orientations = ['landscape', 'portrait'];
 const dateKinds = { once: 'One-off', annual: 'Every year', easter: 'Western Easter', carnival: 'Carnival Tuesday' };
 let data;
-let offset = 0;
+let photoCatalog;
+let photoGrid;
+let activePhoto;
 let updating;
 let noticeTimer;
 let dialogTrigger;
@@ -44,17 +46,13 @@ const action = (op, fields = {}) => api('action', {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op, ...fields }),
 });
 
-async function readState(requestedOffset = offset) {
-  let snapshot = await api(`state?offset=${requestedOffset}`);
+async function readState() {
+  const snapshot = await api('state');
   if (!snapshot?.settings || !['frames', 'photos', 'names', 'themes', 'rules'].every(key => Array.isArray(snapshot[key]))) {
     throw new Error('The server did not send the household workspace.');
   }
-  if (requestedOffset && !snapshot.photos.length) {
-    requestedOffset = Math.max(0, Math.floor(((snapshot.photo_total || 1) - 1) / pageSize) * pageSize);
-    snapshot = await api(`state?offset=${requestedOffset}`);
-  }
   data = snapshot;
-  offset = requestedOffset;
+  resetPhotoCatalog(snapshot.photo_total ?? snapshot.photos.length, new Map([[0, snapshot.photos]]));
 }
 
 async function start() {
@@ -66,7 +64,7 @@ async function start() {
   status.classList.remove('alert');
   status.textContent = 'Opening Stillroom…';
   try {
-    await readState(0);
+    await readState();
   } catch (error) {
     status.classList.add('alert');
     status.textContent = `Can’t open Stillroom: ${error.message}`;
@@ -88,11 +86,14 @@ function route() {
 
 function isPhotosView() {
   const { main, sub } = route();
-  return main === 'library' && sub !== 'review' && sub !== 'themes';
+  return main === 'library' && sub !== 'themes' && sub !== 'subjects';
 }
 
-function render() {
+function render({ preservePhotos = true } = {}) {
   if (!data) return;
+  const position = preservePhotos && isPhotosView() ? photoGrid?.position() : null;
+  photoGrid?.destroy();
+  photoGrid = undefined;
   const { main, sub } = route();
   for (const link of document.querySelectorAll('[data-route]')) {
     if (link.dataset.route === main) link.setAttribute('aria-current', 'page');
@@ -103,10 +104,11 @@ function render() {
   if (main === 'frames') workspace.innerHTML = renderFrames();
   if (main === 'library') {
     workspace.innerHTML = renderLibrary(sub);
-    if (isPhotosView()) syncPhotoUpload();
-    for (const canvas of workspace.querySelectorAll('canvas[data-region]')) {
-      const photo = itemById(data.photos, canvas.dataset.photo);
-      if (photo) showCrop(canvas, photo.id, itemById(photo.regions || [], canvas.dataset.region));
+    if (sub === 'subjects') loadSubjects($('.subjects', workspace));
+    const grid = $('.photo-grid', workspace);
+    if (grid) {
+      syncPhotoUpload();
+      photoGrid = new PhotoGrid(grid, position);
     }
   }
   if (main === 'calendar') {
@@ -140,7 +142,7 @@ function page(title, detail = '') {
   return `<header class="page-head">${detail ? `<p class="caption">${html(detail)}</p>` : ''}<h1>${title}</h1></header>`;
 }
 
-function photoCount(count = data.photo_total ?? data.photos.length) {
+function photoCount(count = photoCatalog.total) {
   return `${count} ${count === 1 ? 'photo' : 'photos'}`;
 }
 
@@ -264,14 +266,18 @@ async function discoverFrames() {
 }
 
 function renderLibrary(sub) {
-  const view = sub === 'review' || sub === 'themes' ? sub : 'photos';
-  const suggestions = data.photos.flatMap(photo => photo.regions.filter(region => !region.label && region.suggested_name).map(region => ({ photo, region })));
-  const tabs = { photos: 'All photos', review: suggestions.length ? `Review (${suggestions.length})` : 'Review', themes: 'Themes' };
+  const view = sub === 'themes' || sub === 'subjects' ? sub : 'photos';
+  const tabs = { photos: 'All photos', subjects: 'Subjects', themes: 'Themes' };
   const nav = Object.entries(tabs).map(([name, label]) => `<a href="#library${name === 'photos' ? '' : `/${name}`}"${name === view ? ' aria-current="page"' : ''}>${label}</a>`).join('');
+  const content = view === 'subjects' ? '<div class="subjects"><p class="help" role="status">Loading subjects…</p></div>'
+    : view === 'themes' ? renderThemes() : renderPhotos();
+  if (view === 'subjects' && location.hash.split('/')[2]) return content;
+  return `${page('Library', libraryDetail())}<nav class="subnav" aria-label="Library sections">${nav}</nav>${content}`;
+}
+
+function libraryDetail() {
   const pending = data.analysis_pending;
-  const detail = `${photoCount()}${pending ? ` · ${pending} pending analysis` : ''}`;
-  const content = view === 'review' ? renderReview(suggestions) : view === 'themes' ? renderThemes() : renderPhotos();
-  return `${page('Library', detail)}<nav class="subnav" aria-label="Library sections">${nav}</nav>${content}`;
+  return `${photoCount()}${pending ? ` · ${pending} pending analysis` : ''}`;
 }
 
 function renderPhotos() {
@@ -287,21 +293,24 @@ function renderPhotos() {
       ${button('Upload photos', 'photo-upload', { icon: 'plus', compact: true, extra: 'aria-describedby="photo-upload-formats"' })}
       <p class="help" id="photo-upload-formats"><span class="photo-drop-hint">Drop photos here · </span>JPEG, PNG, HEIC, HEIF</p>
     </div>
-    ${data.photos.length ? button('Select', 'photo-select', { compact: true }) : ''}
-  </div>
-  <div class="photo-upload-feedback" hidden>
+    ${button('Select', 'photo-select', { compact: true, extra: photoCatalog.total ? '' : 'hidden' })}
+  </div>`;
+  const uploadFeedback = `<div class="photo-upload-feedback" hidden>
     <progress id="photo-upload-progress" aria-label="Photo upload progress" hidden></progress>
     <p id="photo-upload-status" role="status"></p>
     <details id="photo-upload-errors" hidden><summary>View failed files</summary><ul></ul></details>
   </div>`;
-  const photos = data.photos.length
-    ? `<section class="photo-grid" aria-label="All photos">${data.photos.map(renderPhotoTile).join('')}</section>${pagination()}`
-    : '<div class="empty"><h2>No photos yet</h2></div>';
-  return `<section id="photo-library"${data.photos.length ? ' class="has-photos"' : ''} aria-label="Manage photos">${tools}${photos}</section>`;
+  return `<section id="photo-library" aria-label="Manage photos">
+    <div class="photo-toolbar">${tools}<div class="photo-load-error alert" hidden>
+      <p role="status">Some photos couldn’t load.</p>${button('Retry', 'photo-retry', { compact: true })}
+    </div></div>${uploadFeedback}
+    <div class="photo-grid" role="grid" aria-label="All photos"></div>
+    <div class="empty photo-empty" hidden><h2>No photos yet</h2></div>
+  </section>`;
 }
 
 function renderPhotoTile(photo, index) {
-  const number = offset + index + 1;
+  const number = index + 1;
   const title = html(photoTitle(photo, `Photo ${number}`));
   const id = html(photo.id);
   const labels = photo.regions.filter(region => region.label).length;
@@ -311,12 +320,250 @@ function renderPhotoTile(photo, index) {
   const status = state || `${labels} ${labels === 1 ? 'label' : 'labels'}, ${themes} ${themes === 1 ? 'theme' : 'themes'}`;
   const description = `${title}, photo ${number}. ${status}`;
   const content = `${media(photo.id)}<span class="photo-caption" aria-hidden="true">${title}</span>${counts ? `<span class="photo-status" aria-hidden="true">${counts}</span>` : ''}`;
+  const control = `data-photo-index="${index}" tabindex="-1"`;
   if (photoSelection) {
     return `<div class="photo-tile photo-choice" title="${title} · ${status}">${content}
-      <input type="checkbox" data-photo-select="${id}" aria-label="Select ${description}"${photoSelection.ids.has(String(photo.id)) ? ' checked' : ''}>
+      <input type="checkbox" ${control} data-photo-select="${id}" aria-label="Select ${description}"${photoSelection.ids.has(String(photo.id)) ? ' checked' : ''}${photoSelection.positions.has(String(photo.id)) ? '' : ' disabled'}>
       <span class="photo-checkbox" aria-hidden="true">${icon('check')}</span></div>`;
   }
-  return `<button type="button" class="photo-tile" data-action="photo-open" data-id="${id}" aria-label="Open ${description}" title="${title} · ${status}">${content}</button>`;
+  return `<button type="button" class="photo-tile" ${control} data-action="photo-open" data-id="${id}" aria-label="Open ${description}" title="${title} · ${status}">${content}</button>`;
+}
+
+function resetPhotoCatalog(total, pages = new Map()) {
+  for (const controller of photoCatalog?.pending.values() || []) controller.abort();
+  photoCatalog = { total, pages, pending: new Map(), failed: new Set() };
+}
+
+function photoPage(index) {
+  return Math.floor(index / pageSize) * pageSize;
+}
+
+function requestPhotoPages(needed) {
+  const catalog = photoCatalog;
+  for (const [offset, controller] of catalog.pending) {
+    if (needed.has(offset)) continue;
+    catalog.pending.delete(offset);
+    controller.abort();
+  }
+  for (const offset of needed) {
+    if (catalog.pages.has(offset)) {
+      const page = catalog.pages.get(offset);
+      catalog.pages.delete(offset);
+      catalog.pages.set(offset, page);
+    } else if (!catalog.pending.has(offset) && !catalog.failed.has(offset)) {
+      fetchPhotoPage(catalog, offset);
+    }
+  }
+}
+
+async function fetchPhotoPage(catalog, offset) {
+  const controller = new AbortController();
+  catalog.pending.set(offset, controller);
+  try {
+    const result = await api(`photos?offset=${offset}`, { signal: controller.signal });
+    if (controller.signal.aborted) return;
+    const { photos, photo_total: total } = result || {};
+    if (!Number.isSafeInteger(total) || total < 0 || !Array.isArray(photos) || photos.length !== Math.max(0, Math.min(pageSize, total - offset))) {
+      throw new Error('The server did not send a photo page.');
+    }
+    if (catalog.total !== total) {
+      // Offset pages from different library sizes cannot be safely combined.
+      catalog.pending.delete(offset);
+      resetPhotoCatalog(total, new Map([[offset, photos]]));
+      const detail = $('.page-head .caption', workspace);
+      if (detail && route().main === 'library') detail.textContent = libraryDetail();
+    } else {
+      catalog.pages.set(offset, photos);
+      if (catalog.pages.size > 8) catalog.pages.delete(catalog.pages.keys().next().value);
+    }
+  } catch {
+    if (controller.signal.aborted) return;
+    catalog.failed.add(offset);
+  } finally {
+    if (!controller.signal.aborted) {
+      catalog.pending.delete(offset);
+      photoGrid?.schedule();
+    }
+  }
+}
+
+class PhotoGrid {
+  constructor(element, position) {
+    this.element = element;
+    this.library = element.closest('#photo-library');
+    this.toolbar = $('.photo-toolbar', this.library);
+    this.rows = new Map();
+    this.active = 0;
+    this.observer = new ResizeObserver(() => this.schedule());
+    this.observer.observe(element);
+    this.observer.observe(this.toolbar);
+    element.addEventListener('keydown', event => this.keydown(event));
+    element.addEventListener('focusin', event => {
+      if (event.target.dataset.photoIndex != null) this.active = Number(event.target.dataset.photoIndex);
+      this.schedule();
+    });
+    element.addEventListener('focusout', event => {
+      if (!element.contains(event.relatedTarget)) this.pendingFocus = undefined;
+      this.schedule();
+    });
+    this.paint(position);
+  }
+
+  destroy() {
+    this.observer.disconnect();
+    cancelAnimationFrame(this.frame);
+  }
+
+  schedule() {
+    if (!this.frame) this.frame = requestAnimationFrame(() => {
+      this.frame = undefined;
+      this.paint();
+    });
+  }
+
+  position() {
+    if (!this.total || !this.pitch) return;
+    const row = (this.inset() - this.element.getBoundingClientRect().top) / this.pitch;
+    if (row > 0) return { index: Math.floor(row) * this.columns, fraction: row % 1 };
+  }
+
+  focus(index, scroll = false) {
+    if (!this.total) return this.library.querySelector('[data-action="photo-upload"]')?.focus();
+    index = Math.max(0, Math.min(index, this.total - 1));
+    if (scroll) {
+      const top = this.element.getBoundingClientRect().top + Math.floor(index / this.columns) * this.pitch;
+      const bottom = top + this.rowHeight;
+      if (top < this.inset()) window.scrollBy(0, top - this.inset());
+      else if (bottom > window.innerHeight) window.scrollBy(0, Math.min(top - this.inset(), bottom - window.innerHeight));
+    }
+    this.pendingFocus = index;
+    this.paint();
+  }
+
+  paint(position) {
+    const { element, library, rows } = this;
+    const bounds = element.getBoundingClientRect();
+    const style = getComputedStyle(element);
+    const columns = Number(style.getPropertyValue('--photo-columns'));
+    const gap = parseFloat(style.columnGap);
+    const rowHeight = (bounds.width - (columns - 1) * gap) / columns * .75;
+    const pitch = rowHeight + gap;
+    const total = photoCatalog.total;
+    const count = Math.ceil(total / columns);
+    const columnsChanged = this.columns !== columns;
+    const focused = element.contains(document.activeElement) && document.activeElement.dataset.photoIndex;
+    const focusedIndex = focused ? Number(focused) : undefined;
+    const focus = this.pendingFocus ?? (columnsChanged ? focusedIndex : undefined);
+    if (!position && (this.pitch !== pitch || this.total !== total || columnsChanged)) position = this.position();
+    if (this.pitch !== pitch || this.total !== total || columnsChanged) {
+      Object.assign(this, { columns, pitch, rowHeight, total });
+      element.style.height = `${Math.max(0, count * pitch - gap)}px`;
+      element.setAttribute('aria-rowcount', count);
+      element.setAttribute('aria-colcount', columns);
+      element.hidden = !total;
+      library.classList.toggle('has-photos', Boolean(total));
+      $('.photo-empty', library).hidden = Boolean(total);
+      const select = $('[data-action="photo-select"]', library);
+      if (select) select.hidden = !total;
+    }
+    if (!total) return;
+    const inset = this.inset();
+    if (position) {
+      const row = Math.min(count - 1, Math.floor(position.index / columns));
+      window.scrollBy(0, element.getBoundingClientRect().top + (row + position.fraction) * pitch - inset);
+    }
+    const top = element.getBoundingClientRect().top;
+    const first = Math.max(0, Math.min(count - 1, Math.floor((inset - top) / pitch)));
+    const last = Math.max(first + 1, Math.min(count, Math.ceil((window.innerHeight - top) / pitch)));
+    const wanted = new Set();
+    for (let row = Math.max(0, first - 2); row < Math.min(count, last + 2); row++) wanted.add(row);
+    // Keep an actual keyboard focus target mounted even if wheel or touch moves the viewport away.
+    for (const index of [focus, focusedIndex]) if (index != null && index < total) wanted.add(Math.floor(index / columns));
+    const needed = new Set([...wanted].map(row => photoPage(row * columns)));
+    requestPhotoPages(needed);
+    const failed = [...needed].some(offset => photoCatalog.failed.has(offset));
+    $('.photo-load-error', library).hidden = !failed;
+    this.paintRows([...wanted].sort((a, b) => a - b));
+    if (focus != null && focus < total) this.active = focus;
+    else if (focusedIndex != null && focusedIndex < total) this.active = focusedIndex;
+    else if (this.active < first * columns || this.active >= Math.min(last * columns, total)) this.active = first * columns;
+    const controls = [...element.querySelectorAll('[data-photo-index]:not(:disabled)')];
+    const entry = controls.find(node => Number(node.dataset.photoIndex) === this.active)
+      || (focus == null && controls.find(node => Number(node.dataset.photoIndex) >= first * columns));
+    for (const control of controls) control.tabIndex = control === entry ? 0 : -1;
+    element.tabIndex = entry ? -1 : 0;
+    if (focus != null || (focusedIndex != null && !element.contains(document.activeElement))) {
+      this.pendingFocus = entry ? undefined : this.active;
+      (entry || element).focus({ preventScroll: true });
+    }
+  }
+
+  paintRows(wanted) {
+    const { element, rows, columns, pitch, total } = this;
+    const recycled = [];
+    const keep = new Set(wanted);
+    for (const [index, row] of rows) {
+      if (keep.has(index)) continue;
+      rows.delete(index);
+      row.node.remove();
+      recycled.push(row.node);
+    }
+    let next = element.firstElementChild;
+    for (const index of wanted) {
+      let row = rows.get(index);
+      if (!row) {
+        const node = recycled.pop() || document.createElement('div');
+        node.className = 'photo-row';
+        node.setAttribute('role', 'row');
+        node.setAttribute('aria-rowindex', index + 1);
+        element.insertBefore(node, next);
+        rows.set(index, row = { node });
+      }
+      next = row.node.nextElementSibling;
+      row.node.style.top = `${index * pitch}px`;
+      const start = index * columns;
+      const end = Math.min(total, start + columns);
+      const offset = photoPage(start);
+      const photos = photoCatalog.pages.get(offset);
+      if (row.start === start && row.end === end && row.photos === photos) continue;
+      Object.assign(row, { start, end, photos });
+      // The page size is a multiple of each responsive column count, so a row never straddles pages.
+      row.node.innerHTML = Array.from({ length: end - start }, (_, i) => {
+        const photo = photos?.[start + i - offset];
+        return `<div role="gridcell">${photo ? renderPhotoTile(photo, start + i) : '<div class="photo-placeholder" aria-hidden="true"></div>'}</div>`;
+      }).join('');
+    }
+  }
+
+  inset() {
+    return parseFloat(getComputedStyle(this.toolbar).top) + this.toolbar.offsetHeight;
+  }
+
+  keydown(event) {
+    const input = event.target.closest('[data-photo-select]');
+    if (photoSelection && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
+      event.preventDefault();
+      return selectAllPhotos();
+    }
+    if (input && (event.key === 'Enter' || (event.shiftKey && event.key === ' '))) {
+      event.preventDefault();
+      return togglePhotoSelection(input, event.shiftKey, !input.checked);
+    }
+    const { columns, active, total } = this;
+    const index = Number(event.target.dataset.photoIndex ?? active);
+    const page = columns * Math.max(1, Math.floor((window.innerHeight - this.inset()) / this.pitch));
+    const row = Math.floor(index / columns) * columns;
+    const jump = event.ctrlKey || event.metaKey;
+    const target = ({
+      ArrowLeft: index - 1, ArrowRight: index + 1,
+      ArrowUp: index - columns, ArrowDown: index + columns,
+      Home: jump ? 0 : row, End: jump ? total - 1 : row + columns - 1,
+      PageUp: index - page, PageDown: index + page,
+    })[event.key];
+    if (target == null) return;
+    event.preventDefault();
+    this.focus(target, true);
+  }
 }
 
 function canUploadPhotos() {
@@ -386,16 +633,21 @@ function syncPhotoSelection() {
   for (const input of workspace.querySelectorAll('[data-photo-select]')) input.checked = ids.has(input.dataset.photoSelect);
 }
 
-function togglePhotoSelection(event, input) {
-  const { order, ids, anchor } = photoSelection;
-  const id = input.dataset.photoSelect;
-  const start = event.shiftKey ? order.indexOf(anchor) : -1;
-  const end = order.indexOf(id);
-  if (start < 0 || end < 0) photoSelection.anchor = id;
-  const range = start < 0 || end < 0 ? [id] : order.slice(Math.min(start, end), Math.max(start, end) + 1);
-  for (const member of range) {
-    if (input.checked) ids.add(member);
-    else ids.delete(member);
+function selectAllPhotos() {
+  photoSelection.ids = new Set(photoSelection.order);
+  photoSelection.anchor = undefined;
+  syncPhotoSelection();
+}
+
+function togglePhotoSelection(input, extend, checked = input.checked) {
+  const { order, ids, anchor, positions } = photoSelection;
+  const end = positions.get(input.dataset.photoSelect);
+  if (end == null) return;
+  const start = extend && anchor != null ? anchor : end;
+  if (!extend || anchor == null) photoSelection.anchor = end;
+  for (let index = Math.min(start, end); index <= Math.max(start, end); index++) {
+    if (checked) ids.add(order[index]);
+    else ids.delete(order[index]);
   }
   syncPhotoSelection();
 }
@@ -462,22 +714,11 @@ async function reloadPhotoWorkspace() {
   if (focused && !focused.isConnected && !modal.open) (replacementControl(focused) || workspace).focus({ preventScroll: true });
 }
 
-function renderReview(suggestions) {
-  if (!suggestions.length) return empty('No name suggestions on this page', 'To start getting suggestions, name the same person or cat in two different photos.', link('Go to photos', '#library', 'arrow')) + pagination();
-  return `<section aria-label="Name suggestions on this page" class="review-list">${suggestions.map(({ photo, region }) => `<article class="review-item"><div class="media"><canvas width="144" height="144" role="img" aria-label="Suggested ${html(kindLabel(region.kind).toLowerCase())} region" data-photo="${html(photo.id)}" data-region="${html(region.id)}"></canvas></div><div><h3>${html(region.suggested_name)}</h3><p class="help">${html(kindLabel(region.kind))}${photo.excluded ? ' · Photo excluded' : ''}</p></div><div class="actions">${button('Confirm', 'suggestion-confirm', { compact: true, primary: true, id: region.id, icon: 'check' })}${button('Reject', 'suggestion-reject', { compact: true, id: region.id })}${button('Open photo', 'photo-open', { compact: true, id: photo.id })}</div></article>`).join('')}</section>${pagination()}`;
-}
-
 function renderThemes() {
   const add = button('New theme', 'theme-add', { icon: 'plus', primary: true });
   if (!data.themes.length) return empty('No themes yet', 'Describe a theme to find matching photos.', add);
   return `<section class="themes" aria-label="Themes"><div class="section-head"><p class="help">Open a photo to confirm or change its suggested themes.</p>${add}</div>
     <ul class="item-list">${data.themes.map(theme => `<li><div><h2>${html(theme.name)}</h2><p class="help">${html(theme.description || 'No description')}</p></div><button type="button" class="icon-button" data-action="theme-edit" data-id="${html(theme.id)}" aria-label="Edit ${html(theme.name)}">${icon('chevron')}</button></li>`).join('')}</ul></section>`;
-}
-
-function pagination() {
-  const total = data.photo_total ?? data.photos.length;
-  if (total <= pageSize) return '';
-  return `<nav class="pagination spread" aria-label="Photo pages"><p class="help">Photos ${offset + 1}–${Math.min(total, offset + data.photos.length)} of ${total}</p><div class="actions">${button('Previous', 'photo-page', { compact: true, id: offset - pageSize, extra: offset ? '' : 'disabled' })}${button('Next', 'photo-page', { compact: true, id: offset + pageSize, extra: offset + pageSize < total ? '' : 'disabled' })}</div></nav>`;
 }
 
 function showCrop(canvas, photoId, region) {
@@ -515,17 +756,42 @@ function captureDate(photo) {
   return formatDate(photo.captured_at?.slice(0, 10));
 }
 
+async function openPhotoById(id, index) {
+  if (id == null) return;
+  if (modal.open && String(activePhoto?.id) === id) return openPhoto(activePhoto);
+  const offset = photoPage(index);
+  const tile = photoCatalog.pages.get(offset)?.[index - offset];
+  if (String(tile?.id) === id) return openPhoto(tile);
+  dialog('Photo details', '<p role="status">Opening photo…</p>');
+  const body = $('.dialog-body', modal);
+  try {
+    const photo = await readPhoto(id);
+    if (modal.open && body.isConnected) openPhoto(photo);
+  } catch (error) {
+    if (modal.open && body.isConnected) {
+      body.innerHTML = `<div class="stack"><p class="alert" role="alert">${html(error.message)}</p><div>${button('Try again', 'photo-open', { id })}</div></div>`;
+    }
+  }
+}
+
+async function readPhoto(id) {
+  const photo = await api(`photos/${encodeURIComponent(id)}`);
+  if (!photo || String(photo.id) !== String(id)) throw new Error('The server did not send the photo.');
+  return photo;
+}
+
 function openPhoto(photo, focusAction, focusId) {
+  activePhoto = photo;
   const regions = photo.regions || [];
   const themes = data.themes || [];
   const assignedThemes = photo.themes || [];
   const title = photoTitle(photo, 'Photo details');
   dialog(title, `<div class="stack photo-detail" data-photo="${html(photo.id)}">
-    <div class="spread"><p class="help">${photo.excluded ? 'Excluded from all frames.' : 'Eligible for frame rotation.'}${photo.analyzed === false ? ' · Analysis pending' : ''}${photo.filename && photo.captured_at ? ` · ${html(captureDate(photo))}` : ''}</p>${button(photo.excluded ? 'Restore to rotation' : 'Exclude from frames', 'photo-exclude', { id: photo.id, compact: true, danger: !photo.excluded })}</div>
+    <div class="spread"><p class="help">${photo.excluded ? 'Excluded from all frames' : 'Eligible for frame rotation'}${photo.analyzed === false ? ' · Analysis pending' : ''}${photo.filename && photo.captured_at ? ` · ${html(captureDate(photo))}` : ''}</p>${button(photo.excluded ? 'Restore to rotation' : 'Exclude from frames', 'photo-exclude', { id: photo.id, compact: true, danger: !photo.excluded })}</div>
     <div class="region-stage"><div class="region-board"><img src="${thumbUrl(photo.id)}" alt="Photo being annotated"></div></div>
     <p class="alert image-unavailable" role="status" hidden>The photo preview is unavailable. Existing labels and themes can still be edited.</p>
     <section><div class="section-head"><div><h3>People & cats</h3><p class="help">Each label applies to one region, not the whole photo.</p></div>${button('Draw a region', 'region-draw', { id: photo.id, compact: true, icon: 'plus' })}</div>
-    ${regions.length ? `<ol class="item-list">${regions.map(renderRegion).join('')}</ol>` : '<p class="help">No regions have been labeled or detected yet.</p>'}</section>
+    ${regions.length ? `<ol class="item-list">${regions.map((region, i) => renderRegion(region, i, photo.excluded)).join('')}</ol>` : '<p class="help">No regions have been labeled or detected yet.</p>'}</section>
     <section><div class="section-head"><div><h3>Photo themes</h3><p class="help">Check a theme to assign it. Uncheck a suggested theme to reject it.</p></div></div>
     ${themes.length ? `<ul class="item-list">${themes.map(theme => {
       const assignment = assignedThemes.find(item => item.name === theme.name);
@@ -555,11 +821,18 @@ function openPhoto(photo, focusAction, focusId) {
   }
 }
 
-function renderRegion(region, index) {
+function renderRegion(region, index, excluded) {
   const { id, kind, label, suggested_name: suggestion, manual } = region;
+  let status = suggestion ? `Suggested: ${html(suggestion)}` : 'No label yet';
+  if (label) {
+    const examples = data.examples.find(e => e.kind === kind && sameName(e.name, label))?.count || 0;
+    const hint = !region.recognizable ? 'This region can’t be used for name suggestions.'
+      : excluded ? 'Excluded photos don’t count toward name suggestions.' : exampleHint(kind, examples);
+    status = `Confirmed · <a class="subject-link" href="${subjectUrl(id)}">View subject</a>${hint ? `<br>${hint}` : ''}`;
+  }
   const remove = manual ? `Remove region ${index + 1}` : `Remove label ${html(label)} from region ${index + 1}`;
   return `<li><div><h3>${index + 1}. ${html(kindLabel(kind))}${label ? ` · ${html(label)}` : ''}</h3>
-    <p class="help">${label ? 'Confirmed label' : suggestion ? `Suggested: ${html(suggestion)}` : 'No label yet'}</p></div>
+    <p class="help">${status}</p></div>
     <div class="actions">${!label && suggestion ? button('Confirm', 'suggestion-confirm', { id, compact: true, primary: true }) + button('Reject', 'suggestion-reject', { id, compact: true }) : ''}
     ${button(label ? 'Rename' : 'Label', 'region-label', { id, compact: true })}
     ${manual || label ? button(manual ? 'Remove region' : 'Remove label', 'region-unlabel', { id, compact: true, extra: `aria-label="${remove}"` }) : ''}</div></li>`;
@@ -575,7 +848,7 @@ function photoError(error) {
 
 function regionEditor(photo, region) {
   if (region) {
-    dialog('Label this region', `<form class="stack"><p class="help">${html(kindLabel(region.kind))} · Set a confirmed name for this region.</p><canvas class="label-crop" width="240" height="180" role="img" aria-label="Region being labeled"></canvas>${nameInput(region.label || region.suggested_name)}${formEnd('Save label', photo.id)}</form>`);
+    dialog('Label this region', `<form class="stack"><p class="help">${!region.recognizable || photo.excluded ? 'The name will apply to this photo only. This region can’t help suggest matches.' : 'Confirm the same name in two different photos to get suggestions in Subjects.'}</p><canvas class="label-crop" width="240" height="180" role="img" aria-label="Region being labeled"></canvas>${nameInput(region.label || region.suggested_name)}${formEnd('Save label', photo.id)}</form>`);
     showCrop($('canvas', modal), photo.id, region);
     const form = $('.dialog-body form', modal);
     bindForm(form, () => save('label', { region_id: region.id, name: value(form, 'name') }, 'Label saved.', { photoId: photo.id }));
@@ -597,8 +870,8 @@ function regionEditor(photo, region) {
   });
 }
 
-function nameInput(name = '') {
-  return `<label>Name<input name="name" required maxlength="120" list="subject-names" value="${html(name)}" placeholder="Choose or enter a name"></label><datalist id="subject-names">${data.names.map(item => `<option value="${html(item)}"></option>`).join('')}</datalist>`;
+function nameInput(name = '', names = data.names) {
+  return `<label>Name<input name="name" required maxlength="120" list="subject-names" value="${html(name)}" placeholder="Choose or enter a name"></label><datalist id="subject-names">${names.map(item => `<option value="${html(item)}"></option>`).join('')}</datalist>`;
 }
 
 function normalizedRegion(region) {
@@ -910,16 +1183,11 @@ async function updateWorkspace(operation, { wait = false } = {}) {
   }
 }
 
-function loadPage(nextOffset, focusPage = false) {
+function refreshWorkspace() {
   return updateWorkspace(async () => {
-    await readState(nextOffset);
+    await readState();
     render();
-    if (focusPage) {
-      workspace.focus();
-      window.scrollTo(0, 0);
-    } else {
-      $('[data-action="refresh"]')?.focus({ preventScroll: true });
-    }
+    $('[data-action="refresh"]')?.focus({ preventScroll: true });
   });
 }
 
@@ -941,12 +1209,16 @@ function save(op, fields, success, { close, photoId, themeFocus, focusAction, fo
     if (modal.open && body?.isConnected) {
       if (close) modal.close();
       if (photoId != null) {
-        const photo = itemById(data.photos, photoId);
-        if (photo) {
-          openPhoto(photo, focusAction, focusId);
-          if (themeFocus) [...modal.querySelectorAll('[data-photo-theme]')].find(input => input.dataset.photoTheme === themeFocus)?.focus();
-        } else {
-          modal.close();
+        try {
+          const photo = itemById(data.photos, photoId) || await readPhoto(photoId);
+          if (modal.open && body.isConnected) {
+            openPhoto(photo, focusAction, focusId);
+            if (themeFocus) [...modal.querySelectorAll('[data-photo-theme]')].find(input => input.dataset.photoTheme === themeFocus)?.focus();
+          }
+        } catch (error) {
+          if (modal.open && body.isConnected) modal.close();
+          flash(`${success} Could not reload the photo: ${error.message}`, true);
+          return;
         }
       }
     }
@@ -956,11 +1228,8 @@ function save(op, fields, success, { close, photoId, themeFocus, focusAction, fo
 }
 
 function regionData(id) {
-  for (const photo of data.photos) {
-    const region = itemById(photo.regions || [], id);
-    if (region) return { photo, region };
-  }
-  return {};
+  const photo = modal.open ? activePhoto : undefined;
+  return { photo, region: itemById(photo?.regions || [], id) };
 }
 
 function replacementControl(trigger) {
@@ -971,7 +1240,7 @@ function replacementControl(trigger) {
 function dispatch(control) {
   const id = control.dataset.id;
   const event = control.dataset.action;
-  const photo = id == null ? null : itemById(data?.photos || [], id);
+  const photo = modal.open && id === String(activePhoto?.id) ? activePhoto : undefined;
   const frame = id == null ? null : itemById(data?.frames || [], id);
   const rule = id == null ? null : itemById(data?.rules || [], id);
   const theme = id == null ? null : itemById(data?.themes || [], id);
@@ -986,18 +1255,21 @@ function dispatch(control) {
     case 'photo-upload': return canUploadPhotos() && $('#photo-files').click();
     case 'photo-select': return run(control, async () => {
       // Freeze the selection order so Select all and ranges never pick up later uploads.
-      const order = await api('photo-ids');
-      if (control.isConnected && canUploadPhotos()) setPhotoSelection({ ids: new Set(), order });
+      const result = await api('photo-ids');
+      if (!Array.isArray(result)) throw new Error('The server did not send the photo order.');
+      const order = result.map(String);
+      const positions = new Map(order.map((photoId, index) => [photoId, index]));
+      if (control.isConnected && canUploadPhotos()) setPhotoSelection({ ids: new Set(), order, positions });
     });
     case 'photo-select-cancel': return setPhotoSelection(undefined);
-    case 'photo-select-all':
-      photoSelection.ids = new Set(photoSelection.order);
-      photoSelection.anchor = null;
-      return syncPhotoSelection();
+    case 'photo-select-all': return selectAllPhotos();
     case 'photo-delete': return confirmPhotoDeletion();
-    case 'refresh': return run(control, () => loadPage(offset));
-    case 'photo-page': return run(control, () => loadPage(Number(id), true));
-    case 'photo-open': return photo && openPhoto(photo);
+    case 'refresh': return run(control, refreshWorkspace);
+    case 'photo-retry':
+      photoCatalog.failed.clear();
+      $('.photo-grid', workspace)?.focus({ preventScroll: true });
+      return photoGrid?.schedule();
+    case 'photo-open': return openPhotoById(id, Number(control.dataset.photoIndex));
     case 'photo-exclude': return photo && run(control, () => save('exclude', { photo_id: photo.id, excluded: !photo.excluded }, photo.excluded ? 'Photo restored to rotation.' : 'Photo excluded from all frames.', { photoId: photo.id, focusAction: event }), photoError);
     case 'theme-add': return themeEditor();
     case 'theme-edit': return theme && themeEditor(theme);
@@ -1023,14 +1295,8 @@ function dispatch(control) {
       const name = found.region?.suggested_name;
       if (!name) return;
       const confirm = event === 'suggestion-confirm';
-      const photoId = modal.contains(control) ? found.photo.id : null;
-      return run(control, async () => {
-        await save(confirm ? 'label' : 'reject', { region_id: id, name }, confirm ? 'Suggestion confirmed.' : 'Suggestion rejected.', { photoId });
-        if (photoId == null) {
-          const next = $('[data-action="suggestion-confirm"]', workspace) || $('.subnav [aria-current]', workspace);
-          next?.focus({ preventScroll: true });
-        }
-      }, photoId == null ? undefined : photoError);
+      return run(control, () => save(confirm ? 'confirm' : 'reject', { region_id: id, name },
+        confirm ? 'Suggestion confirmed.' : 'Suggestion rejected.', { photoId: found.photo.id }), photoError);
     }
     case 'rule-add': return ruleEditor();
     case 'rule-edit': return rule && ruleEditor(rule);
@@ -1044,8 +1310,12 @@ $('.skip-link').addEventListener('click', event => {
 });
 
 document.addEventListener('click', event => {
+  if (event.target.closest('.subject-link') && modal.open) modal.close();
   const checkbox = event.target.closest('[data-photo-select]');
-  if (checkbox) return togglePhotoSelection(event, checkbox);
+  if (checkbox && photoSelection) {
+    checkbox.focus({ preventScroll: true });
+    return togglePhotoSelection(checkbox, event.shiftKey);
+  }
   const control = event.target.closest('[data-action]');
   if (!control || control.disabled || control.getAttribute('aria-disabled') === 'true') return;
   if (!modal.open) control.focus({ preventScroll: true });
@@ -1085,19 +1355,22 @@ modal.addEventListener('cancel', event => {
 });
 modal.addEventListener('close', () => {
   if (modal.open) return;
-  if (dialogTrigger?.isConnected) {
-    dialogTrigger.focus();
+  const trigger = dialogTrigger?.isConnected ? dialogTrigger : replacementControl(dialogTrigger);
+  if (!trigger && dialogTrigger?.dataset.photoIndex != null && photoGrid) {
+    photoGrid.focus(Number(dialogTrigger.dataset.photoIndex));
   } else {
-    (replacementControl(dialogTrigger) || workspace).focus({ preventScroll: true });
+    (trigger || workspace).focus({ preventScroll: true });
   }
-  dialogTrigger = undefined;
+  dialogTrigger = activePhoto = undefined;
 });
+window.addEventListener('scroll', () => photoGrid?.schedule(), { passive: true });
+window.addEventListener('resize', () => photoGrid?.schedule());
 window.addEventListener('hashchange', () => {
   if (modal.open) modal.close();
   if (!isPhotosView()) photoSelection = undefined;
-  render();
-  workspace.focus();
   window.scrollTo(0, 0);
+  render({ preservePhotos: false });
+  workspace.focus({ preventScroll: true });
 });
 
 start();

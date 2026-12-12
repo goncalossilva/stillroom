@@ -336,7 +336,9 @@ async fn index() -> Response {
 async fn asset(Params(name): Params<String>) -> Response {
     let (mime, contents): (&str, &'static [u8]) = match name.as_str() {
         "style.css" => ("text/css", include_bytes!("../static/style.css")),
+        "subjects.css" => ("text/css", include_bytes!("../static/subjects.css")),
         "app.js" => ("text/javascript", include_bytes!("../static/app.js")),
+        "subjects.js" => ("text/javascript", include_bytes!("../static/subjects.js")),
         "stillroom.svg" => ("image/svg+xml", include_bytes!("../static/stillroom.svg")),
         "frame-study.svg" => ("image/svg+xml", include_bytes!("../static/frame-study.svg")),
         "spacegrotesk.woff2" => (

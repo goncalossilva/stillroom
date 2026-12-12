@@ -1,0 +1,222 @@
+'use strict';
+
+// Keep names out of URLs. Any appearance can lead back to its subject, even after a merge.
+const subjectUrl = id => `#library/subjects/${encodeURIComponent(id)}`;
+const subjectTitle = group => group.name || `Unnamed ${kindLabel(group.kind).toLowerCase()}`;
+const appearances = count => `${count} ${count === 1 ? 'appearance' : 'appearances'}`;
+const appearanceIds = list => list.map(region => region.id);
+
+// Match the catalog’s SQLite NOCASE collation.
+function sameName(a, b) {
+  const fold = name => name.replace(/[A-Z]/g, c => c.toLowerCase());
+  return fold(a) === fold(b);
+}
+
+async function loadSubjects(root) {
+  const id = location.hash.split('/')[2];
+  try {
+    const [groups, detail] = await Promise.all([api('subjects'), id && api(`subjects/${id}`)]);
+    if (!root.isConnected) return;
+    if (!groups.length) {
+      root.innerHTML = empty('No subjects yet', 'People and cats will appear here as photos are analyzed.', link('Go to photos', '#library', 'arrow'));
+      return;
+    }
+    if (!id) {
+      root.innerHTML = subjectGallery(groups);
+      return;
+    }
+    const group = groups.find(g => g.key === detail.key);
+    if (!group || detail.members.length !== group.count) throw new Error('This group changed. Open it again from Subjects.');
+    showSubject(root, groups, group, detail);
+  } catch (error) {
+    root.innerHTML = empty('Could not open subjects', html(error.message), id ? link('All subjects', '#library/subjects') : button('Try again', 'refresh'));
+  }
+}
+
+function subjectGallery(groups, picking = false) {
+  const sections = [
+    ['Named', groups.filter(g => g.name)],
+    ['Unidentified', groups.filter(g => !g.name && g.count > 1)],
+    ['Single appearances', groups.filter(g => !g.name && g.count === 1)],
+  ];
+  return sections.map(([title, items], index) => {
+    if (!items.length) return '';
+    const grid = `<div class="subject-grid">${items.map(group => {
+      const portrait = `${portraitImage(group.cover)}<span>${html(group.name || kindLabel(group.kind))}</span>
+        <span class="help">${photoCount(group.photos)}</span>${group.suggestions && !picking ? `<span class="badge">${group.suggestions} to review</span>` : ''}`;
+      return picking
+        ? `<button type="button" class="subject" data-merge="${html(group.cover.id)}">${portrait}</button>`
+        : `<a class="subject" href="${subjectUrl(group.cover.id)}">${portrait}</a>`;
+    }).join('')}</div>`;
+    return index === 2
+      ? `<details ${items.length === groups.length ? 'open' : ''}><summary>${title} (${items.length})</summary>${grid}</details>`
+      : `<section><h2>${title}</h2>${grid}</section>`;
+  }).join('');
+}
+
+function portraitImage(r) {
+  return `<span class="portrait-crop"><img loading="lazy" src="${thumbUrl(r.photo_id)}" alt="" data-crop="${[r.x,r.y,r.w,r.h].join(',')}"></span>`;
+}
+
+// Crop the lazy-loaded thumbnail, allowing a little context around the detector's box.
+document.addEventListener('load', event => {
+  const img = event.target;
+  if (!img.dataset?.crop) return;
+  const [x,y,w,h] = img.dataset.crop.split(',').map(Number);
+  const { naturalWidth: width, naturalHeight: height } = img;
+  const side = Math.min(width, height, Math.max(w * width, h * height) * 1.45);
+  const start = (center, size) => Math.min(size - side, Math.max(0, center * size - side / 2));
+  img.style.width = `${100 * width / side}%`;
+  img.style.left = `${-100 * start(x + w / 2, width) / side}%`;
+  img.style.top = `${-100 * start(y + h / 2, height) / side}%`;
+  img.classList.add('loaded');
+}, true);
+
+function exampleHint(kind, count) {
+  if (count >= 2) return '';
+  const subject = kind === 'cat' ? 'cat' : 'person';
+  const example = kind === 'cat' ? 'a clear view of the cat' : 'a clear face';
+  return `For name suggestions, confirm this ${subject} in ${count ? 'one more photo' : 'two different photos'} with ${example}.`;
+}
+
+function showSubject(root, groups, group, detail) {
+  const { members, suggestions } = detail;
+  const others = groups.filter(g => g.kind === group.kind && g.key !== group.key);
+  const hint = group.name ? exampleHint(group.kind, group.examples)
+    : members.length > 1 ? 'Check the group before naming it. Split off any appearances that don’t belong.'
+    : !members[0].recognizable ? 'This appearance can be named but won’t help suggest matches.' : '';
+  const compact = { compact: true };
+  root.innerHTML = `<a class="subjects-back" href="#library/subjects">${icon('arrow')} All subjects</a>
+    <div class="subject-head"><div><h1>${html(subjectTitle(group))}</h1><p class="help">${photoCount(group.photos)}${hint ? ` · ${hint}` : ''}</p></div>
+      <div class="actions">${button(group.name ? 'Rename' : 'Name subject', 'subject-name', { compact: true, primary: !group.name })}
+        ${others.length ? button('Merge', 'subject-merge', compact) : ''}
+        ${members.length > 1 ? button('Split', 'subject-split', compact) : ''}</div>
+    </div>
+    ${suggestions.length ? `<section class="matches"><div class="section-head"><h2>Suggested matches (${suggestions.length})</h2><div class="actions">
+      ${button('Select all', 'match-all', compact)}${button('Reject', 'match-reject', compact)}${button('Confirm', 'match-confirm', { compact: true, primary: true })}</div></div>
+      ${appearanceGrid(suggestions, true, true)}</section>` : ''}
+    <section class="members"><div class="section-head"><h2>${group.name ? 'Confirmed' : 'Appearances'}</h2>
+      ${button(group.name ? 'Show crops' : 'Show photos', 'subject-toggle', compact)}</div>${appearanceGrid(members, !group.name)}</section>`;
+
+  const edit = (op, fields, message, follow) => saveSubject(group, op, { ids: appearanceIds(members), ...fields }, message, follow);
+  $('[data-action="subject-name"]', root).onclick = () => nameSubject(group, others, edit);
+  const merge = $('[data-action="subject-merge"]', root);
+  if (merge) merge.onclick = () => mergeSubject(group, others, edit);
+  const split = $('[data-action="subject-split"]', root);
+  if (split) split.onclick = () => splitSubject(members, edit);
+  const toggle = $('[data-action="subject-toggle"]', root);
+  let crops = !group.name;
+  toggle.onclick = () => {
+    crops = !crops;
+    toggle.textContent = crops ? 'Show photos' : 'Show crops';
+    $('.members .appearance-grid', root).outerHTML = appearanceGrid(members, crops);
+  };
+  if (suggestions.length) reviewMatches($('.matches', root), edit);
+}
+
+function appearanceGrid(items, crops, selectable = false) {
+  return `<div class="appearance-grid${crops ? ' crops' : ''}">${items.map((item, index) => `<div class="appearance">
+    <button class="photo-tile" type="button" data-action="photo-open" data-id="${html(item.photo_id)}" aria-label="Open photo for appearance ${index + 1}">
+      ${crops ? portraitImage(item) : media(item.photo_id)}${item.excluded ? '<span class="photo-caption">Excluded</span>' : ''}</button>
+    ${selectable ? `<input type="checkbox" name="region" value="${html(item.id)}" aria-label="Select appearance ${index + 1}">` : ''}</div>`).join('')}</div>`;
+}
+
+function reviewMatches(section, edit) {
+  const all = $('[data-action="match-all"]', section);
+  const confirm = $('[data-action="match-confirm"]', section);
+  const reject = $('[data-action="match-reject"]', section);
+  const boxes = [...section.querySelectorAll('input')];
+  const selected = () => boxes.filter(box => box.checked).map(box => box.value);
+  function sync() {
+    const count = selected().length;
+    all.textContent = count === boxes.length ? 'Clear' : 'Select all';
+    confirm.disabled = reject.disabled = !count;
+    confirm.textContent = count ? `Confirm ${count}` : 'Confirm';
+    reject.textContent = count ? `Reject ${count}` : 'Reject';
+  }
+  section.onchange = sync;
+  all.onclick = () => {
+    const checked = selected().length !== boxes.length;
+    for (const box of boxes) box.checked = checked;
+    sync();
+  };
+  confirm.onclick = () => run(confirm, () => edit('confirm', { ids: selected() }, 'Matches confirmed.'));
+  reject.onclick = () => run(reject, () => edit('reject', { ids: selected() }, 'Matches rejected.'));
+  sync();
+}
+
+function nameSubject(group, others, edit) {
+  const impact = group.name ? 'This also updates calendar rules that use this name.' : `This confirms the name for ${appearances(group.count)}.`;
+  dialog(group.name ? `Rename ${group.name}` : `Name this ${kindLabel(group.kind).toLowerCase()}`, `<form class="stack">
+    <p>${impact}</p>${nameInput(group.name, others.map(g => g.name).filter(Boolean))}
+    ${formEnd(group.name ? 'Rename' : 'Confirm name')}</form>`);
+  const form = $('.dialog-body form', modal);
+  field(form, 'name').focus();
+  field(form, 'name').select();
+  bindForm(form, () => {
+    const name = value(form, 'name');
+    const target = others.find(g => g.name && sameName(g.name, name));
+    return target ? confirmMerge(form, group, target, edit) : edit('name', { name }, 'Name saved.');
+  });
+}
+
+function mergeSubject(group, others, edit) {
+  dialog(`Merge ${group.name || 'subject'} with…`, `<div class="subjects merge-picker">${subjectGallery(others, true)}</div>`, true);
+  const picker = $('.merge-picker', modal);
+  picker.onclick = event => {
+    const control = event.target.closest('[data-merge]');
+    if (!control) return;
+    const target = others.find(g => g.cover.id === control.dataset.merge);
+    run(control, () => confirmMerge(picker, group, target, edit), error => {
+      if (picker.isConnected) picker.textContent = error.message;
+    });
+  };
+}
+
+async function confirmMerge(source, group, target, edit) {
+  const detail = await api(`subjects/${encodeURIComponent(target.cover.id)}`);
+  if (!source.isConnected || !modal.open) return;
+  if (detail.key !== target.key || detail.members.length !== target.count) throw new Error('This subject changed. Refresh and try again.');
+  const name = target.name || group.name;
+  const message = group.name && target.name ? `Merge ${html(group.name)} into ${html(name)} across photos and calendar rules.`
+    : name ? `Confirm ${html(name)} for ${appearances(group.name ? target.count : group.count)}.` : 'Keep these appearances together as one unnamed subject.';
+  dialog('Merge subjects?', `<form class="stack"><div class="merge-pair">${portraitImage(group.cover)}${icon('arrow')}${portraitImage(target.cover)}</div><p>${message}</p>
+    ${!target.name && target.count > 1 ? `<div class="merge-review">${detail.members.map(portraitImage).join('')}</div>` : ''}${formEnd('Merge')}</form>`);
+  bindForm($('.dialog-body form', modal), () => edit('merge', { target: target.key, target_ids: appearanceIds(detail.members) }, 'Subjects merged.'));
+}
+
+function splitSubject(members, edit) {
+  dialog('Split subject', `<form class="stack"><p>Select the appearances that belong together in a new, unnamed subject.</p>
+    <div class="split-grid">${members.map((item, i) => `<label>${portraitImage(item)}<input type="checkbox" name="region" value="${html(item.id)}" aria-label="Select appearance ${i + 1}"></label>`).join('')}</div>
+    ${formEnd('Split off')}</form>`, true);
+  const form = $('.dialog-body form', modal);
+  const submit = $('button[type="submit"]', form);
+  form.onchange = () => {
+    const count = values(form, 'region').length;
+    submit.disabled = !count || count === members.length;
+    submit.textContent = count ? `Split off ${count}` : 'Split off';
+  };
+  submit.disabled = true;
+  bindForm(form, () => {
+    const ids = values(form, 'region');
+    return edit('split', { ids }, 'New subject created.', ids[0]);
+  });
+}
+
+function saveSubject(group, op, fields, message, follow) {
+  return updateWorkspace(async () => {
+    const routeBefore = location.hash;
+    const body = $('.dialog-body', modal);
+    await api('subjects', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op, key: group.key, ...fields }) });
+    if (modal.open && body?.isConnected) modal.close();
+    try {
+      await readState();
+      if (location.hash !== routeBefore) return;
+      if (follow && location.hash !== subjectUrl(follow)) location.hash = subjectUrl(follow);
+      else render();
+      flash(message);
+    } catch (error) {
+      flash(`${message} Could not reload the library: ${error.message}`, true);
+    }
+  });
+}

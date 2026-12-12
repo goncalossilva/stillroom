@@ -64,7 +64,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Check dashboard JavaScript syntax
-        run: node --check static/app.js
+        run: for file in static/*.js; do node --check "$file"; done
       - name: Boot production Compose and check photo isolation
         run: |
           docker build -t ghcr.io/goncalossilva/stillroom:latest .
