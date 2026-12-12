@@ -10,7 +10,7 @@ For a birthday, you can show only photos of someone you’ve named. For a holida
 
 ## Quick start
 
-You need a Canvas with Schedule Pull support, a Linux host running Docker Compose (ARM64 or x86-64 with AVX2), and a LAN address reachable by both your browser and the frames.
+You need a Canvas with Schedule Pull support, a Linux host running Docker Compose (ARM64 or x86-64 with AVX2, AES and PCLMULQDQ), and a LAN address reachable by both your browser and the frames. In a VM, check the guest CPU flags: some virtual CPU profiles expose AVX2 but omit PCLMULQDQ.
 
 **There’s no login.** Anyone who can reach Stillroom can browse your photos and manage your frames. Keep it on a trusted LAN, away from the internet and guest networks.
 
