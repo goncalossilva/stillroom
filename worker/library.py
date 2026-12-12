@@ -49,8 +49,11 @@ def reconcile(db: sqlite3.Connection, root: Path, data: Path, settle: float) -> 
     started = root.stat()
     identity = mount_identity(root)
     previous = db.execute("SELECT identity FROM worker_mount WHERE slot=1").fetchone()
-    if previous and previous[0] != identity:
-        raise UnsafeScan("library root identity changed; refusing to reconcile a different mount")
+    adopting_marker = previous is not None and previous[0] != identity
+    if adopting_marker:
+        if not (previous[0].startswith("root:") and identity.startswith("marker:")):
+            raise UnsafeScan("library identity changed; refusing to scan a different mount")
+        verify_originals(db, root)
 
     report = Scan()
     pinned = previous is not None
@@ -127,6 +130,10 @@ def reconcile(db: sqlite3.Connection, root: Path, data: Path, settle: float) -> 
 
     with db:
         report.missing = db.execute("DELETE FROM paths WHERE path NOT IN worker_seen").rowcount
+        if adopting_marker:
+            if report.missing:
+                raise UnsafeScan("library changed while adopting its marker")
+            db.execute("UPDATE worker_mount SET identity=? WHERE slot=1", (identity,))
         db.execute(
             """UPDATE photos SET available=0 WHERE available
                AND id NOT IN (SELECT photo_id FROM paths)"""
@@ -157,6 +164,28 @@ def mount_identity(root: Path) -> str:
         return "marker:" + marker
     info = root.stat()
     return f"root:{info.st_dev}:{info.st_ino}"
+
+
+def verify_originals(db: sqlite3.Connection, root: Path) -> None:
+    """Before trusting a new marker, check each original without relying on cached metadata."""
+    expected = dict(db.execute("SELECT path, photo_id FROM paths"))
+    for directory, _, names, fd in os.fwalk(root, follow_symlinks=False):
+        for name in names:
+            relative = (Path(directory) / name).relative_to(root).as_posix()
+            digest = expected.pop(relative, None)
+            if digest is None:
+                continue
+            before = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if not stat.S_ISREG(before.st_mode) or before.st_size > MAX_BYTES:
+                raise UnsafeScan("marked library does not match the catalog")
+            handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+            with os.fdopen(handle, "rb") as f:
+                if not os.path.samestat(before, os.fstat(handle)):
+                    raise UnsafeScan("file changed while verifying the library")
+                if hashlib.file_digest(f, "sha256").hexdigest() != digest:
+                    raise UnsafeScan("marked library does not match the catalog")
+    if expected:
+        raise UnsafeScan("marked library is missing indexed photos")
 
 
 def local_filesystem(root: Path) -> bool:

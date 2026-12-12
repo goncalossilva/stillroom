@@ -16,7 +16,9 @@ Each frame receives its own token at registration. If `APP_URL` changes, recreat
 
 Only the worker mounts originals, at `/photos`. Its default UID `10001` needs read access to files and traversal access to directories. Mount network shares before starting the stack. Docker won’t create a missing source directory.
 
-For a NAS or portable library, put a unique identifier in `.stillroom-library-id` at the photo root and set `LIBRARY_MARKER` in `.env` to the same value **before the first scan**. Keep the file with the originals. Otherwise Stillroom identifies the root by filesystem device and inode. If a mount disappears or changes unexpectedly, restore the original mount rather than resetting its identity.
+For a NAS or portable library, put a unique identifier in `.stillroom-library-id` at the photo root and set `LIBRARY_MARKER` in `.env` to the same value. Keep the file with the originals. Without a marker, Stillroom checks the directory’s device number and inode. The device number can change after a reboot, especially on ZFS.
+
+To add a marker to an existing unmarked library, first confirm the original storage is mounted. Create the marker, set `LIBRARY_MARKER` and run `docker compose up -d`. The worker verifies every indexed path against its saved SHA-256 before accepting the marker. Restore any missing, renamed or changed originals first. Once accepted, the marker is required on every scan and cannot be replaced by changing the setting.
 
 The local `data` volume holds the SQLite catalog, frame tokens, reviews, delivery history, embeddings and generated JPEGs. Treat it and its backups as private. Back up originals separately.
 

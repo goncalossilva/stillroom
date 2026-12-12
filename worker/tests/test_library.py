@@ -80,6 +80,39 @@ class LibraryTest(unittest.TestCase):
         )
         self.assertEqual(reconcile(self.db, self.root, self.data, 0).indexed, 0)
 
+    def test_remounted_library_can_adopt_a_marker_after_verifying_originals(self) -> None:
+        reconcile(self.db, self.root, self.data, 0)
+        self.db.execute("UPDATE photos SET excluded=1")
+        original = self.db.execute("SELECT identity FROM worker_mount").fetchone()
+        self.root.rename(self.root.with_suffix(".offline"))
+        self.root.mkdir()
+        with self.assertRaises(UnsafeScan):
+            reconcile(self.db, self.root, self.data, 0)
+
+        marker = self.root / ".stillroom-library-id"
+        marker.write_text("family-123\n")
+        self.enterContext(patch.dict(os.environ, {"LIBRARY_MARKER": "family-123"}))
+        with self.assertRaises(UnsafeScan):
+            reconcile(self.db, self.root, self.data, 0)
+        shutil.copyfile(FIXTURES / "astronaut.jpg", self.cat)
+        with self.assertRaises(UnsafeScan):
+            reconcile(self.db, self.root, self.data, 0)
+        self.assertEqual(self.db.execute("SELECT identity FROM worker_mount").fetchone(), original)
+        self.assertEqual(
+            self.db.execute("SELECT available,excluded FROM photos").fetchall(), [(1, 1)]
+        )
+
+        shutil.copyfile(FIXTURES / "cat.jpg", self.cat)
+        reconcile(self.db, self.root, self.data, 0)
+        self.assertEqual(
+            self.db.execute("SELECT identity FROM worker_mount").fetchone(), ("marker:family-123",)
+        )
+        with patch("worker.library.hashlib.file_digest", side_effect=AssertionError("unchanged")):
+            self.assertEqual(reconcile(self.db, self.root, self.data, 0).indexed, 0)
+        marker.write_text("other")
+        with patch.dict(os.environ, {"LIBRARY_MARKER": "other"}), self.assertRaises(UnsafeScan):
+            reconcile(self.db, self.root, self.data, 0)
+
     def test_empty_marked_library_retires_last_photo_only_after_marker_is_restored(self) -> None:
         marker = self.root / ".stillroom-library-id"
         marker.write_text("family-123\n")
