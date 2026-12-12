@@ -40,6 +40,13 @@ CREATE TABLE IF NOT EXISTS photo_themes (
     photo_id TEXT NOT NULL REFERENCES photos(id), name TEXT NOT NULL COLLATE NOCASE,
     enabled INTEGER NOT NULL, PRIMARY KEY (photo_id,name)
 );
+INSERT OR IGNORE INTO themes (name,description) VALUES
+    ('Christmas','a Christmas celebration with a decorated tree, presents or a nativity scene'),
+    ('Halloween','Halloween costumes and carved pumpkins at a party'),
+    ('Carnival','a Carnaval parade with festive costumes, masks and confetti'),
+    ('Easter','an Easter celebration with painted eggs, spring flowers or an Easter procession'),
+    ('São João do Porto','glowing paper balloons rising into the night sky over Porto, São João street parties with colorful plastic martelinhos or lanterns by the Douro'),
+    ('New Year''s','a New Year celebration with a midnight countdown, champagne and fireworks');
 
 CREATE TABLE IF NOT EXISTS frames (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, host TEXT NOT NULL, orientation TEXT NOT NULL,

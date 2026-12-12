@@ -148,6 +148,7 @@ class RealInferenceTest(unittest.TestCase):
             data.mkdir()
             with closing(sqlite3.connect(data / "stillroom.sqlite3")) as db:
                 test_catalog(db)
+                db.execute("DELETE FROM themes")
                 db.executemany(
                     "INSERT INTO themes(name,description) VALUES(?,?)",
                     [(name, prompt) for name, prompt, _ in themes],

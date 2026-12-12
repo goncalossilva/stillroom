@@ -61,9 +61,9 @@ fn catalog_upgrade_preserves_reviews_and_paths() -> Test {
         INSERT INTO worker_stats VALUES('kitten.jpg',42,1,2,3);
         INSERT INTO regions(id,photo_id,kind,x,y,w,h,embedding,model) VALUES('face','photo','person',0,0,1,1,x'cafe','sface');
         INSERT INTO labels VALUES('face','Ana');
-        INSERT INTO themes(name) VALUES('Christmas');
-        INSERT INTO photo_themes VALUES('photo','Christmas',0);
-        INSERT INTO theme_scores SELECT 'photo',id,0.9 FROM themes WHERE name='Christmas';
+        INSERT INTO themes(name) VALUES('Sunsets');
+        INSERT INTO photo_themes VALUES('photo','Sunsets',0);
+        INSERT INTO theme_scores SELECT 'photo',id,0.9 FROM themes WHERE name='Sunsets';
         CREATE TABLE worker_theme_text(id INTEGER PRIMARY KEY, prompt TEXT, model TEXT, embedding BLOB);
         INSERT INTO frames(id,name,host,orientation,width,height,token,next_wake) VALUES('f','Hall','host','portrait',10,20,'token','slot');
         INSERT INTO plans(frame_id,slot,photo_id,reason) VALUES('f','slot','photo','old pick');
@@ -80,7 +80,7 @@ fn catalog_upgrade_preserves_reviews_and_paths() -> Test {
     assert_eq!(stale, 0);
     // A routine deployment after this one must not trigger another full reindex.
     db.execute(
-        "INSERT INTO theme_scores SELECT 'photo',id,0.75 FROM themes WHERE name='Christmas'",
+        "INSERT INTO theme_scores SELECT 'photo',id,0.75 FROM themes WHERE name='Sunsets'",
         [],
     )?;
     migrate(data.path())?;
@@ -139,8 +139,6 @@ fn lan_dashboard_works_without_a_session_and_shares_the_worker_catalog() -> Test
         .call()?;
     assert_eq!(state.status(), 200);
     assert!(!state.headers().contains_key("set-cookie"));
-    let catalog: serde_json::Value = state.into_body().read_json()?;
-    assert_eq!(catalog["themes"], json!([]));
     let other_site = agent
         .get(format!("{backend}/api/state"))
         .header("host", HOST)
