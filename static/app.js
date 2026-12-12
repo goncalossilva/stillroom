@@ -4,14 +4,18 @@ const $ = (selector, root = document) => root.querySelector(selector);
 const workspace = $('#workspace');
 const modal = $('#modal');
 const pageSize = 48;
+const photoDeleteBatchSize = 800;
 const routes = new Set(['frames', 'library', 'calendar', 'preview']);
 const orientations = ['landscape', 'portrait'];
 const dateKinds = { once: 'One-off', annual: 'Every year', easter: 'Western Easter', carnival: 'Carnival Tuesday' };
 let data;
 let offset = 0;
-let updating = false;
+let updating;
 let noticeTimer;
 let dialogTrigger;
+let photoUpload;
+let photoSelection;
+let deletingPhotos = false;
 
 function html(value) {
   return String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
@@ -26,13 +30,8 @@ const values = (form, name) => new FormData(form).getAll(name);
 const thumbUrl = id => `/api/thumb/${encodeURIComponent(id)}`;
 const kindLabel = kind => kind === 'cat' ? 'Cat' : 'Person';
 
-async function api(path, payload) {
-  const response = await fetch(`/api/${path}`, {
-    credentials: 'omit', cache: 'no-store',
-    ...(payload !== undefined && {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
-    }),
-  });
+async function api(path, options) {
+  const response = await fetch(`/api/${path}`, { credentials: 'omit', cache: 'no-store', ...options });
   const contentType = response.headers.get('content-type') || '';
   const result = contentType.includes('application/json') ? await response.json() : null;
   if (!response.ok || result?.error) {
@@ -41,7 +40,9 @@ async function api(path, payload) {
   return result;
 }
 
-const action = (op, fields = {}) => api('action', { op, ...fields });
+const action = (op, fields = {}) => api('action', {
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op, ...fields }),
+});
 
 async function readState(requestedOffset = offset) {
   let snapshot = await api(`state?offset=${requestedOffset}`);
@@ -85,6 +86,11 @@ function route() {
   return routes.has(main) ? { main, sub } : { main: 'frames' };
 }
 
+function isPhotosView() {
+  const { main, sub } = route();
+  return main === 'library' && sub !== 'review' && sub !== 'themes';
+}
+
 function render() {
   if (!data) return;
   const { main, sub } = route();
@@ -97,6 +103,7 @@ function render() {
   if (main === 'frames') workspace.innerHTML = renderFrames();
   if (main === 'library') {
     workspace.innerHTML = renderLibrary(sub);
+    if (isPhotosView()) syncPhotoUpload();
     for (const canvas of workspace.querySelectorAll('canvas[data-region]')) {
       const photo = itemById(data.photos, canvas.dataset.photo);
       if (photo) showCrop(canvas, photo.id, itemById(photo.regions || [], canvas.dataset.region));
@@ -125,7 +132,6 @@ function link(label, href, glyph) {
 function tools(main) {
   if (main === 'calendar') return link('Preview next picks', '#preview', 'arrow');
   const refresh = `<button type="button" class="icon-button" data-action="refresh" aria-label="Refresh ${main}" title="Refresh ${main}">${icon('refresh')}</button>`;
-  if (main === 'library') return refresh + button('Scan library', 'scan', { compact: true });
   if (main === 'frames' && data.frames.length) return refresh + button('Discover', 'discover') + button('Add frame', 'frame-add', { icon: 'plus', primary: true });
   return refresh;
 }
@@ -134,8 +140,7 @@ function page(title, detail = '') {
   return `<header class="page-head">${detail ? `<p class="caption">${html(detail)}</p>` : ''}<h1>${title}</h1></header>`;
 }
 
-function photoCount() {
-  const count = data.photo_total ?? data.photos.length;
+function photoCount(count = data.photo_total ?? data.photos.length) {
   return `${count} ${count === 1 ? 'photo' : 'photos'}`;
 }
 
@@ -263,21 +268,198 @@ function renderLibrary(sub) {
   const suggestions = data.photos.flatMap(photo => photo.regions.filter(region => !region.label && region.suggested_name).map(region => ({ photo, region })));
   const tabs = { photos: 'All photos', review: suggestions.length ? `Review (${suggestions.length})` : 'Review', themes: 'Themes' };
   const nav = Object.entries(tabs).map(([name, label]) => `<a href="#library${name === 'photos' ? '' : `/${name}`}"${name === view ? ' aria-current="page"' : ''}>${label}</a>`).join('');
+  const pending = data.analysis_pending;
+  const detail = `${photoCount()}${pending ? ` · ${pending} pending analysis` : ''}`;
   const content = view === 'review' ? renderReview(suggestions) : view === 'themes' ? renderThemes() : renderPhotos();
-  return `${page('Library', photoCount())}<nav class="subnav" aria-label="Library sections">${nav}</nav>${content}`;
+  return `${page('Library', detail)}<nav class="subnav" aria-label="Library sections">${nav}</nav>${content}`;
 }
 
 function renderPhotos() {
-  if (!data.photos.length) return empty('No photos yet', 'Add photos to the mounted folder, then choose Scan library.');
-  return `<section class="photo-grid" aria-label="All photos">${data.photos.map((photo, index) => {
-    const title = html(photoTitle(photo, `Photo ${offset + index + 1}`));
-    const labels = photo.regions.filter(region => region.label).length;
-    const themes = photo.themes.filter(theme => theme.enabled).length;
-    const counts = photo.excluded ? 'Excluded' : `${labels ? icon('person') + labels : ''}${themes ? icon('tag') + themes : ''}`;
-    const status = photo.excluded ? 'Excluded' : `${labels} ${labels === 1 ? 'label' : 'labels'}, ${themes} ${themes === 1 ? 'theme' : 'themes'}`;
-    return `<button type="button" class="photo-tile" data-action="photo-open" data-id="${html(photo.id)}" aria-label="Open ${title}, photo ${offset + index + 1}. ${status}" title="${title} · ${status}">
-      ${media(photo.id)}<span class="photo-caption">${title}</span>${counts ? `<span class="photo-status">${counts}</span>` : ''}</button>`;
-  }).join('')}</section>${pagination()}`;
+  const tools = photoSelection ? `<div class="photo-tools spread">
+    <p id="photo-selection-status" role="status">${photoCount(photoSelection.ids.size)} selected</p>
+    <div class="actions">
+      ${button('Select all', 'photo-select-all', { compact: true })}
+      ${button('Cancel', 'photo-select-cancel', { compact: true })}
+      ${button('Delete', 'photo-delete', { compact: true, danger: true, extra: photoSelection.ids.size ? '' : 'disabled' })}
+    </div>
+  </div>` : `<div class="photo-tools spread">
+    <div class="photo-upload">
+      ${button('Upload photos', 'photo-upload', { icon: 'plus', compact: true, extra: 'aria-describedby="photo-upload-formats"' })}
+      <p class="help" id="photo-upload-formats"><span class="photo-drop-hint">Drop photos here · </span>JPEG, PNG, HEIC, HEIF</p>
+    </div>
+    ${data.photos.length ? button('Select', 'photo-select', { compact: true }) : ''}
+  </div>
+  <div class="photo-upload-feedback" hidden>
+    <progress id="photo-upload-progress" aria-label="Photo upload progress" hidden></progress>
+    <p id="photo-upload-status" role="status"></p>
+    <details id="photo-upload-errors" hidden><summary>View failed files</summary><ul></ul></details>
+  </div>`;
+  const photos = data.photos.length
+    ? `<section class="photo-grid" aria-label="All photos">${data.photos.map(renderPhotoTile).join('')}</section>${pagination()}`
+    : '<div class="empty"><h2>No photos yet</h2></div>';
+  return `<section id="photo-library"${data.photos.length ? ' class="has-photos"' : ''} aria-label="Manage photos">${tools}${photos}</section>`;
+}
+
+function renderPhotoTile(photo, index) {
+  const number = offset + index + 1;
+  const title = html(photoTitle(photo, `Photo ${number}`));
+  const id = html(photo.id);
+  const labels = photo.regions.filter(region => region.label).length;
+  const themes = photo.themes.filter(theme => theme.enabled).length;
+  const state = photo.excluded ? 'Excluded' : '';
+  const counts = state || `${labels ? icon('person') + labels : ''}${themes ? icon('tag') + themes : ''}`;
+  const status = state || `${labels} ${labels === 1 ? 'label' : 'labels'}, ${themes} ${themes === 1 ? 'theme' : 'themes'}`;
+  const description = `${title}, photo ${number}. ${status}`;
+  const content = `${media(photo.id)}<span class="photo-caption" aria-hidden="true">${title}</span>${counts ? `<span class="photo-status" aria-hidden="true">${counts}</span>` : ''}`;
+  if (photoSelection) {
+    return `<div class="photo-tile photo-choice" title="${title} · ${status}">${content}
+      <input type="checkbox" data-photo-select="${id}" aria-label="Select ${description}"${photoSelection.ids.has(String(photo.id)) ? ' checked' : ''}>
+      <span class="photo-checkbox" aria-hidden="true">${icon('check')}</span></div>`;
+  }
+  return `<button type="button" class="photo-tile" data-action="photo-open" data-id="${id}" aria-label="Open ${description}" title="${title} · ${status}">${content}</button>`;
+}
+
+function canUploadPhotos() {
+  return isPhotosView() && !modal.open && !photoSelection && !photoUpload?.busy;
+}
+
+async function uploadPhotos(files) {
+  if (!files.length || !canUploadPhotos()) return;
+  const batch = photoUpload = { total: files.length, added: 0, duplicates: 0, failed: [], busy: true };
+  syncPhotoUpload();
+  for (const file of files) {
+    try {
+      const result = await api('photos', {
+        method: 'POST', body: file,
+        headers: { 'Content-Type': 'application/octet-stream', 'X-Photo-Name': encodeURIComponent(file.name) },
+      });
+      if (result?.status === 'added') batch.added++;
+      else if (result?.status === 'duplicate') batch.duplicates++;
+      else throw new Error('The server did not confirm the upload.');
+    } catch (error) {
+      batch.failed.push({ name: file.name, error: error.message });
+    }
+    syncPhotoUpload();
+  }
+  if (batch.added || batch.failed.length) {
+    try {
+      await updateWorkspace(reloadPhotoWorkspace, { wait: true });
+    } catch (error) {
+      batch.reloadError = `Could not refresh the library: ${error.message} Use Refresh to try again.`;
+    }
+  }
+  batch.busy = false;
+  syncPhotoUpload();
+}
+
+function syncPhotoUpload() {
+  const feedback = $('.photo-upload-feedback', workspace);
+  if (!feedback || !photoUpload) return;
+  const { busy, total, added, duplicates, failed, reloadError } = photoUpload;
+  const processed = added + duplicates + failed.length;
+  for (const control of workspace.querySelectorAll('[data-action="photo-upload"], [data-action="photo-select"]')) {
+    control.setAttribute('aria-disabled', String(busy));
+  }
+  feedback.hidden = false;
+  const progress = $('#photo-upload-progress', feedback);
+  progress.max = total;
+  progress.value = processed;
+  progress.hidden = !busy;
+  const status = busy ? `Uploading ${processed} of ${total} · ` : '';
+  $('#photo-upload-status', feedback).textContent = `${status}${added} added · ${duplicates} ${duplicates === 1 ? 'duplicate' : 'duplicates'} · ${failed.length} failed${reloadError ? `. ${reloadError}` : ''}`;
+  const details = $('#photo-upload-errors', feedback);
+  details.hidden = busy || !failed.length;
+  if (!details.hidden) $('ul', details).innerHTML = failed.map(file => `<li>${html(file.name)} — ${html(file.error)}</li>`).join('');
+}
+
+function setPhotoSelection(selection) {
+  photoSelection = selection;
+  render();
+  const focus = selection ? 'photo-select-all' : 'photo-select';
+  ($(`[data-action="${focus}"]`, workspace) || workspace).focus({ preventScroll: true });
+}
+
+function syncPhotoSelection() {
+  const { ids } = photoSelection;
+  $('#photo-selection-status').textContent = `${photoCount(ids.size)} selected`;
+  $('[data-action="photo-delete"]').disabled = !ids.size;
+  for (const input of workspace.querySelectorAll('[data-photo-select]')) input.checked = ids.has(input.dataset.photoSelect);
+}
+
+function togglePhotoSelection(event, input) {
+  const { order, ids, anchor } = photoSelection;
+  const id = input.dataset.photoSelect;
+  const start = event.shiftKey ? order.indexOf(anchor) : -1;
+  const end = order.indexOf(id);
+  if (start < 0 || end < 0) photoSelection.anchor = id;
+  const range = start < 0 || end < 0 ? [id] : order.slice(Math.min(start, end), Math.max(start, end) + 1);
+  for (const member of range) {
+    if (input.checked) ids.add(member);
+    else ids.delete(member);
+  }
+  syncPhotoSelection();
+}
+
+function confirmPhotoDeletion() {
+  const selection = photoSelection;
+  if (!selection?.ids.size || deletingPhotos) return;
+  const ids = [...selection.ids];
+  const label = `Delete ${photoCount(ids.length)}`;
+  dialog(`${label}?`, `<form class="stack"><p id="photo-delete-description">This permanently removes Stillroom’s copies and their annotations. The original files on your device are not affected.</p>
+    <p id="photo-delete-progress" class="help" role="status" hidden></p>${formErrorMarkup()}<div class="form-footer">${button('Cancel', 'modal-close')}<button type="submit" class="button danger">${label}</button></div></form>`);
+  modal.setAttribute('aria-describedby', 'photo-delete-description');
+  const form = $('.dialog-body form', modal);
+  $('[data-action="modal-close"]', form).focus({ preventScroll: true });
+  bindForm(form, () => deletePhotos(ids, form));
+}
+
+function deletePhotos(ids, form) {
+  return updateWorkspace(async () => {
+    deletingPhotos = true;
+    const controls = [$('[data-action="modal-close"]', form), $('.dialog-head button', modal)];
+    for (const control of controls) control.disabled = true;
+    const progress = $('#photo-delete-progress', form);
+    let confirmed = 0;
+    let failure = '';
+    try {
+      // Keep requests within the dashboard's JSON limit, even for a whole library.
+      while (confirmed < ids.length) {
+        const chunk = ids.slice(confirmed, confirmed + photoDeleteBatchSize);
+        progress.hidden = false;
+        progress.textContent = `Deleting photos · ${confirmed} of ${ids.length}`;
+        try {
+          const result = await action('photo_delete', { ids: chunk });
+          if (!result?.ok) throw new Error('The server did not confirm the deletion.');
+          confirmed += chunk.length;
+        } catch (error) {
+          failure = `Deletion stopped after ${confirmed} of ${ids.length} confirmed. ${error.message}`;
+          break;
+        }
+      }
+      photoSelection = photoUpload = undefined;
+      let reloadError = '';
+      try {
+        await reloadPhotoWorkspace();
+      } catch (error) {
+        if (isPhotosView()) render();
+        reloadError = `Could not refresh the library: ${error.message} Use Refresh to try again.`;
+      }
+      if (modal.open && form.isConnected) modal.close();
+      flash([failure || `Deleted ${photoCount(confirmed)}.`, reloadError].join(' ').trim(), Boolean(failure || reloadError));
+    } finally {
+      deletingPhotos = false;
+      for (const control of controls) control.disabled = false;
+    }
+  });
+}
+
+async function reloadPhotoWorkspace() {
+  await readState();
+  // An upload can finish while a different page has unsaved edits.
+  if (route().main !== 'library') return;
+  const focused = document.activeElement?.closest('[data-action]');
+  render();
+  if (focused && !focused.isConnected && !modal.open) (replacementControl(focused) || workspace).focus({ preventScroll: true });
 }
 
 function renderReview(suggestions) {
@@ -324,12 +506,8 @@ function themeEditor(theme) {
   bindForm(form, () => save('theme_save', { ...(theme && { id: theme.id }), name: value(form, 'name'), description: value(form, 'description') }, 'Theme saved.', { close: true }));
 }
 
-function photoFilename(photo) {
-  return photo.source?.split('/').pop();
-}
-
 function photoTitle(photo, fallback) {
-  return photoFilename(photo) || (photo.captured_at ? captureDate(photo) : fallback);
+  return photo.filename || (photo.captured_at ? captureDate(photo) : fallback);
 }
 
 function captureDate(photo) {
@@ -343,7 +521,7 @@ function openPhoto(photo, focusAction, focusId) {
   const assignedThemes = photo.themes || [];
   const title = photoTitle(photo, 'Photo details');
   dialog(title, `<div class="stack photo-detail" data-photo="${html(photo.id)}">
-    <div class="spread"><p class="help">${photo.excluded ? 'Excluded from all frames.' : 'Eligible for frame rotation.'}${photoFilename(photo) && photo.captured_at ? ` · ${html(captureDate(photo))}` : ''}</p>${button(photo.excluded ? 'Restore to rotation' : 'Exclude from frames', 'photo-exclude', { id: photo.id, compact: true, danger: !photo.excluded })}</div>
+    <div class="spread"><p class="help">${photo.excluded ? 'Excluded from all frames.' : 'Eligible for frame rotation.'}${photo.analyzed === false ? ' · Analysis pending' : ''}${photo.filename && photo.captured_at ? ` · ${html(captureDate(photo))}` : ''}</p>${button(photo.excluded ? 'Restore to rotation' : 'Exclude from frames', 'photo-exclude', { id: photo.id, compact: true, danger: !photo.excluded })}</div>
     <div class="region-stage"><div class="region-board"><img src="${thumbUrl(photo.id)}" alt="Photo being annotated"></div></div>
     <p class="alert image-unavailable" role="status" hidden>The photo preview is unavailable. Existing labels and themes can still be edited.</p>
     <section><div class="section-head"><div><h3>People & cats</h3><p class="help">Each label applies to one region, not the whole photo.</p></div>${button('Draw a region', 'region-draw', { id: photo.id, compact: true, icon: 'plus' })}</div>
@@ -653,6 +831,7 @@ function dialog(title, content, wide = false) {
   const alreadyOpen = modal.open;
   if (!alreadyOpen) dialogTrigger = document.activeElement;
   modal.classList.toggle('wide', wide);
+  modal.removeAttribute('aria-describedby');
   const head = $('#dialog-head').content.cloneNode(true);
   const heading = $('h2', head);
   heading.textContent = title;
@@ -718,13 +897,16 @@ async function run(control, operation, onError = error => flash(error.message, t
   }
 }
 
-async function updateWorkspace(operation) {
-  if (updating) throw new Error('Please wait for the current update to finish.');
-  updating = true;
+async function updateWorkspace(operation, { wait = false } = {}) {
+  while (updating) {
+    if (!wait) throw new Error('Please wait for the current update to finish.');
+    await updating.catch(() => {});
+  }
+  updating = Promise.resolve().then(operation);
   try {
-    await operation();
+    await updating;
   } finally {
-    updating = false;
+    updating = undefined;
   }
 }
 
@@ -781,6 +963,11 @@ function regionData(id) {
   return {};
 }
 
+function replacementControl(trigger) {
+  return [...document.querySelectorAll('#tools [data-action], main [data-action]')]
+    .find(control => control.dataset.action === trigger?.dataset.action && control.dataset.id === trigger?.dataset.id);
+}
+
 function dispatch(control) {
   const id = control.dataset.id;
   const event = control.dataset.action;
@@ -796,10 +983,18 @@ function dispatch(control) {
     case 'frame-edit': return frame && frameEditor(frame);
     case 'frame-open': return frame && openFrame(frame);
     case 'discover': return discoverFrames();
-    case 'scan': return run(control, async () => {
-      await action('scan');
-      flash('Library scan queued. Refresh this page after the scan has had time to run.');
+    case 'photo-upload': return canUploadPhotos() && $('#photo-files').click();
+    case 'photo-select': return run(control, async () => {
+      // Freeze the selection order so Select all and ranges never pick up later uploads.
+      const order = await api('photo-ids');
+      if (control.isConnected && canUploadPhotos()) setPhotoSelection({ ids: new Set(), order });
     });
+    case 'photo-select-cancel': return setPhotoSelection(undefined);
+    case 'photo-select-all':
+      photoSelection.ids = new Set(photoSelection.order);
+      photoSelection.anchor = null;
+      return syncPhotoSelection();
+    case 'photo-delete': return confirmPhotoDeletion();
     case 'refresh': return run(control, () => loadPage(offset));
     case 'photo-page': return run(control, () => loadPage(Number(id), true));
     case 'photo-open': return photo && openPhoto(photo);
@@ -849,27 +1044,57 @@ $('.skip-link').addEventListener('click', event => {
 });
 
 document.addEventListener('click', event => {
+  const checkbox = event.target.closest('[data-photo-select]');
+  if (checkbox) return togglePhotoSelection(event, checkbox);
   const control = event.target.closest('[data-action]');
-  if (!control || control.disabled) return;
+  if (!control || control.disabled || control.getAttribute('aria-disabled') === 'true') return;
   if (!modal.open) control.focus({ preventScroll: true });
   dispatch(control);
+});
+$('#photo-files').addEventListener('change', event => {
+  const input = event.currentTarget;
+  const files = [...input.files];
+  input.value = '';
+  uploadPhotos(files);
+});
+document.addEventListener('dragover', event => {
+  const library = $('#photo-library', workspace);
+  if (!library || !event.dataTransfer.types.includes('Files')) return;
+  event.preventDefault();
+  const accept = library.contains(event.target) && canUploadPhotos();
+  event.dataTransfer.dropEffect = accept ? 'copy' : 'none';
+  library.classList.toggle('is-drop-target', accept);
+});
+document.addEventListener('dragleave', event => {
+  const library = $('#photo-library.is-drop-target', workspace);
+  if (library && !library.contains(event.relatedTarget)) library.classList.remove('is-drop-target');
+});
+document.addEventListener('drop', event => {
+  const library = $('#photo-library', workspace);
+  if (!library || !event.dataTransfer.types.includes('Files')) return;
+  event.preventDefault();
+  library.classList.remove('is-drop-target');
+  if (library.contains(event.target)) uploadPhotos([...event.dataTransfer.files]);
 });
 document.addEventListener('error', event => {
   const img = event.target;
   if (img instanceof HTMLImageElement && img.closest('.media')) img.hidden = true;
 }, true);
+modal.addEventListener('cancel', event => {
+  if (deletingPhotos && $('#photo-delete-progress', modal)) event.preventDefault();
+});
 modal.addEventListener('close', () => {
   if (modal.open) return;
   if (dialogTrigger?.isConnected) {
     dialogTrigger.focus();
   } else {
-    const replacement = [...document.querySelectorAll('#tools [data-action], main [data-action]')].find(control => control.dataset.action === dialogTrigger?.dataset.action && control.dataset.id === dialogTrigger?.dataset.id);
-    (replacement || workspace).focus({ preventScroll: true });
+    (replacementControl(dialogTrigger) || workspace).focus({ preventScroll: true });
   }
   dialogTrigger = undefined;
 });
 window.addEventListener('hashchange', () => {
   if (modal.open) modal.close();
+  if (!isPhotosView()) photoSelection = undefined;
   render();
   workspace.focus();
   window.scrollTo(0, 0);
