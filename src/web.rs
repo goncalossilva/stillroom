@@ -204,11 +204,27 @@ async fn index() -> Response {
 }
 
 async fn asset(Params(name): Params<String>) -> Response {
-    let (mime, contents) = match name.as_str() {
-        "style.css" => ("text/css", include_str!("../static/style.css")),
-        "app.js" => ("text/javascript", include_str!("../static/app.js")),
-        "stillroom.svg" => ("image/svg+xml", include_str!("../static/stillroom.svg")),
-        "frame-study.svg" => ("image/svg+xml", include_str!("../static/frame-study.svg")),
+    let (mime, contents): (&str, &'static [u8]) = match name.as_str() {
+        "style.css" => ("text/css", include_bytes!("../static/style.css")),
+        "app.js" => ("text/javascript", include_bytes!("../static/app.js")),
+        "stillroom.svg" => ("image/svg+xml", include_bytes!("../static/stillroom.svg")),
+        "frame-study.svg" => ("image/svg+xml", include_bytes!("../static/frame-study.svg")),
+        "spacegrotesk.woff2" => (
+            "font/woff2",
+            include_bytes!("../static/fonts/spacegrotesk.woff2"),
+        ),
+        "ibmplexsans.woff2" => (
+            "font/woff2",
+            include_bytes!("../static/fonts/ibmplexsans.woff2"),
+        ),
+        "ibmplexmono.woff2" => (
+            "font/woff2",
+            include_bytes!("../static/fonts/ibmplexmono.woff2"),
+        ),
+        "OFL.txt" => (
+            "text/plain; charset=utf-8",
+            include_bytes!("../static/fonts/OFL.txt"),
+        ),
         _ => return failure(StatusCode::NOT_FOUND, "Asset not found"),
     };
     contents.with_header("content-type", mime)

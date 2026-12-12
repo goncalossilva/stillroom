@@ -38,4 +38,4 @@ The highest-priority rule for the frame and local date wins. When a rule specifi
 
 ## License
 
-Stillroom is licensed under the [MIT License](LICENSE). The [bundled models](worker/licenses/NOTICE.md), dependencies and [test photos](worker/README.md#development-checks) retain their own terms.
+Stillroom is licensed under the [MIT License](LICENSE). The [bundled models](worker/licenses/NOTICE.md), [fonts](static/fonts/OFL.txt), dependencies and [test photos](worker/README.md#development-checks) retain their own terms.

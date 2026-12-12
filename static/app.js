@@ -93,6 +93,7 @@ function render() {
     else link.removeAttribute('aria-current');
   }
   document.title = `${({ frames: 'Frames', library: 'Library', calendar: 'Calendar', preview: 'Preview' })[main]} · Stillroom`;
+  $('#tools').innerHTML = tools(main);
   if (main === 'frames') workspace.innerHTML = renderFrames();
   if (main === 'library') {
     workspace.innerHTML = renderLibrary(sub);
@@ -121,8 +122,21 @@ function link(label, href, glyph) {
   return `<a class="button" href="${href}">${html(label)}${glyph ? icon(glyph) : ''}</a>`;
 }
 
-function page(number, label, title, lead, actions = '') {
-  return `<header class="page-head"><div><p class="eyebrow">${number} / ${label}</p><h1>${title}</h1><p class="lede">${lead}</p></div>${actions ? `<div class="actions">${actions}</div>` : ''}</header>`;
+function tools(main) {
+  if (main === 'calendar') return link('Preview next picks', '#preview', 'arrow');
+  const refresh = `<button type="button" class="icon-button" data-action="refresh" aria-label="Refresh ${main}" title="Refresh ${main}">${icon('refresh')}</button>`;
+  if (main === 'library') return refresh + button('Scan library', 'scan', { compact: true });
+  if (main === 'frames' && data.frames.length) return refresh + button('Discover', 'discover') + button('Add frame', 'frame-add', { icon: 'plus', primary: true });
+  return refresh;
+}
+
+function page(title, detail = '') {
+  return `<header class="page-head">${detail ? `<p class="caption">${html(detail)}</p>` : ''}<h1>${title}</h1></header>`;
+}
+
+function photoCount() {
+  const count = data.photo_total ?? data.photos.length;
+  return `${count} ${count === 1 ? 'photo' : 'photos'}`;
 }
 
 function empty(title, description, buttons = '') {
@@ -154,60 +168,60 @@ function frameScreen(frame, photoId) {
 }
 
 function renderFrames() {
-  const discover = button('Discover', 'discover', { icon: 'radio' });
-  const add = button('Add frame', 'frame-add', { icon: 'plus', primary: true });
-  const count = data.frames.length;
-  const heading = page('01', 'YOUR HOME', 'Frames', 'See what’s on the walls and when each frame is due to change.', count ? discover + add : discover);
-  if (!count) {
-    return `${heading}<div class="column">
-      <section class="empty frame-empty"><div><p class="eyebrow">SET UP YOUR FIRST FRAME</p><h2>A place for your photos.</h2><p>Wake a BLOOMIN8 Canvas on your local network. Discover it automatically or add it by its IP address.</p><div class="actions">${add}</div></div><img src="/static/frame-study.svg" width="360" height="286" alt=""></section>
-      <div class="quicklinks">
-        <a class="panel quicklink" href="#library"><span class="icon-tile">${icon('library')}</span><div><h3>Open the library</h3><p class="help">Label faces and pets, and group photos by theme.</p></div>${icon('chevron')}</a>
-        <a class="panel quicklink" href="#calendar"><span class="icon-tile peach">${icon('calendar')}</span><div><h3>Set your schedule</h3><p class="help">Choose refresh times and plan for special dates.</p></div>${icon('chevron')}</a>
-      </div></div>`;
+  if (!data.frames.length) {
+    const { cadence, times } = data.settings;
+    return `<section class="setup">
+      <div class="frame-screen"><div class="mat"><img src="/static/frame-study.svg" alt="" width="640" height="480"></div></div>
+      <div><p class="caption">BLOOMIN8 Canvas</p><h1>Add your first frame</h1>
+        <p>Wake your Canvas and connect it to the same network as Stillroom. Keep it awake while you pair it.</p>
+        <div class="actions">${button('Discover', 'discover', { primary: true })}${button('Add by IP', 'frame-add')}</div>
+        <a href="#library">Library <span>${photoCount()}</span>${icon('arrow')}</a>
+        <a href="#calendar">Calendar <span>${cadenceLabel(cadence)} · ${html(times.join(', '))}</span>${icon('arrow')}</a>
+      </div></section>`;
   }
-  return `${heading}<section aria-labelledby="frame-list-title"><div class="section-head"><div><h2 id="frame-list-title">Your frames</h2><p class="help">A sleeping frame may not be reachable between wakes.</p></div><div class="cluster">${badge(`${count} ${count === 1 ? 'frame' : 'frames'}`)}${button('Refresh', 'refresh', { compact: true })}</div></div><div class="frame-grid">${data.frames.map(frame => {
+  return `${page('Frames', 'BLOOMIN8 Canvas')}<div class="frame-grid">${data.frames.map(frame => {
     const last = frame.history?.find(item => item.confirmed);
-    return `<article class="panel frame-card"><div class="spread"><div><p class="smallcaps">${html(frame.orientation || 'Canvas')}</p><h3>${html(frame.name)}</h3></div>${badge(last ? 'Display confirmed' : 'No confirmed display', last ? '' : 'quiet')}</div>
-      ${frameScreen(frame, last?.photo_id)}${frameFacts(frame)}${button('Open frame', 'frame-open', { id: frame.id, icon: 'frames' })}</article>`;
-  }).join('')}</div></section>`;
+    return `<article>${frameScreen(frame, last?.photo_id)}<div class="stack">
+      <div><p class="caption">${html(frame.orientation || 'Canvas')} · ${last ? 'Display confirmed' : 'No confirmed display'}</p><h2>${html(frame.name)}</h2></div>
+      ${frameFacts(frame)}${button('Open frame', 'frame-open', { id: frame.id })}</div></article>`;
+  }).join('')}</div>`;
 }
 
-function frameFacts(frame) {
+function frameFacts(frame, showContact = false) {
   return `<dl class="facts">
-    <div><dt>Last contact</dt><dd>${frame.last_seen ? html(formatDate(frame.last_seen, true)) : 'Not contacted yet'}</dd></div>
+    ${showContact ? `<div><dt>Last contact</dt><dd>${frame.last_seen ? html(formatDate(frame.last_seen, true)) : 'Not contacted yet'}</dd></div>` : ''}
     <div><dt>Next expected wake</dt><dd>${frame.next_wake ? html(formatDate(frame.next_wake, true)) : 'Not scheduled'}</dd></div>
     ${frame.battery != null ? `<div><dt>Battery</dt><dd>${html(frame.battery)}%</dd></div>` : ''}</dl>`;
 }
 
 function renderPreview() {
-  const heading = page('04', 'NEXT UP', 'Preview', 'Compare the next picks across frames without changing what’s on display.', button('Refresh preview', 'refresh', { icon: 'preview' }));
-  if (!data.frames.length) return heading + empty('Nothing to preview yet', 'Add a frame to see what the schedule would choose for it.', link('Go to frames', '#frames', 'arrow'));
+  if (!data.frames.length) return page('Preview') + empty('No frames yet', 'Add a frame to see its next scheduled photo.', link('Go to frames', '#frames', 'arrow'));
   const picks = data.frames.map(frame => frame.preview?.photo_id).filter(id => id != null);
-  const unique = new Set(picks).size;
-  const summary = !picks.length ? 'No photos predicted' : picks.length === 1 ? '1 predicted photo' : `${unique} distinct ${unique === 1 ? 'photo' : 'photos'} across ${picks.length} picks`;
-  return `${heading}<div class="column"><div class="panel spread preview-summary"><div><h2>Next scheduled picks</h2><p class="help">Based on each frame’s next expected wake. Picks may change if the library or schedule changes.</p></div>${badge(summary)}</div>
-    <div class="preview-grid">${data.frames.map(frame => `<article class="panel"><div class="spread"><h3>${html(frame.name)}</h3>${picks.filter(id => id === frame.preview?.photo_id).length > 1 ? badge('Shared pick', 'peach') : ''}</div>${previewDetails(frame)}${button('Frame & history', 'frame-open', { compact: true, id: frame.id })}</article>`).join('')}</div></div>`;
+  return `${page('Preview', 'Next scheduled photos')}<div class="frame-grid">${data.frames.map(frame => `<article>
+    ${previewImage(frame)}<div class="stack"><div class="spread"><h2>${html(frame.name)}</h2>${picks.filter(id => id === frame.preview?.photo_id).length > 1 ? badge('Shared pick') : ''}</div>
+    ${previewDetails(frame)}${button('Frame & history', 'frame-open', { id: frame.id })}</div></article>`).join('')}</div>`;
+}
+
+function previewImage(frame) {
+  return frame.preview?.photo_id == null
+    ? '<div class="frame-screen"><span class="caption">No new picture</span></div>'
+    : frameScreen(frame, frame.preview.photo_id);
 }
 
 function previewDetails(frame) {
   const { photo_id: photoId, reason } = frame.preview || {};
   const photo = photoId == null ? null : itemById(data.photos, photoId);
-  const image = photoId == null
-    ? '<div class="frame-screen"><span class="badge quiet">No new picture</span></div>'
-    : frameScreen(frame, photoId);
-  return `${image}
+  return `<p class="wake-time">${frame.next_wake ? `${icon('clock')} <span>${html(formatDate(frame.next_wake, true))} · ${html(data.settings.timezone)}</span>` : 'No wake time reported yet'}</p>
     ${photo ? `<p class="help">${html(photoTitle(photo, 'Predicted photo'))}</p>` : ''}
-    <p class="help wake-time">${frame.next_wake ? `${icon('clock')} <span>${html(formatDate(frame.next_wake, true))} · ${html(data.settings.timezone)}</span>` : 'No wake time reported yet'}</p>
-    <div class="reason"><p class="smallcaps">WHY THIS PICK?</p><p>${html(reason || (photoId == null ? 'No photo is predicted yet.' : 'No explanation was provided.'))}</p></div>`;
+    ${photoId == null ? `<p>${html(reason || 'No photo is predicted yet.')}</p>` : `<details><summary>Why this photo?</summary><p class="help">${html(reason)}</p></details>`}`;
 }
 
 function openFrame(frame) {
   const list = (frame.history || []).map(entry => `<li><div class="cluster">${media(entry.photo_id, 'history-image')}<span>${html(formatDate(entry.offered_at, true))}</span></div>${badge(entry.confirmed ? 'Confirmed' : 'Offered', entry.confirmed ? '' : 'quiet')}</li>`).join('');
   dialog(frame.name, `<div class="stack">
-    <div class="spread"><div><p class="eyebrow">${html(frame.orientation || 'Canvas')}</p><p class="help">${html(frame.host)}${frame.width && frame.height ? ` · ${html(frame.width)} × ${html(frame.height)} px` : ''}</p></div>${button('Edit frame', 'frame-edit', { id: frame.id })}</div>
-    ${frameFacts(frame)}
-    <section class="stack"><h3>Next pick</h3>${previewDetails(frame)}</section>
+    <div class="spread"><div><p class="caption">${html(frame.orientation || 'Canvas')}</p><p class="help">${html(frame.host)}${frame.width && frame.height ? ` · ${html(frame.width)} × ${html(frame.height)} px` : ''}</p></div>${button('Edit frame', 'frame-edit', { id: frame.id })}</div>
+    ${frameFacts(frame, true)}
+    <section class="stack"><h3>Next pick</h3>${previewImage(frame)}${previewDetails(frame)}</section>
     <section class="stack"><div><h3>Display history</h3><p class="help">An offer is not proof the display changed.</p></div>${list ? `<ul class="log">${list}</ul>` : '<p class="muted">No pictures have been offered yet.</p>'}</section></div>`);
 }
 
@@ -246,37 +260,42 @@ async function discoverFrames() {
 
 function renderLibrary(sub) {
   const view = sub === 'review' || sub === 'themes' ? sub : 'photos';
-  const nav = ['photos', 'review', 'themes'].map(name => `<a href="#library${name === 'photos' ? '' : `/${name}`}"${name === view ? ' aria-current="page"' : ''}>${({ photos: 'All photos', review: 'Review suggestions', themes: 'Themes' })[name]}</a>`).join('');
-  const heading = page('02', 'YOUR COLLECTION', 'Library', 'Review suggestions, name people and cats, and organize photos for the calendar.', button('Refresh', 'refresh') + button('Scan library', 'scan', { icon: 'radio', primary: true }));
-  return `${heading}<div class="column"><nav class="subnav" aria-label="Library sections">${nav}</nav>${({ photos: renderPhotos, review: renderReview, themes: renderThemes })[view]()}</div>`;
+  const suggestions = data.photos.flatMap(photo => photo.regions.filter(region => !region.label && region.suggested_name).map(region => ({ photo, region })));
+  const tabs = { photos: 'All photos', review: suggestions.length ? `Review (${suggestions.length})` : 'Review', themes: 'Themes' };
+  const nav = Object.entries(tabs).map(([name, label]) => `<a href="#library${name === 'photos' ? '' : `/${name}`}"${name === view ? ' aria-current="page"' : ''}>${label}</a>`).join('');
+  const content = view === 'review' ? renderReview(suggestions) : view === 'themes' ? renderThemes() : renderPhotos();
+  return `${page('Library', photoCount())}<nav class="subnav" aria-label="Library sections">${nav}</nav>${content}`;
 }
 
 function renderPhotos() {
-  if (!data.photos.length) return empty('No photos in the library yet', 'Add photos to the mounted folder, then ask Stillroom to scan it.', button('Scan library', 'scan', { primary: true }));
-  return `<section aria-labelledby="photo-list-title"><div class="section-head"><div><h2 id="photo-list-title">All photos</h2><p class="help">Open a photo to label a region, assign themes, or exclude it from your frames.</p></div>${badge(`${data.photo_total ?? data.photos.length} photos`)}</div>
-    <div class="photo-grid">${data.photos.map((photo, index) => {
-      const title = photoTitle(photo, `Photo ${offset + index + 1}`);
-      const regions = photo.regions?.filter(region => region.label).length;
-      const themeCount = photo.themes?.filter(theme => theme.enabled).length || 0;
-      return `<button type="button" class="photo-tile" data-action="photo-open" data-id="${html(photo.id)}" aria-label="Open ${html(title)}, photo ${offset + index + 1}${photo.excluded ? ', excluded' : ''}">${media(photo.id)}<span class="photo-caption"><strong>${html(title)}</strong>${photo.excluded ? badge('Excluded', 'peach') : `<span>${regions || 0} labels · ${themeCount} ${themeCount === 1 ? 'theme' : 'themes'}</span>`}</span></button>`;
-    }).join('')}</div></section>${pagination()}`;
+  if (!data.photos.length) return empty('No photos yet', 'Add photos to the mounted folder, then choose Scan library.');
+  return `<section class="photo-grid" aria-label="All photos">${data.photos.map((photo, index) => {
+    const title = html(photoTitle(photo, `Photo ${offset + index + 1}`));
+    const labels = photo.regions.filter(region => region.label).length;
+    const themes = photo.themes.filter(theme => theme.enabled).length;
+    const counts = photo.excluded ? 'Excluded' : `${labels ? icon('person') + labels : ''}${themes ? icon('tag') + themes : ''}`;
+    const status = photo.excluded ? 'Excluded' : `${labels} ${labels === 1 ? 'label' : 'labels'}, ${themes} ${themes === 1 ? 'theme' : 'themes'}`;
+    return `<button type="button" class="photo-tile" data-action="photo-open" data-id="${html(photo.id)}" aria-label="Open ${title}, photo ${offset + index + 1}. ${status}" title="${title} · ${status}">
+      ${media(photo.id)}<span class="photo-caption">${title}</span>${counts ? `<span class="photo-status">${counts}</span>` : ''}</button>`;
+  }).join('')}</section>${pagination()}`;
 }
 
-function renderReview() {
-  const suggestions = data.photos.flatMap(photo => (photo.regions || []).filter(region => !region.label && region.suggested_name).map(region => ({ photo, region })));
-  return `<section aria-labelledby="review-list-title"><div class="section-head"><div><h2 id="review-list-title">Review suggestions</h2><p class="help">Suggestions shown here come from this page of the photo library.</p></div>${badge(`${suggestions.length} on this page`)}</div>
-    ${suggestions.length ? `<div class="review-list">${suggestions.map(({ photo, region }) => `<article class="panel review-item"><div class="media"><canvas width="144" height="144" role="img" aria-label="Suggested ${html(kindLabel(region.kind).toLowerCase())} region" data-photo="${html(photo.id)}" data-region="${html(region.id)}"></canvas></div><div><h3>${html(region.suggested_name)}</h3><p class="help">${html(kindLabel(region.kind))}${photo.excluded ? ' · Photo excluded' : ''}</p></div><div class="actions">${button('Confirm', 'suggestion-confirm', { compact: true, primary: true, id: region.id, icon: 'check' })}${button('Reject', 'suggestion-reject', { compact: true, id: region.id })}${button('Open photo', 'photo-open', { compact: true, id: photo.id })}</div></article>`).join('')}</div>` : empty('No suggestions on this page', 'Try another page or open any photo to add a label yourself.', link('Go to photos', '#library', 'arrow'))}</section>${pagination()}`;
+function renderReview(suggestions) {
+  if (!suggestions.length) return empty('No name suggestions on this page', 'To start getting suggestions, name the same person or cat in two different photos.', link('Go to photos', '#library', 'arrow')) + pagination();
+  return `<section aria-label="Name suggestions on this page" class="review-list">${suggestions.map(({ photo, region }) => `<article class="review-item"><div class="media"><canvas width="144" height="144" role="img" aria-label="Suggested ${html(kindLabel(region.kind).toLowerCase())} region" data-photo="${html(photo.id)}" data-region="${html(region.id)}"></canvas></div><div><h3>${html(region.suggested_name)}</h3><p class="help">${html(kindLabel(region.kind))}${photo.excluded ? ' · Photo excluded' : ''}</p></div><div class="actions">${button('Confirm', 'suggestion-confirm', { compact: true, primary: true, id: region.id, icon: 'check' })}${button('Reject', 'suggestion-reject', { compact: true, id: region.id })}${button('Open photo', 'photo-open', { compact: true, id: photo.id })}</div></article>`).join('')}</section>${pagination()}`;
 }
 
 function renderThemes() {
-  return `<section aria-labelledby="theme-list-title"><div class="section-head"><div><h2 id="theme-list-title">Themes</h2><p class="help">Group related photos without tying them to a particular date.</p></div>${data.themes.length ? button('New theme', 'theme-add', { icon: 'plus', primary: true }) : ''}</div>
-    ${data.themes.length ? `<ul class="item-list panel">${data.themes.map(theme => `<li><div><h3>${html(theme.name)}</h3><p class="help">${html(theme.description || 'No description')}</p></div>${button('Edit', 'theme-edit', { id: theme.id, compact: true })}</li>`).join('')}</ul>` : empty('Give your photos a theme', 'Try “São João do Porto”, “Beach days”, or a phrase that means something to your household.', button('New theme', 'theme-add', { icon: 'plus', primary: true }))}</section>`;
+  const add = button('New theme', 'theme-add', { icon: 'plus', primary: true });
+  if (!data.themes.length) return empty('No themes yet', 'Describe a theme to find matching photos.', add);
+  return `<section class="themes" aria-label="Themes"><div class="section-head"><p class="help">Open a photo to confirm or change its suggested themes.</p>${add}</div>
+    <ul class="item-list">${data.themes.map(theme => `<li><div><h2>${html(theme.name)}</h2><p class="help">${html(theme.description || 'No description')}</p></div><button type="button" class="icon-button" data-action="theme-edit" data-id="${html(theme.id)}" aria-label="Edit ${html(theme.name)}">${icon('chevron')}</button></li>`).join('')}</ul></section>`;
 }
 
 function pagination() {
   const total = data.photo_total ?? data.photos.length;
   if (total <= pageSize) return '';
-  return `<nav class="panel spread" aria-label="Photo pages"><p class="help">Photos ${offset + 1}–${Math.min(total, offset + data.photos.length)} of ${total}</p><div class="actions">${button('Previous', 'photo-page', { compact: true, id: offset - pageSize, extra: offset ? '' : 'disabled' })}${button('Next', 'photo-page', { compact: true, id: offset + pageSize, extra: offset + pageSize < total ? '' : 'disabled' })}</div></nav>`;
+  return `<nav class="pagination spread" aria-label="Photo pages"><p class="help">Photos ${offset + 1}–${Math.min(total, offset + data.photos.length)} of ${total}</p><div class="actions">${button('Previous', 'photo-page', { compact: true, id: offset - pageSize, extra: offset ? '' : 'disabled' })}${button('Next', 'photo-page', { compact: true, id: offset + pageSize, extra: offset + pageSize < total ? '' : 'disabled' })}</div></nav>`;
 }
 
 function showCrop(canvas, photoId, region) {
@@ -333,7 +352,7 @@ function openPhoto(photo, focusAction, focusId) {
     ${themes.length ? `<ul class="item-list">${themes.map(theme => {
       const assignment = assignedThemes.find(item => item.name === theme.name);
       const suggested = assignment?.enabled && !assignment.manual;
-      return `<li><label class="check"><input type="checkbox" data-photo-theme="${html(theme.name)}"${assignment?.enabled ? ' checked' : ''}> ${html(theme.name)} ${suggested ? badge('Suggested', 'peach') : ''}</label>${suggested ? button('Confirm', 'theme-confirm', { compact: true, id: theme.name }) : ''}</li>`;
+      return `<li><label class="check"><input type="checkbox" data-photo-theme="${html(theme.name)}"${assignment?.enabled ? ' checked' : ''}> ${html(theme.name)} ${suggested ? badge('Suggested') : ''}</label>${suggested ? button('Confirm', 'theme-confirm', { compact: true, id: theme.name }) : ''}</li>`;
     }).join('')}</ul>` : '<p class="help">No themes yet. Create one in Library → Themes.</p>'}</section>
     ${formErrorMarkup()}</div>`, true);
   const board = $('.region-board', modal);
@@ -487,21 +506,20 @@ function setupDrawing(form) {
 function renderCalendar() {
   const { settings, rules } = data;
   const zones = [...new Set([settings.timezone, Intl.DateTimeFormat().resolvedOptions().timeZone, 'UTC', ...(Intl.supportedValuesOf?.('timeZone') || ['Europe/Lisbon'])])];
-  return `${page('03', 'HOUSEHOLD RHYTHM', 'Calendar', 'Set a default rhythm for your frames and make room for special dates.', link('Open preview', '#preview', 'arrow'))}
-    <div class="column"><section class="panel" aria-labelledby="schedule-title"><div class="section-head"><div><h2 id="schedule-title">Household schedule</h2><p class="help">Used whenever there’s no active rule overriding it.</p></div></div>
+  return `${page('Calendar')}<div class="calendar"><section aria-labelledby="schedule-title"><div class="section-head"><h2 id="schedule-title">Default schedule</h2></div>
     <form class="settings-form" id="settings-form">
       <label>Timezone<input name="timezone" list="timezones" value="${html(settings.timezone)}" required maxlength="120" autocomplete="off" spellcheck="false" placeholder="Europe/Lisbon"><datalist id="timezones">${zones.map(zone => `<option value="${html(zone)}"></option>`).join('')}</datalist></label>
       <label>Refresh every (days)<input name="cadence" type="number" min="1" max="365" step="1" value="${html(settings.cadence)}" required></label>
       <div><p class="field-title">Local refresh times</p><div class="time-list"></div></div>${formErrorMarkup()}<div class="form-footer"><button type="submit" class="button primary">Save schedule</button></div>
     </form></section>
-    <section aria-labelledby="rule-list-title"><div class="section-head"><div><h2 id="rule-list-title">Special dates</h2><p class="help">If rules overlap, the higher priority wins. A rule can change the photo selection, refresh times, or both.</p></div>${rules.length ? button('New rule', 'rule-add', { icon: 'plus', primary: true }) : ''}</div>
-    ${rules.length ? `<div class="rule-list">${rules.map(renderRule).join('')}</div>` : empty('No special dates yet', 'Set up a birthday, a weekend, or a holiday. You can choose which frames and photos it applies to.', button('New rule', 'rule-add', { icon: 'plus', primary: true }))}</section></div>`;
+    <section aria-labelledby="rule-list-title"><div class="section-head"><div><h2 id="rule-list-title">Special dates</h2><p class="help">${rules.length ? 'If dates overlap, the rule with the highest priority wins.' : 'Choose different photos or refresh times for a birthday or holiday.'}</p></div>${button('New rule', 'rule-add', { icon: 'plus' })}</div>
+    ${rules.map(renderRule).join('')}</section></div>`;
 }
 
 function renderRule(rule) {
   const target = rule.frame_ids.length ? rule.frame_ids.map(id => itemById(data.frames, id)?.name || 'Unknown frame').join(', ') : 'All frames';
   const schedule = [rule.cadence ? cadenceLabel(rule.cadence) : '', ...(rule.times || [])].filter(Boolean).join(' · ');
-  return `<article class="panel rule-card"><div><div class="cluster">${badge(dateKinds[rule.kind] || rule.kind)}${badge(`Priority ${rule.priority}`, 'quiet')}</div><h3>${html(rule.title)}</h3><p class="help">${html(describeDates(rule))} · ${html(target)}</p></div>
+  return `<article class="rule-card"><div><div class="cluster">${badge(dateKinds[rule.kind] || rule.kind)}${badge(`Priority ${rule.priority}`, 'quiet')}</div><h3>${html(rule.title)}</h3><p class="help">${html(describeDates(rule))} · ${html(target)}</p></div>
     <div><p class="help">${html(schedule || 'Household refresh schedule')}</p><p class="help">${html([rule.names.join(', '), rule.themes.join(', ')].filter(Boolean).join(' + ') || 'Any eligible photo')}</p></div>
     ${button('Edit', 'rule-edit', { id: rule.id, compact: true })}</article>`;
 }
@@ -701,13 +719,10 @@ function loadPage(nextOffset, focusPage = false) {
     await readState(nextOffset);
     render();
     if (focusPage) {
-      const heading = $('section h2', workspace);
-      if (heading) {
-        heading.tabIndex = -1;
-        heading.focus();
-      }
+      workspace.focus();
+      window.scrollTo(0, 0);
     } else {
-      $('[data-action="refresh"]', workspace)?.focus({ preventScroll: true });
+      $('[data-action="refresh"]')?.focus({ preventScroll: true });
     }
   });
 }
@@ -830,7 +845,7 @@ modal.addEventListener('close', () => {
   if (dialogTrigger?.isConnected) {
     dialogTrigger.focus();
   } else {
-    const replacement = [...workspace.querySelectorAll('[data-action]')].find(control => control.dataset.action === dialogTrigger?.dataset.action && control.dataset.id === dialogTrigger?.dataset.id);
+    const replacement = [...document.querySelectorAll('#tools [data-action], main [data-action]')].find(control => control.dataset.action === dialogTrigger?.dataset.action && control.dataset.id === dialogTrigger?.dataset.id);
     (replacement || workspace).focus({ preventScroll: true });
   }
   dialogTrigger = undefined;
@@ -839,6 +854,7 @@ window.addEventListener('hashchange', () => {
   if (modal.open) modal.close();
   render();
   workspace.focus();
+  window.scrollTo(0, 0);
 });
 
 start();
