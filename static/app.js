@@ -364,10 +364,11 @@ function renderPreview() {
   if (!data.frames.length) return page('Preview') + empty('No frames yet', 'Add a frame to see its next scheduled photo.', link('Go to frames', '#frames', 'arrow'));
   const picks = data.frames.map(frame => frame.preview?.photo_id).filter(id => id != null);
   return `${page('Preview', `Next scheduled photos · ${data.settings.timezone}`)}<div class="frame-grid">${data.frames.map(frame => `<article>
-    ${previewImage(frame)}<div>
-    <p class="caption" role="status">${frameWake(frame)}${picks.filter(id => id === frame.preview?.photo_id).length > 1 ? ' · Shared pick' : ''}</p>
-    ${frameTitle(frame)}
-    ${frame.preview?.photo_id != null ? button('Show now', 'frame-show', { id: frame.id }) : ''}</div></article>`).join('')}</div>`;
+    ${previewImage(frame)}<div>${frameTitle(frame)}
+      <div class="spread preview-status">
+        <p class="help" role="status">${frameWake(frame)}${picks.filter(id => id === frame.preview?.photo_id).length > 1 ? ' · Shared pick' : ''}</p>
+        ${frame.preview?.photo_id != null ? button('Show now', 'frame-show', { id: frame.id, plain: true, extra: `aria-label="Show now on ${html(frame.name)}"` }) : ''}
+      </div></div></article>`).join('')}</div>`;
 }
 
 function previewImage(frame, context = 'preview') {

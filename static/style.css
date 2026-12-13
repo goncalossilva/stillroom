@@ -107,7 +107,10 @@ li:last-child { padding-bottom: 0; }
 .frame-warning .brief-time { display: none; }
 .facts .frame-warning dt { color: inherit; }
 .frame-grid > article:only-child { grid-column: 1 / -1; width: 100%; }
-.frame-grid .button { position: relative; margin-top: 1rem; }
+.preview-status { align-items: baseline; gap: .75rem; }
+.preview-status .help { padding-block: .66rem; }
+.preview-status .brief-time::before { content: ':'; }
+.preview-status .text-button { position: relative; min-height: 44px; padding-inline: .5rem; margin-inline-end: -.5rem; white-space: nowrap; }
 .frame-screen > .help { padding: 1.25rem; text-align: center; }
 .preview-image { position: relative; }
 .pick-help { position: absolute; z-index: 1; top: 0; right: .15rem; width: min(18rem, 100% - 1rem); display: grid; justify-items: end; pointer-events: none; }
