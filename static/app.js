@@ -944,9 +944,9 @@ async function reloadPhotoWorkspace() {
 }
 
 function renderThemes() {
-  const add = button('New theme', 'theme-add', { icon: 'plus', primary: true });
+  const add = button('Add theme', 'theme-add', { icon: 'plus', plain: true });
   if (!data.themes.length) return empty('No themes yet', 'Describe a theme to find matching photos.', add);
-  return `<section class="themes" aria-label="Themes"><div class="section-head"><p class="help">Open a photo to confirm or change its suggested themes.</p>${add}</div>
+  return `<section class="themes" aria-label="Themes"><div class="section-head">${add}</div>
     <ul class="item-list">${data.themes.map(theme => `<li><div><h2>${html(theme.name)}</h2><p class="help">${html(theme.description || 'No description')}</p></div><button type="button" class="icon-button" data-action="theme-edit" data-id="${html(theme.id)}" aria-label="Edit ${html(theme.name)}">${icon('chevron')}</button></li>`).join('')}</ul></section>`;
 }
 
@@ -968,9 +968,9 @@ function showCrop(canvas, photoId, region) {
 }
 
 function themeEditor(theme) {
-  dialog(theme ? 'Edit theme' : 'New theme', `<form class="stack"><p class="help">Use a name you’ll remember and describe what belongs in the theme.</p>
+  dialog(theme ? 'Edit theme' : 'New theme', `<form class="stack">
     <label>Name<input name="name" required maxlength="120" value="${html(theme?.name)}" placeholder="São João do Porto"></label>
-    <label>Description<input name="description" required maxlength="1000" value="${html(theme?.description)}" placeholder="Glowing paper balloons over Porto at night, street parties and martelinhos"></label>
+    <label>Description<textarea name="description" rows="3" required maxlength="1000" placeholder="Glowing paper balloons over Porto at night, street parties and martelinhos">${html(theme?.description)}</textarea></label>
     ${formEnd('Save theme')}</form>`);
   const form = $('.dialog-body form', modal);
   bindForm(form, () => save('theme_save', { ...(theme && { id: theme.id }), name: value(form, 'name'), description: value(form, 'description') }, 'Theme saved.', { close: true }));
@@ -1204,26 +1204,28 @@ function setupDrawing(form) {
 function renderCalendar() {
   const { settings } = data;
   const zones = [...new Set([settings.timezone, Intl.DateTimeFormat().resolvedOptions().timeZone, 'UTC', ...(Intl.supportedValuesOf?.('timeZone') || ['Europe/Lisbon'])])];
-  return `${page('Calendar')}<div class="calendar"><section aria-labelledby="schedule-title"><div class="section-head"><h2 id="schedule-title">Default schedule</h2></div>
+  return `${page('Calendar')}<div class="calendar"><section aria-labelledby="schedule-title"><details class="schedule"><summary><div><h2 id="schedule-title">Default schedule</h2><p class="help">${cadenceLabel(settings.cadence)} at ${html(settings.times.join(', '))} · ${html(settings.timezone)}</p></div>${icon('chevron')}</summary>
     <form class="settings-form" id="settings-form">
       <label>Timezone<input name="timezone" list="timezones" value="${html(settings.timezone)}" required maxlength="120" autocomplete="off" spellcheck="false" placeholder="Europe/Lisbon"><datalist id="timezones">${zones.map(zone => `<option value="${html(zone)}"></option>`).join('')}</datalist></label>
       <label>Refresh every (days)<input name="cadence" type="number" min="1" max="365" step="1" value="${html(settings.cadence)}" required></label>
       <div><p class="field-title">Local refresh times</p><div class="time-list"></div></div>${formErrorMarkup()}<div class="form-footer"><button type="submit" class="button primary">Save schedule</button></div>
-    </form></section>
+    </form></details></section>
     <section id="special-dates" aria-labelledby="rule-list-title">${renderRules()}</section></div>`;
 }
 
 function renderRules() {
-  return `<div class="section-head"><div><h2 id="rule-list-title">Special dates</h2><p class="help">${data.rules.length ? 'If dates overlap, the rule with the highest priority wins.' : 'Choose different photos or refresh times for a birthday or holiday.'}</p></div>${button('New rule', 'rule-add', { icon: 'plus' })}</div>
+  return `<div class="section-head"><h2 id="rule-list-title">Special dates</h2>${button('Add date', 'rule-add', { icon: 'plus', plain: true })}</div>${data.rules.length ? '' : '<p class="help">Choose different photos or times for a birthday or holiday.</p>'}
     ${data.rules.map(renderRule).join('')}`;
 }
 
 function renderRule(rule) {
   const target = rule.frame_ids.length ? rule.frame_ids.map(id => itemById(data.frames, id)?.name || 'Unknown frame').join(', ') : 'All frames';
   const schedule = [rule.cadence ? cadenceLabel(rule.cadence) : '', ...(rule.times || [])].filter(Boolean).join(' · ');
-  return `<article class="rule-card"><div><div class="cluster">${badge(dateKinds[rule.kind] || rule.kind)}${badge(`Priority ${rule.priority}`, 'quiet')}</div><h3>${html(rule.title)}</h3><p class="help">${html(describeDates(rule))} · ${html(target)}</p></div>
-    <div><p class="help">${html(schedule || 'Household refresh schedule')}</p><p class="help">${html([rule.names.join(', '), rule.themes.join(', ')].filter(Boolean).join(' + ') || 'Any eligible photo')}</p></div>
-    ${button('Edit', 'rule-edit', { id: rule.id, compact: true })}</article>`;
+  const date = describeDates(rule);
+  const filter = [rule.names.length ? `Photos of ${rule.names.join(' or ')}` : '', rule.themes.length ? `Theme: ${rule.themes.join(' or ')}` : ''].filter(Boolean).join(' · ');
+  return `<article class="rule-card"><div><h3>${html(rule.title)}</h3><p class="help">${html(date)} · ${html(target)}</p>
+    <p class="help">${html([filter, schedule].filter(Boolean).join(' · '))}</p></div>
+    <button class="icon-button" data-action="rule-edit" data-id="${html(rule.id)}" aria-label="Edit ${html(rule.title)}">${icon('chevron')}</button></article>`;
 }
 
 function cadenceLabel(cadence) {
@@ -1231,9 +1233,10 @@ function cadenceLabel(cadence) {
 }
 
 function describeDates(rule) {
-  if (rule.kind === 'easter' || rule.kind === 'carnival') return 'Date calculated each year';
+  if (rule.kind === 'easter' || rule.kind === 'carnival') return dateKinds[rule.kind];
   const describe = day => rule.kind === 'annual' ? new Intl.DateTimeFormat(undefined, { month: 'long', day: 'numeric', timeZone: 'UTC' }).format(new Date(`2000-${day.slice(-5)}T00:00:00Z`)) : formatDate(day);
-  return rule.end && rule.end !== rule.start ? `${describe(rule.start)} – ${describe(rule.end)}` : describe(rule.start);
+  const dates = rule.end && rule.end !== rule.start ? `${describe(rule.start)} – ${describe(rule.end)}` : describe(rule.start);
+  return rule.kind === 'annual' ? `${dates} every year` : dates;
 }
 
 function ruleEditor(rule) {
@@ -1241,20 +1244,20 @@ function ruleEditor(rule) {
   const subjectNames = new Set([...data.names, ...(rule?.names || [])]);
   const themeNames = new Set([...data.themes.map(theme => theme.name), ...(rule?.themes || [])]);
   dialog(rule ? 'Edit special date' : 'New special date', `<form class="stack">
-    <div class="form-grid"><label class="full">Rule name<input required maxlength="120" name="title" placeholder="São João in the kitchen" value="${html(rule?.title)}"></label>
+    <div class="form-grid paired-fields"><label class="full">Rule name<input required maxlength="120" name="title" placeholder="São João in the kitchen" value="${html(rule?.title)}"></label>
       <label>Date type<select name="kind">${Object.entries(dateKinds).map(([kind, label]) => `<option value="${kind}"${ruleKind === kind ? ' selected' : ''}>${label}</option>`).join('')}</select></label>
-      <label>Priority<input type="number" required name="priority" min="-2147483648" max="2147483647" step="1" value="${html(rule?.priority ?? 10)}"></label>
+      <label>Priority (highest wins)<input type="number" required name="priority" min="-2147483648" max="2147483647" step="1" value="${html(rule?.priority ?? 10)}"></label>
       <div class="form-grid full" data-date="once"><label>Start date<input type="date" name="once_start" required value="${ruleKind === 'once' ? html(rule?.start) : ''}"></label><label>End date (optional)<input type="date" name="once_end" value="${ruleKind === 'once' ? html(rule?.end) : ''}"></label></div>
-      <div class="form-grid full" data-date="annual"><label>Start (MM-DD)<input name="annual_start" required maxlength="5" pattern="[0-9]{2}-[0-9]{2}" placeholder="06-23" value="${ruleKind === 'annual' ? html(rule?.start?.slice(-5)) : ''}"></label><label>End (MM-DD, optional)<input name="annual_end" maxlength="5" pattern="[0-9]{2}-[0-9]{2}" placeholder="06-24" value="${ruleKind === 'annual' ? html(rule?.end?.slice(-5)) : ''}"></label></div>
+      <div class="form-grid full paired-fields" data-date="annual"><label>Start (MM-DD)<input name="annual_start" required maxlength="5" pattern="[0-9]{2}-[0-9]{2}" placeholder="06-23" value="${ruleKind === 'annual' ? html(rule?.start?.slice(-5)) : ''}"></label><label>End (MM-DD, optional)<input name="annual_end" maxlength="5" pattern="[0-9]{2}-[0-9]{2}" placeholder="06-24" value="${ruleKind === 'annual' ? html(rule?.end?.slice(-5)) : ''}"></label></div>
       <p class="full help" data-date="easter">Uses the date of Western Easter Sunday each year.</p><p class="full help" data-date="carnival">Uses Carnival Tuesday, 47 days before Western Easter Sunday.</p></div>
     ${checkField('Frames', 'frame_ids', data.frames.map(frame => [frame.id, frame.name]), rule?.frame_ids, 'Leave unchecked to use all frames, including new ones.')}
     ${checkField('People & cats', 'names', [...subjectNames].map(name => [name, name]), rule?.names, subjectNames.size ? 'Optional. At least one selected name must match.' : 'No names yet. Add labels in the library to choose subjects here.')}
     ${checkField('Themes', 'themes', [...themeNames].map(name => [name, name]), rule?.themes, themeNames.size ? 'Optional. When you select both names and themes, the photo must match both groups.' : 'No themes yet. Create one in Library → Themes.')}
-    <p class="help">A frame keeps its current picture if this rule has no eligible match.</p>
-    <fieldset class="stack"><legend>Refresh overrides</legend>
+    <p class="help">If nothing matches, the frame keeps its picture.</p>
+    <details${rule?.cadence || rule?.times?.length ? ' open' : ''}><summary>Change refresh schedule</summary>
       <div class="form-grid"><label>Refresh every (days)<input type="number" name="cadence" min="1" max="365" step="1" placeholder="Use household cadence" value="${html(rule?.cadence)}"></label>
       <div><label class="check"><input type="checkbox" name="custom_times" ${rule?.times?.length ? 'checked' : ''}>Use different local times</label><div class="time-list"></div></div></div>
-    </fieldset>
+    </details>
     ${formErrorMarkup()}<div class="form-footer">${rule ? button('Delete rule', 'rule-delete', { danger: true, id: rule.id }) : ''}<button type="submit" class="button primary">Save rule</button></div>
   </form>`, true);
   const form = $('.dialog-body form', modal);
@@ -1303,7 +1306,7 @@ function setupTimes(container, times) {
   const list = document.createElement('div');
   list.className = 'time-list';
   const add = document.createElement('button');
-  add.className = 'button compact';
+  add.className = 'text-button';
   add.type = 'button';
   add.innerHTML = `${icon('plus')} Add time`;
   container.replaceChildren(list, add);
@@ -1451,7 +1454,7 @@ function save(op, fields, success, { close, photoId, themeFocus, focusAction, fo
         }
       }
     }
-    if (op === 'settings') $('#settings-form button[type="submit"]')?.focus({ preventScroll: true });
+    if (op === 'settings') $('.schedule summary')?.focus({ preventScroll: true });
     flash(success);
   });
 }

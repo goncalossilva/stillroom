@@ -164,13 +164,13 @@ dialog .frame-screen { max-width: 22rem; justify-self: center; }
 .photo-choice input:checked + .photo-checkbox { background: var(--ink); color: var(--paper); }
 .photo-choice input:checked + .photo-checkbox .icon { visibility: visible; }
 .themes, .calendar { max-width: 860px; margin: auto; }
-.themes li, .rule-card { padding: 1.3rem 0; border-top: 1px solid var(--line); }
-.themes li { position: relative; }
+.themes li, .rule-card { position: relative; display: flex; align-items: center; justify-content: space-between; padding: 1.25rem 0; border-top: 1px solid var(--line); }
+.themes .section-head { margin: 0 0 .65rem; }
 .themes h2 { font-size: 1.125rem; }
 .themes li p { max-width: 70ch; }
-.themes .icon-button { flex: none; }
-.themes .icon-button::after { content: ''; position: absolute; inset: 0; }
-.themes li:hover h2 { color: var(--accent); }
+:is(.themes, .rule-card) .icon-button { flex: none; }
+:is(.themes, .rule-card) .icon-button::after { content: ''; position: absolute; inset: 0; }
+.themes li:hover h2, .rule-card:hover h3 { color: var(--accent); }
 .label-crop { max-width: 100%; background: var(--wash); border-radius: 8px; justify-self: center; }
 .region-stage { background: var(--wash); border-radius: 8px; display: grid; place-items: center; min-height: 55px; overflow: hidden; }
 .region-board { position: relative; width: fit-content; max-width: 100%; user-select: none; }
@@ -181,10 +181,19 @@ dialog .frame-screen { max-width: 22rem; justify-self: center; }
 .region-box.draft { background: #fff9d044; }
 .region-number { position: absolute; top: 0; left: 0; background: var(--ink); color: white; font: .7rem/1 var(--mono); padding: .15rem .25rem; }
 .region-index { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .5rem; }
-.photo-detail .section-head { flex-wrap: wrap; }
+.photo-detail .section-head { flex-wrap: wrap; margin-bottom: .6rem; }
+.photo-detail .spread { gap: .25rem .55rem; }
+.photo-detail li { gap: 0 1rem; }
 
 /* Calendar and forms */
-.calendar section + section { margin-top: 2.5rem; border-top: 1px solid var(--line); padding-top: 2.5rem; }
+.calendar section + section { margin-top: 2.5rem; }
+.schedule summary { display: flex; justify-content: space-between; gap: 1rem; align-items: center; color: var(--ink); padding: 1rem 0; border-block: 1px solid var(--line); }
+.schedule summary::-webkit-details-marker { display: none; }
+.schedule summary .icon { margin-right: .7rem; }
+.schedule[open] summary .icon { transform: rotate(90deg); }
+.schedule .help { margin: .4rem 0 0; }
+.schedule form { margin-top: 1rem; }
+.calendar .section-head { margin-bottom: .75rem; }
 .settings-form { display: grid; grid-template-columns: 1.3fr .85fr 1fr; gap: 1.25rem; align-items: start; }
 .settings-form .form-footer, .settings-form .form-error { grid-column: 1 / -1; }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .9rem; }
@@ -201,11 +210,10 @@ legend { padding-inline: .25rem; }
 .form-footer { justify-content: end; }
 .time-list { display: grid; gap: .45rem; margin-top: .4rem; }
 .time-list .time-list { margin: 0; }
-.time-list > .button { justify-self: start; }
+.time-list > .text-button { justify-self: start; }
 .time-row { display: flex; align-items: center; gap: .3rem; }
 .time-row button { flex: none; }
-.rule-card { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) auto; align-items: center; gap: .65rem 1rem; }
-.rule-card p, .rule-card h3 { margin-top: .3rem; }
+.rule-card p:not(:empty) { margin-top: .22rem; }
 summary { color: var(--accent); }
 details .help { margin-block: .35rem .7rem; }
 
@@ -246,12 +254,9 @@ dialog::backdrop { background: #211d196b; }
   .settings-form { gap: 1rem; }
   .section-head, .photo-detail .spread, li { flex-wrap: wrap; }
   .themes li, .log li { flex-wrap: nowrap; }
-  .rule-card { grid-template-columns: minmax(0, 1fr) auto; }
-  .rule-card > :nth-child(2) { grid-row: 2; grid-column: 1 / -1; }
-  .rule-card > :last-child { grid-row: 1; grid-column: 2; }
 }
 @media (max-width: 535px) {
-  .masthead { padding-top: .5rem; gap: .15rem; }
+  .masthead { padding-top: .25rem; gap: 0; grid-template-rows: 40px auto; }
   .navigation { justify-content: space-between; gap: .25rem; }
   .navigation a { font-size: clamp(.65rem, 3.2vw, .78rem); }
   .brand { font-size: 1.12rem; gap: .3rem; }
@@ -265,8 +270,8 @@ dialog::backdrop { background: #211d196b; }
   .dialog-head { padding-block: .55rem; }
   .dialog-head h2 { font-size: 1.2rem; }
   .region-index { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .form-grid { grid-template-columns: minmax(0, 1fr); }
-  .photo-detail li { gap: .5rem; }
+  .form-grid:not(.paired-fields) { grid-template-columns: minmax(0, 1fr); }
+  .photo-detail li { gap: .2rem .8rem; }
   .button.compact { padding-inline: .75rem; font-size: .7rem; }
 }
 @media (max-width: 370px) {
