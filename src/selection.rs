@@ -270,7 +270,7 @@ fn choose(
             .all(|name| name.eq_ignore_ascii_case(first))
             .then(|| key(first))
     });
-    let mut best: Option<(&str, Match<'_>, f64)> = None;
+    let mut best: Option<(&str, Match<'_>, Score)> = None;
     let mut count = 0;
     for (id, photo) in photos.iter().filter(|(_, photo)| photo.eligible) {
         let Some(matched) = Match::of(photo, rule) else {
@@ -278,11 +278,14 @@ fn choose(
         };
         count += 1;
         let score = references.score(id, photo, &matched, occasion, fixed_name.as_deref());
-        if best.as_ref().is_none_or(|(_, _, old)| score > *old) {
+        if best
+            .as_ref()
+            .is_none_or(|(_, _, old)| score.total > old.total)
+        {
             best = Some((id, matched, score));
         }
     }
-    let Some((id, matched, _)) = best else {
+    let Some((id, matched, score)) = best else {
         let reason = match rule {
             Some(rule) if !rule.names.is_empty() || !rule.themes.is_empty() => {
                 let filters = match (rule.names.is_empty(), rule.themes.is_empty()) {
@@ -302,27 +305,54 @@ fn choose(
             reason,
         };
     };
-    let mut reason = rule.map_or_else(|| "Household rotation".into(), |rule| rule.title.clone());
+    let title = rule.map_or("Household rotation", |rule| rule.title.as_str());
+    let pool = if count == 1 {
+        "The only available photo".into()
+    } else {
+        format!("Picked from {count} available photos")
+    };
+    let fit = if matched.name.is_some() || matched.theme.is_some() {
+        " matching this rule"
+    } else {
+        ""
+    };
+    let mut reason = format!("{title}: {pool}{fit}.");
     if let Some(name) = matched.name {
-        reason.push_str(&format!(" · confirmed name: {name}"));
+        reason.push_str(&format!(" You tagged {name}."));
     }
     if let Some((theme, _)) = matched.theme {
-        reason.push_str(&format!(" · theme: {theme}"));
+        reason.push_str(&format!(" It matches the “{theme}” theme."));
     }
-    let why = if count == 1 {
-        "Only eligible photo."
-    } else if references.photos.contains_key(id) {
-        "Already offered or planned, but still the highest-ranked eligible photo."
-    } else if references.photos.is_empty() && occasion.is_some() {
-        "Ranked for subject prominence and capture dates near the occasion when available."
-    } else if references.photos.is_empty() {
-        "Ranked for a prominent subject where detected."
-    } else if fixed_name.is_some() {
-        "Ranked for variety in other subjects, scenes, and capture years."
-    } else {
-        "Ranked for variety in subjects, scenes, and capture years."
-    };
-    reason.push_str(&format!(". {why}"));
+    let photo = &photos[id];
+    if let Some(repeat) = references.repeat_reason(id, photo) {
+        reason.push_str(repeat);
+    } else if count > 1 {
+        if let Some((event, captured)) = occasion
+            .zip(photo.captured)
+            .filter(|&(event, captured)| event_proximity(captured, event) > 0.0)
+        {
+            reason.push_str(&format!(
+                " Taken {}, close to {} on the calendar.",
+                captured.strftime("%B %-d, %Y"),
+                event.strftime("%B %-d"),
+            ));
+        } else if let Some(captured) = photo.captured.filter(|_| score.year_variety > 0.0) {
+            reason.push_str(&format!(
+                " Taken in {}, a change from recent or upcoming picks.",
+                captured.year(),
+            ));
+        } else if score.scene_variety >= 0.1 && !score.near_duplicate {
+            reason.push_str(" The scene differs from recent or upcoming picks.");
+        } else if matched.name.is_none() && photo.main_subject >= 0.1 {
+            reason.push_str(if photo.main_is_cat {
+                " A cat stands out in this photo."
+            } else {
+                " A person stands out in this photo."
+            });
+        } else if let Some(captured) = photo.captured {
+            reason.push_str(&format!(" Taken {}.", captured.strftime("%B %-d, %Y")));
+        }
+    }
     Pick {
         photo_id: Some(id.to_owned()),
         reason,
@@ -382,10 +412,19 @@ struct History {
     confirmed: Option<String>,
 }
 
+struct Score {
+    total: f64,
+    scene_variety: f64,
+    year_variety: f64,
+    near_duplicate: bool,
+}
+
 struct References<'a> {
     photos: BTreeMap<&'a str, f64>,
     library: &'a BTreeMap<String, Photo>,
     names: BTreeMap<&'a str, f64>,
+    history: &'a BTreeMap<String, History>,
+    planned: &'a BTreeMap<String, f64>,
 }
 
 impl<'a> References<'a> {
@@ -432,6 +471,26 @@ impl<'a> References<'a> {
             photos,
             library,
             names,
+            history,
+            planned,
+        }
+    }
+
+    fn repeat_reason(&self, id: &str, photo: &Photo) -> Option<&'static str> {
+        if self.planned.contains_key(id) {
+            Some(" This photo is also planned for another frame.")
+        } else if self.photos.contains_key(id) || photo.offered_this_rotation {
+            if self
+                .history
+                .values()
+                .any(|history| history.confirmed.as_deref() == Some(id))
+            {
+                Some(" A frame previously confirmed displaying this photo.")
+            } else {
+                Some(" This photo was offered before.")
+            }
+        } else {
+            None
         }
     }
 
@@ -442,7 +501,7 @@ impl<'a> References<'a> {
         matched: &Match<'_>,
         occasion: Option<Date>,
         fixed_name: Option<&str>,
-    ) -> f64 {
+    ) -> Score {
         let quality =
             0.55 * matched.subject.sqrt() + 0.35 * matched.theme.map_or(0.0, |(_, score)| score);
         let exact_repeat = self.photos.get(id).copied().unwrap_or_default();
@@ -476,14 +535,19 @@ impl<'a> References<'a> {
         let proximity = occasion
             .zip(photo.captured)
             .map_or(0.0, |(event, day)| event_proximity(day, event));
-        quality
-            + self.subject_variety(photo, fixed_name)
-            + scene_variety
-            + year_variety
-            + 0.25 * proximity
-            - (6.0 * exact_repeat)
-                .max(3.0 * duplicate)
-                .max(f64::from(photo.offered_this_rotation))
+        Score {
+            total: quality
+                + self.subject_variety(photo, fixed_name)
+                + scene_variety
+                + year_variety
+                + 0.25 * proximity
+                - (6.0 * exact_repeat)
+                    .max(3.0 * duplicate)
+                    .max(f64::from(photo.offered_this_rotation)),
+            scene_variety,
+            year_variety,
+            near_duplicate: duplicate > 0.0,
+        }
     }
 
     fn subject_variety(&self, photo: &Photo, fixed_name: Option<&str>) -> f64 {
@@ -524,6 +588,7 @@ struct Photo {
     vector: Vec<f32>,
     model: String,
     main_subject: f64,
+    main_is_cat: bool,
     offered_this_rotation: bool,
 }
 
@@ -584,7 +649,7 @@ fn load_photos(db: &Connection) -> rusqlite::Result<BTreeMap<String, Photo>> {
 
 fn load_regions(db: &Connection, photos: &mut BTreeMap<String, Photo>) -> rusqlite::Result<()> {
     let mut statement = db.prepare(
-        "SELECT r.photo_id,l.name,r.w*r.h FROM regions r LEFT JOIN labels l ON r.id=l.region_id",
+        "SELECT r.photo_id,l.name,r.w*r.h,r.kind='cat' FROM regions r LEFT JOIN labels l ON r.id=l.region_id",
     )?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
@@ -597,7 +662,10 @@ fn load_regions(db: &Connection, photos: &mut BTreeMap<String, Photo>) -> rusqli
                     .and_modify(|prior| *prior = prior.max(area))
                     .or_insert(area);
             }
-            photo.main_subject = photo.main_subject.max(area);
+            if area > photo.main_subject {
+                photo.main_subject = area;
+                photo.main_is_cat = row.get(3)?;
+            }
         }
     }
     Ok(())
@@ -859,7 +927,10 @@ mod tests {
         let slots = [("hall".to_owned(), at(SLOT)?)];
         let picked = plan(&db, &slots)?;
         assert_eq!(picked["hall"].photo_id.as_deref(), Some("valid"));
-        assert!(picked["hall"].reason.contains("confirmed name: Ana"));
+        let reason = &picked["hall"].reason;
+        assert!(reason.contains("The only available photo matching this rule"));
+        assert!(reason.contains("You tagged Ana"));
+        assert!(reason.contains("matches the “Beach days” theme"));
         db.execute(
             "INSERT INTO photo_themes VALUES ('valid','beach days',0)",
             [],
@@ -870,7 +941,11 @@ mod tests {
         db.execute("INSERT INTO photo_themes VALUES ('weak','Seaside',1)", [])?;
         let manual = plan(&db, &slots)?;
         assert_eq!(manual["hall"].photo_id.as_deref(), Some("weak"));
-        assert!(manual["hall"].reason.contains("theme: Seaside"));
+        assert!(
+            manual["hall"]
+                .reason
+                .contains("matches the “Seaside” theme")
+        );
         Ok(())
     }
 
@@ -891,6 +966,7 @@ mod tests {
         )?;
         assert_eq!(batch["kitchen"].photo_id.as_deref(), Some("first"));
         assert_eq!(batch["hall"].photo_id.as_deref(), Some("second"));
+        assert!(batch["hall"].reason.contains("A person stands out"));
         let simultaneous = plan(
             &db,
             &[("kitchen".into(), morning), ("hall".into(), morning)],
@@ -912,6 +988,29 @@ mod tests {
             saved_pick(&db, "kitchen")?.photo_id.as_deref(),
             Some("second")
         );
+        db.execute("UPDATE photos SET excluded=1 WHERE id <> 'second'", [])?;
+        let shared = plan(&db, &[("hall".into(), afternoon)])?;
+        assert!(
+            shared["hall"]
+                .reason
+                .contains("also planned for another frame")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn repeat_explanation_distinguishes_offers_from_confirmed_displays() -> TestResult {
+        let db = catalog()?;
+        let slots = [("hall".into(), at(SLOT)?)];
+        frame(&db, "hall")?;
+        photo(&db, "photo", None, &[], None)?;
+        delivery(&db, "hall", "photo", "2026-06-23T08:00:00Z", None)?;
+        let offered = plan(&db, &slots)?;
+        assert!(offered["hall"].reason.contains("offered before"));
+        assert!(!offered["hall"].reason.contains("confirmed displaying"));
+        db.execute("UPDATE deliveries SET confirmed=1", [])?;
+        let confirmed = plan(&db, &slots)?;
+        assert!(confirmed["hall"].reason.contains("confirmed displaying"));
         Ok(())
     }
 
@@ -1032,17 +1131,17 @@ mod tests {
         let slots = [("hall".into(), at(SLOT)?)];
         let themed = plan(&db, &slots)?;
         assert_eq!(themed["hall"].photo_id.as_deref(), Some("d-different-year"));
-        assert!(
-            themed["hall"]
-                .reason
-                .contains("Beach weekend · theme: Beach days")
-        );
+        let reason = &themed["hall"].reason;
+        assert!(reason.starts_with("Beach weekend: Picked from 4 available photos"));
+        assert!(reason.contains("matches the “Beach days” theme"));
+        assert!(reason.contains("Taken in 2012"));
         db.execute(
             "UPDATE photos SET excluded=1 WHERE id='d-different-year'",
             [],
         )?;
         let scene = plan(&db, &slots)?;
         assert_eq!(scene["hall"].photo_id.as_deref(), Some("c-different-scene"));
+        assert!(scene["hall"].reason.contains("scene differs"));
         db.execute("DELETE FROM rules", [])?;
         let ordinary = plan(&db, &slots)?;
         assert_eq!(ordinary["hall"].photo_id.as_deref(), Some("e-untagged"));
@@ -1077,7 +1176,7 @@ mod tests {
         let slots = [("hall".into(), at(SLOT)?)];
         let birthday = plan(&db, &slots)?;
         assert_eq!(birthday["hall"].photo_id.as_deref(), Some("c-unseen"));
-        assert!(birthday["hall"].reason.contains("confirmed name: Pip"));
+        assert!(birthday["hall"].reason.contains("You tagged Pip"));
         db.execute("UPDATE rules SET names='[\"Ana\"]'", [])?;
         let only_ana = plan(&db, &slots)?;
         assert_eq!(only_ana["hall"].photo_id.as_deref(), Some("b-familiar"));
@@ -1088,7 +1187,7 @@ mod tests {
         )?;
         let companion = plan(&db, &slots)?;
         assert_eq!(companion["hall"].photo_id.as_deref(), Some("c-unseen"));
-        assert!(companion["hall"].reason.contains("confirmed name: Ana"));
+        assert!(companion["hall"].reason.contains("You tagged Ana"));
         Ok(())
     }
 
@@ -1134,8 +1233,10 @@ mod tests {
         delivery(&db, "hall", "a-last", "2026-06-23T08:00:00Z", Some(true))?;
         let picked = plan(&db, &[("hall".into(), at(SLOT)?)])?;
         assert_eq!(picked["hall"].photo_id.as_deref(), Some("e-older-on-date"));
-        assert!(picked["hall"].reason.contains("confirmed name: Ana"));
-        assert!(picked["hall"].reason.contains("capture years"));
+        let reason = &picked["hall"].reason;
+        assert!(reason.contains("You tagged Ana"));
+        assert!(reason.contains("Taken June 25, 2012"));
+        assert!(reason.contains("close to June 24"));
         photo(&db, "aa-no-metadata", None, &[], Some("Ana"))?;
         db.execute(
             "UPDATE photos SET available=0 WHERE id='e-older-on-date'",
@@ -1143,6 +1244,7 @@ mod tests {
         )?;
         let next = plan(&db, &[("hall".into(), at(SLOT)?)])?;
         assert_eq!(next["hall"].photo_id.as_deref(), Some("d-older-off-date"));
+        assert!(!next["hall"].reason.contains("close to June 24"));
         Ok(())
     }
 
