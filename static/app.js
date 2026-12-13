@@ -274,7 +274,9 @@ function picture(src, crop, attributes = '') {
 }
 
 function frameScreen(panel, image) {
-  return `<div class="frame-screen${panel.orientation === 'portrait' ? ' portrait' : ''}" style="--panel-aspect:${panelAspect(panel)}"><span class="mat">${imageMedia(image, 'frame-picture')}</span></div>`;
+  const portrait = panel.orientation === 'portrait';
+  const canvas285 = Math.min(panel.width, panel.height) === 2160 && Math.max(panel.width, panel.height) === 3060;
+  return `<div class="frame-screen${portrait ? ' portrait' : ''}${canvas285 ? ' canvas-285' : ''}" style="--panel-aspect:${panelAspect(panel)}"><span class="mat">${imageMedia(image, 'frame-picture')}</span></div>`;
 }
 
 function panelAspect({ width, height, orientation }) {
