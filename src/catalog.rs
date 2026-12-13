@@ -941,6 +941,12 @@ mod tests {
         assert!(subjects::edit(&photo_edit, &smaller_merge).is_err());
         photo_edit.rollback()?;
 
+        // A new top match for one side must not veto an unchanged pair under review.
+        let reranked = c.unchecked_transaction()?;
+        reranked.execute("UPDATE subject_matches SET pair=8 WHERE region_id='c'", [])?;
+        subjects::edit(&reranked, &merge)?;
+        reranked.rollback()?;
+
         let mut separate = merge.clone();
         separate["op"] = json!("separate");
         subjects::edit(&c, &separate)?;

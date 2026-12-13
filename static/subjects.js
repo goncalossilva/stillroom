@@ -87,14 +87,18 @@ const matchQuestion = group => `Same ${kindLabel(group.kind).toLowerCase()}?`;
 async function reviewRecommendation(card, [group, target], op) {
   const title = matchQuestion(group);
   const separate = op === 'separate';
-  const changed = 'These subjects changed. Refresh Subjects and try again.';
+  function changed() {
+    modal.close();
+    render();
+    flash('The groups changed. Please review the latest suggestions.');
+  }
   dialog(title, '<p class="help" role="status">Loading appearances…</p>', true);
   const loading = $('.dialog-body', modal);
   try {
     const [source, other] = await Promise.all([group, target].map(g => api(`subjects/${encodeURIComponent(g.cover.id)}`)));
     if (!modal.open || !loading.isConnected) return;
     if (!card.isConnected || source.key !== group.key || other.key !== target.key
-      || source.members.length !== group.count || other.members.length !== target.count) throw new Error(changed);
+      || source.members.length !== group.count || other.members.length !== target.count) return changed();
 
     dialog(title, `<form>
       <div class="section-head"><p>${separate ? 'Keep these groups separate?' : 'Merge these two groups?'}</p>${formEnd(separate ? 'Keep separate' : 'Merge')}</div>
@@ -107,21 +111,18 @@ async function reviewRecommendation(card, [group, target], op) {
     const fields = { ids: appearanceIds(source.members), target: target.key, target_ids: appearanceIds(other.members), recommended: true };
     bindForm(form, async () => {
       try {
-        if (!card.isConnected) throw new Error(changed);
         await saveSubject(group, op, fields, separate ? 'Subjects kept separate.' : 'Subjects merged.');
       } catch (error) {
-        if (modal.open && form.isConnected) recommendationError(title, error.message);
+        if (error.status !== 409) throw error;
+        if (modal.open && form.isConnected) changed();
       }
     });
   } catch (error) {
-    if (modal.open && loading.isConnected) recommendationError(title, error.message);
+    if (!modal.open || !loading.isConnected) return;
+    if (error.status === 404) return changed();
+    modal.close();
+    flash(error.message, true);
   }
-}
-
-function recommendationError(title, message) {
-  dialog(title, `<div class="stack"><p class="alert" role="alert">${html(message)}</p>
-    <div class="actions">${button('Cancel', 'modal-close')}${button('Refresh subjects', 'refresh', { primary: true })}</div></div>`);
-  $('[data-action="refresh"]', modal).onclick = () => modal.close();
 }
 
 function subjectGallery(groups, picking = false) {
@@ -299,7 +300,6 @@ function saveSubject(group, op, fields, message, follow) {
     const routeBefore = location.hash;
     const body = $('.dialog-body', modal);
     await api('subjects', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op, key: group.key, ...fields }) });
-    if (modal.open && body?.isConnected) modal.close();
     try {
       await readState();
       if (location.hash !== routeBefore) return;
@@ -308,6 +308,8 @@ function saveSubject(group, op, fields, message, follow) {
       flash(message);
     } catch (error) {
       flash(`${message} Could not reload the library: ${error.message}`, true);
+    } finally {
+      if (modal.open && body?.isConnected) modal.close();
     }
   });
 }

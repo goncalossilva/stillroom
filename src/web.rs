@@ -131,7 +131,12 @@ async fn edit_subject(axum::Json(command): axum::Json<Value>) -> laravel::Result
         laravel::task::spawn_blocking(move || engine::edit_subject(&database_path(), &command))
             .await?;
     if let Err(message) = result {
-        return Ok(failure(StatusCode::UNPROCESSABLE_ENTITY, &message));
+        let status = if message == catalog::subjects::CHANGED {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::UNPROCESSABLE_ENTITY
+        };
+        return Ok(failure(status, &message));
     }
     jobs::enqueue().await?;
     Ok(Json(json!({"ok":true})).into_response())

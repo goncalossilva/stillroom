@@ -10,7 +10,7 @@ use crate::engine::StoreResult;
 // A named subject is still defined by confirmed labels. Unnamed groups and suggestions
 // are a review aid only; neither is an input to the frame planner.
 pub(super) const MEMBERS: &str = include_str!("members.sql");
-const CHANGED: &str = "These appearances changed. Refresh Subjects and try again.";
+pub const CHANGED: &str = "This group changed. Review it again before saving.";
 // Check the cached size too: an individual photo edit can shrink a group between passes.
 const MATCH_PAIR: &str = "CASE WHEN count(pair) FILTER (
     WHERE label IS NULL AND suggestion IS NULL AND NOT excluded AND pair > 0
@@ -134,7 +134,7 @@ pub fn edit(c: &Connection, input: &Value) -> StoreResult<()> {
                     return Err(CHANGED.into());
                 }
                 if (op == "separate" || input["recommended"] == true)
-                    && !recommended_pair(c, key, target_key)?
+                    && !compatible_pair(c, key, target_key)?
                 {
                     return Err(CHANGED.into());
                 }
@@ -254,15 +254,23 @@ fn pin<'a>(
     Ok(())
 }
 
-fn recommended_pair(c: &Connection, key: &str, target: &str) -> rusqlite::Result<bool> {
+// The worker can recommend a different partner while the dialog is open. The
+// exact members were checked above; only a real conflict invalidates the review.
+fn compatible_pair(c: &Connection, key: &str, target: &str) -> rusqlite::Result<bool> {
     c.query_row(
         &format!(
-            "{MEMBERS}, matched AS (
-            SELECT subject, {MATCH_PAIR} AS match_pair
-            FROM members LEFT JOIN subject_matches ON region_id=id GROUP BY subject
-        ) SELECT EXISTS (
-            SELECT 1 FROM matched WHERE match_pair IS NOT NULL GROUP BY match_pair
-            HAVING count(*)=2 AND count(*) FILTER (WHERE subject IN (?1,?2))=2
+            "{MEMBERS}, reviewed AS (
+            SELECT *, count(*) OVER (PARTITION BY subject) AS size
+            FROM members LEFT JOIN subject_matches ON region_id=id WHERE subject IN (?1,?2)
+        ) SELECT NOT EXISTS (
+            SELECT 1 FROM reviewed WHERE label IS NOT NULL OR suggestion IS NOT NULL
+                OR excluded OR NOT recognizable OR size<>group_size
+        ) AND NOT EXISTS (
+            SELECT 1 FROM reviewed GROUP BY photo_id HAVING count(DISTINCT subject)>1
+        ) AND NOT EXISTS (
+            SELECT 1 FROM reviewed a JOIN subject_separations l ON l.region_id=a.id
+            JOIN subject_separations r ON l.decision=r.decision AND l.side<>r.side
+            JOIN reviewed b ON b.id=r.region_id WHERE a.subject<>b.subject
         )"
         ),
         [key, target],

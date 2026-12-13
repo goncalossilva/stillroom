@@ -37,7 +37,9 @@ async function api(path, options) {
   const contentType = response.headers.get('content-type') || '';
   const result = contentType.includes('application/json') ? await response.json() : null;
   if (!response.ok || result?.error) {
-    throw new Error(result?.error || `The server returned HTTP ${response.status}.`);
+    const error = new Error(result?.error || `The server returned HTTP ${response.status}.`);
+    error.status = response.status;
+    throw error;
   }
   return result;
 }
