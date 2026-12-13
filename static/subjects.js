@@ -96,11 +96,12 @@ async function reviewRecommendation(card, [group, target], op) {
     if (!card.isConnected || source.key !== group.key || other.key !== target.key
       || source.members.length !== group.count || other.members.length !== target.count) throw new Error(changed);
 
-    dialog(title, `<form class="stack"><p>${separate ? 'Keep these groups separate?' : 'Merge these appearances into one unnamed subject?'}</p>
+    dialog(title, `<form>
+      <div class="section-head"><p>${separate ? 'Keep these groups separate?' : 'Merge these two groups?'}</p>${formEnd(separate ? 'Keep separate' : 'Merge')}</div>
       <div class="recommended-review">${[source, other].map(({ members }, i) => `<section aria-labelledby="recommended-group-${i}">
         <h3 id="recommended-group-${i}">Group ${i + 1}</h3><p class="help">${appearances(members.length)}</p>
         <div class="merge-review">${members.map(portraitImage).join('')}</div>
-      </section>`).join('')}</div>${formEnd(separate ? 'Keep separate' : 'Merge')}</form>`, true);
+      </section>`).join('')}</div></form>`, true);
     const form = $('.dialog-body form', modal);
     // Submit precisely what was reviewed; the server rejects changes made since then.
     const fields = { ids: appearanceIds(source.members), target: target.key, target_ids: appearanceIds(other.members), recommended: true };
