@@ -269,6 +269,18 @@ fn verify_image_origin(agent: &ureq::Agent, backend: &str, db: &Connection) -> T
         [],
     )?;
     db.execute("INSERT INTO frames(id,name,host,orientation,width,height,token,next_wake) VALUES('canvas','Hall','192.168.1.8','portrait',160,240,'token',?)", [format!("{:.0}", jiff::Timestamp::now())])?;
+    let probe = agent
+        .head(format!(
+            "{backend}/eink_pull?device_id=canvas&pull_id=probe"
+        ))
+        .header("host", HOST)
+        .header("X-Access-Token", "token")
+        .call()?;
+    assert_eq!(probe.status(), 405);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM receipts", [], |r| r.get::<_, i64>(0))?,
+        0
+    );
     let offer: serde_json::Value = agent
         .get(format!(
             "{backend}/eink_pull?device_id=canvas&pull_id=first"

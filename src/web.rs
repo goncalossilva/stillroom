@@ -56,6 +56,15 @@ pub async fn household_lan(request: Request, next: Next) -> Response {
     if !local_peer(request.ip()) {
         return failure(StatusCode::FORBIDDEN, "Trusted LAN access only");
     }
+    // GET routes normally accept HEAD too. Even a header-only pull would
+    // otherwise consume a scheduled offer without returning it to the frame.
+    if request.path().starts_with("/eink_") && request.method() != "GET" {
+        return failure(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "Canvas requests require GET",
+        )
+        .with_header("allow", "GET");
+    }
     next.run(request)
         .await
         .with_header("cross-origin-resource-policy", "same-origin")
