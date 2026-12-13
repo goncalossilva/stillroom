@@ -130,9 +130,10 @@ class ReviewTest(unittest.TestCase):
                 "INSERT INTO photos(id,width,height,source,thumb) VALUES(?,200,100,'','')",
                 [(pid,) for pid in "123456"],
             )
-            angles = np.deg2rad([0, -32, 42, -35, 0, 0, 0])
+            angles = np.deg2rad([0, -44.5, 0, -35, 0, 0, 0])
             vectors = np.zeros((len(angles), 128), dtype="<f4")
             vectors[:, 0], vectors[:, 1] = np.cos(angles), np.sin(angles)
+            vectors[2, :3] = 0.71, 0.23, np.sqrt(1 - 0.71**2 - 0.23**2)
             db.executemany(
                 """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,embedding,cluster_id)
                    VALUES(?,?,'person',0,0,1,1,?,?,?)""",
@@ -149,7 +150,8 @@ class ReviewTest(unittest.TestCase):
             )
             db.execute("UPDATE regions SET suggested_name='Pending' WHERE id='f'")
             db.execute("INSERT INTO labels VALUES('g','Family')")
-        # A is above the floor for B and C, but B and C must not be chained via A.
+        # A and B seed at ~0.713. A also matches C, but B doesn't, so C can only
+        # be proposed for review (cosine ~0.57 to the mean of A and B).
         cluster_subjects(db)
         sql = "SELECT id,cluster_id,suggested_name FROM regions ORDER BY id"
         rows = db.execute(sql).fetchall()
@@ -168,6 +170,13 @@ class ReviewTest(unittest.TestCase):
                 ("g", None, None),
             ],
         )
+        self.assertEqual(
+            db.execute(
+                "SELECT region_id,group_size FROM subject_matches ORDER BY region_id"
+            ).fetchall(),
+            [("a", 2), ("b", 2), ("c", 1)],
+        )
+        self.assertEqual(db.execute("SELECT * FROM labels").fetchall(), [("g", "Family")])
         cluster_subjects(db)
         self.assertEqual(db.execute(sql).fetchall(), rows)
 
@@ -175,14 +184,15 @@ class ReviewTest(unittest.TestCase):
         db = self.enterContext(closing(sqlite3.connect(":memory:")))
         test_catalog(db)
         with db:
-            # a/b form the core. c matches both, below the seed threshold for b.
-            # d matches a and c but not b: c cannot recruit it. e shares a photo with c.
+            # a/b form the core. c's weaker match to b (~0.588) can expand it but
+            # cannot suggest a name. d matches a and c but not b; c cannot recruit
+            # it. e is tied with c in the same photo, so neither joins at first.
             db.executemany(
                 "INSERT INTO photos(id,width,height,source,thumb) VALUES(?,200,100,'','')",
                 [(pid,) for pid in "1234"],
             )
             vectors = np.zeros((5, 128), dtype="<f4")
-            angles = np.deg2rad([0, -8, 41, 0, 41])
+            angles = np.deg2rad([0, -8, 46, 0, 46])
             vectors[:, 0], vectors[:, 1] = np.cos(angles), np.sin(angles)
             vectors[3, :3] = 0.62, 0.27, 0.737
             db.executemany(
@@ -221,8 +231,12 @@ class ReviewTest(unittest.TestCase):
             db.execute("INSERT INTO labels VALUES('a','Rose'),('b','Rose')")
         suggestions(db)
         labels = dict(db.execute("SELECT id,suggested_name FROM regions"))
-        self.assertEqual(labels["c"], "Rose")
+        self.assertIsNone(labels["c"])
         self.assertIsNone(labels["d"])
+        with db:
+            db.execute("UPDATE regions SET embedding=? WHERE id='c'", (vectors[0].tobytes(),))
+        suggestions(db)
+        self.assertEqual(dict(db.execute("SELECT id,suggested_name FROM regions"))["c"], "Rose")
 
 
 class ConcurrentEditsTest(unittest.TestCase):

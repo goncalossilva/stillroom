@@ -23,6 +23,7 @@ from .models import MODEL_DIR
 from .subjects import Group, identity_groups, possible_merges
 
 ASCII_LOWER = str.maketrans(ascii_uppercase, ascii_lowercase)
+NAME_FLOORS = {PERSON_MODEL: 0.60, CAT_MODEL: 0.80}
 
 
 def run(data: Path, *, model_dir: Path = MODEL_DIR) -> None:
@@ -320,15 +321,17 @@ def candidate(
         _, key = ranked[0]
         scores = sorted(matches[key].values(), reverse=True)
         runner = ranked[1][0] if len(ranked) > 1 else -1.0
-        floor = SUPPORT[model]
+        floor = NAME_FLOORS[model]
         if len(scores) >= 2 and scores[1] >= floor and scores[1] - runner >= 0.08:
             return display[key]
     return None
 
 
-# Starting a group from two appearances requires more evidence than extending it.
-IDENTITIES = (("person", PERSON_MODEL, 128, 0.72), ("cat", CAT_MODEL, 512, 0.90))
-SUPPORT = {PERSON_MODEL: 0.60, CAT_MODEL: 0.80}
+# Unnamed identity floors: seeding a core, joining it, and proposing merges for review.
+IDENTITIES = (
+    ("person", PERSON_MODEL, 128, (0.70, 0.58, 0.56)),
+    ("cat", CAT_MODEL, 512, (0.90, 0.80, 0.80)),
+)
 SubjectRow = tuple[str, str, bytes, str | None]
 
 
@@ -339,10 +342,10 @@ def cluster_subjects(db: sqlite3.Connection) -> None:
         rows, decisions = subject_inputs(db)
         proposed = {}
         pairs = []
-        for (_, model, _, floor), items in zip(IDENTITIES, rows, strict=True):
+        for (_, _, _, floors), items in zip(IDENTITIES, rows, strict=True):
             if len(items) < 2:
                 continue
-            groups, matches = group_model(items, decisions, floor, SUPPORT[model])
+            groups, matches = group_model(items, decisions, *floors)
             proposed.update(groups)
             pairs.extend(matches)
 
@@ -375,6 +378,7 @@ def group_model(
     decisions: Decisions,
     seed_floor: float,
     support_floor: float,
+    review_floor: float,
 ) -> tuple[dict[str, str], list[tuple[float, list[str], list[str]]]]:
     vectors = np.stack([np.frombuffer(row[2], "<f4") for row in items])
     with np.errstate(over="ignore", invalid="ignore"):
@@ -404,7 +408,7 @@ def group_model(
     groups.extend(pinned.values())
     pairs = [
         (score, [items[i][0] for i in first.members], [items[i][0] for i in second.members])
-        for score, first, second in possible_merges(vectors, groups, support_floor)
+        for score, first, second in possible_merges(vectors, groups, review_floor)
     ]
     return proposed, pairs
 
