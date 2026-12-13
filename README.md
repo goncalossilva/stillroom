@@ -22,7 +22,7 @@ curl -fsSL https://raw.githubusercontent.com/goncalossilva/stillroom/main/.env.e
 
 1. In `.env`, set `APP_URL` to the address both browsers and frames will use. For example, `http://192.168.1.10:13536` on a trusted LAN, or `https://stillroom.example.com` behind an [internal HTTPS proxy](DEPLOYMENT.md#internal-https-deployment). Use your own address, without a path.
 2. Run `docker compose up -d` and open that address. The image includes the models.
-3. In **Library**, click **Upload photos** and choose JPEG, PNG or HEIC/HEIF files. Each photo can be up to 256 MiB and 64 megapixels. Exact duplicates aren’t added again. Analysis starts automatically and can take a while for a large upload. Keep your originals separately.
+3. In **Library**, click **Upload photos** and choose JPEG, PNG or HEIC/HEIF files. Each photo can be up to 256 MiB and 64 megapixels. Exact duplicates aren’t added again. Analysis starts automatically and can take a while for a large upload. The dashboard updates as photos are processed and shows new groups and suggestions when analysis finishes. Keep your originals separately.
 
 ## Try one frame
 

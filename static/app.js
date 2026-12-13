@@ -48,11 +48,19 @@ const action = (op, fields = {}) => api('action', {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op, ...fields }),
 });
 
-async function readState() {
+async function fetchState() {
   const snapshot = await api('state');
   if (!snapshot?.settings || !['frames', 'photos', 'names', 'themes', 'rules'].every(key => Array.isArray(snapshot[key]))) {
     throw new Error('The server did not send the household workspace.');
   }
+  return snapshot;
+}
+
+async function readState() {
+  applyState(await fetchState());
+}
+
+function applyState(snapshot) {
   data = snapshot;
   resetPhotoCatalog(snapshot.photo_total ?? snapshot.photos.length, new Map([[0, snapshot.photos]]));
 }
@@ -79,6 +87,73 @@ async function start() {
   const focus = document.activeElement === retry;
   render();
   if (focus) workspace.focus();
+  watchUpdates();
+}
+
+// A reconnect always supplies the current revisions, including work that finished
+// between the initial state request and opening the stream.
+function watchUpdates() {
+  let stream, latest, retry;
+  let syncing = false;
+  const behind = () => latest && (latest.library > data.library_revision || latest.frames > data.frame_revision);
+  const busy = () => updating || photoUpload?.busy || modal.open || $('.matches input:checked', workspace);
+
+  async function sync() {
+    clearTimeout(retry);
+    if (syncing || document.hidden || !behind()) return;
+    if (busy()) {
+      retry = setTimeout(sync, 500);
+      return;
+    }
+    syncing = true;
+    const before = data;
+    const hash = location.hash;
+    try {
+      const snapshot = await fetchState();
+      const library = snapshot.library_revision !== before.library_revision;
+      const root = library && $('.subjects', workspace);
+      const subjects = root && await fetchSubjects();
+      // A foreground edit, dialog or navigation always wins over a slow read.
+      if (busy() || document.hidden || data !== before || location.hash !== hash || (root && !root.isConnected)) return;
+      if (library) applyState(snapshot);
+      else data = snapshot;
+      const focused = document.activeElement;
+      const { main } = route();
+      if (main === 'frames' || main === 'preview') render();
+      if (library && main === 'library') {
+        updateLibraryDetail();
+        photoGrid?.schedule();
+        if (root) showSubjects(root, subjects);
+      }
+      if (focused && !focused.isConnected) (replacementControl(focused) || workspace).focus({ preventScroll: true });
+    } catch (error) {
+      if (error.status === 404 && location.hash === hash && !busy() && $('.subjects', workspace)) {
+        location.hash = '#library/subjects';
+        flash('This subject is no longer available.');
+      } else {
+        flash(`Could not load updates: ${error.message} Retrying…`, true);
+      }
+    } finally {
+      syncing = false;
+      if (behind()) retry = setTimeout(sync, 3000);
+    }
+  }
+
+  function connect() {
+    stream?.close();
+    if (document.hidden) return;
+    stream = new EventSource('/api/updates');
+    stream.addEventListener('update', event => {
+      latest = JSON.parse(event.data);
+      if (latest.pending != null && !photoUpload?.busy && latest.library === data.library_revision) {
+        data.analysis_pending = latest.pending;
+        updateLibraryDetail();
+      }
+      sync();
+    });
+  }
+  document.addEventListener('visibilitychange', connect);
+  connect();
 }
 
 function route() {
@@ -135,9 +210,8 @@ function link(label, href, glyph) {
 
 function tools(main) {
   if (main === 'calendar') return link('Preview next picks', '#preview', 'arrow');
-  const refresh = `<button type="button" class="icon-button" data-action="refresh" aria-label="Refresh ${main}" title="Refresh ${main}">${icon('refresh')}</button>`;
-  if (main === 'frames' && data.frames.length) return refresh + button('Discover', 'discover') + button('Add frame', 'frame-add', { icon: 'plus', primary: true });
-  return refresh;
+  if (main === 'frames' && data.frames.length) return button('Discover', 'discover') + button('Add frame', 'frame-add', { icon: 'plus', primary: true });
+  return '';
 }
 
 function page(title, detail = '') {
@@ -282,6 +356,11 @@ function libraryDetail() {
   return `${photoCount()}${pending ? ` · ${pending} pending analysis` : ''}`;
 }
 
+function updateLibraryDetail() {
+  const detail = $('.page-head .caption', workspace);
+  if (detail && route().main === 'library') detail.textContent = libraryDetail();
+}
+
 function renderPhotos() {
   const tools = photoSelection ? `<div class="photo-tools spread">
     <p id="photo-selection-status" role="status">${photoCount(photoSelection.ids.size)} selected</p>
@@ -372,8 +451,7 @@ async function fetchPhotoPage(catalog, offset) {
       // Offset pages from different library sizes cannot be safely combined.
       catalog.pending.delete(offset);
       resetPhotoCatalog(total, new Map([[offset, photos]]));
-      const detail = $('.page-head .caption', workspace);
-      if (detail && route().main === 'library') detail.textContent = libraryDetail();
+      updateLibraryDetail();
     } else {
       catalog.pages.set(offset, photos);
       if (catalog.pages.size > 8) catalog.pages.delete(catalog.pages.keys().next().value);
@@ -594,7 +672,7 @@ async function uploadPhotos(files) {
     try {
       await updateWorkspace(reloadPhotoWorkspace, { wait: true });
     } catch (error) {
-      batch.reloadError = `Could not refresh the library: ${error.message} Use Refresh to try again.`;
+      batch.reloadError = `Could not reload the library: ${error.message} Reload the page to try again.`;
     }
   }
   batch.busy = false;
@@ -696,7 +774,7 @@ function deletePhotos(ids, form) {
         await reloadPhotoWorkspace();
       } catch (error) {
         if (isPhotosView()) render();
-        reloadError = `Could not refresh the library: ${error.message} Use Refresh to try again.`;
+        reloadError = `Could not reload the library: ${error.message} Reload the page to try again.`;
       }
       if (modal.open && form.isConnected) modal.close();
       flash([failure || `Deleted ${photoCount(confirmed)}.`, reloadError].join(' ').trim(), Boolean(failure || reloadError));
@@ -1193,14 +1271,6 @@ async function updateWorkspace(operation, { wait = false } = {}) {
   }
 }
 
-function refreshWorkspace() {
-  return updateWorkspace(async () => {
-    await readState();
-    render();
-    $('[data-action="refresh"]')?.focus({ preventScroll: true });
-  });
-}
-
 function save(op, fields, success, { close, photoId, themeFocus, focusAction, focusId } = {}) {
   return updateWorkspace(async () => {
     const body = $('.dialog-body', modal);
@@ -1243,6 +1313,7 @@ function regionData(id) {
 }
 
 function replacementControl(trigger) {
+  if (trigger?.href) return [...workspace.querySelectorAll('a')].find(link => link.href === trigger.href);
   return [...document.querySelectorAll('#tools [data-action], main [data-action]')]
     .find(control => control.dataset.action === trigger?.dataset.action && control.dataset.id === trigger?.dataset.id);
 }
@@ -1274,7 +1345,7 @@ function dispatch(control) {
     case 'photo-select-cancel': return setPhotoSelection(undefined);
     case 'photo-select-all': return selectAllPhotos();
     case 'photo-delete': return confirmPhotoDeletion();
-    case 'refresh': return run(control, refreshWorkspace);
+    case 'subjects-retry': return run(control, () => loadSubjects($('.subjects', workspace)));
     case 'photo-retry':
       photoCatalog.failed.clear();
       $('.photo-grid', workspace)?.focus({ preventScroll: true });

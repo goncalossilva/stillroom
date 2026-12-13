@@ -30,7 +30,7 @@ pub(super) fn delete(path: &Path, ids: &Value) -> StoreResult<Value> {
             [ids.to_string()],
         )?;
         if count != selected.len() {
-            return Err("The selection changed. Refresh the library and try again.".into());
+            return Err("The selection changed. Select the photos again.".into());
         }
         let mut files = Vec::new();
         for id in selected {

@@ -5,6 +5,7 @@ use axum::body::Body;
 use axum::extract::Query;
 use axum::http::HeaderMap;
 use laravel::http::middleware::{LimitBody, Timeout};
+use laravel::http::sse::EventStream;
 use laravel::http::{File, Next, middleware};
 use laravel::prelude::{IntoResponse, Json, Params, Request, Response, Router, StatusCode, ToSpan};
 use laravel::stream::StreamExt;
@@ -29,6 +30,7 @@ pub fn public_routes(router: &mut Router) {
 
 pub fn dashboard_routes(api: &mut Router) {
     api.get("/state", state);
+    api.get("/updates", updates);
     api.get("/thumb/{id}", thumb);
     api.get("/photo-ids", photo_ids);
     api.get("/photos", photos);
@@ -107,6 +109,37 @@ async fn state(Query(page): Query<Page>) -> laravel::Result<Response> {
             StatusCode::INTERNAL_SERVER_ERROR,
             "Could not read the catalog",
         ),
+    })
+}
+
+async fn updates() -> EventStream {
+    EventStream::channel(async |events| {
+        let db = laravel::db::default_connection()?;
+        let mut last = None;
+        loop {
+            // Avoid the planner and photo catalog while idle. Send a baseline on
+            // every connection so a tab can catch up after sleeping or reconnecting.
+            let current = db
+                .query(
+                    "SELECT library_revision, frame_revision,
+                    CASE WHEN EXISTS(SELECT 1 FROM jobs WHERE queue='analysis') THEN
+                        (SELECT count(*) FROM photos WHERE available AND embedding IS NULL)
+                    END FROM config WHERE id=1",
+                )
+                .select_one_as::<(i64, i64, Option<i64>)>()
+                .await?;
+            if let Some((library, frames, pending)) = current
+                && current != last
+            {
+                events
+                    .send(Json(
+                        json!({"library":library,"frames":frames,"pending":pending}),
+                    ))
+                    .await?;
+                last = current;
+            }
+            laravel::task::sleep(2.seconds()).await;
+        }
     })
 }
 

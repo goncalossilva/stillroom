@@ -13,28 +13,38 @@ function sameName(a, b) {
 }
 
 async function loadSubjects(root) {
-  const id = location.hash.split('/')[2];
+  const loading = root.firstElementChild;
   try {
-    const [groups, detail] = await Promise.all([api('subjects'), id && api(`subjects/${id}`)]);
-    if (!root.isConnected) return;
-    if (!groups.length) {
-      root.innerHTML = empty('No subjects yet', 'People and cats will appear here as photos are analyzed.', link('Go to photos', '#library', 'arrow'));
-      return;
-    }
-    if (!id) {
-      showSubjectGallery(root, groups);
-      return;
-    }
-    const group = groups.find(g => g.key === detail.key);
-    if (!group || detail.members.length !== group.count) throw new Error('This group changed. Open it again from Subjects.');
-    showSubject(root, groups, group, detail);
+    const subjects = await fetchSubjects();
+    if (loading.isConnected) showSubjects(root, subjects);
   } catch (error) {
-    root.innerHTML = empty('Could not open subjects', html(error.message), id ? link('All subjects', '#library/subjects') : button('Try again', 'refresh'));
+    if (!loading.isConnected) return;
+    root.innerHTML = empty('Could not open subjects', html(error.message), location.hash.split('/')[2] ? link('All subjects', '#library/subjects') : button('Try again', 'subjects-retry'));
+  }
+}
+
+async function fetchSubjects() {
+  const id = location.hash.split('/')[2];
+  const [groups, detail] = await Promise.all([api('subjects'), id && api(`subjects/${id}`)]);
+  const group = detail && groups.find(g => g.key === detail.key);
+  if (detail && group?.count !== detail.members.length) throw new Error('This group changed. Open it again from Subjects.');
+  return { groups, group, detail };
+}
+
+function showSubjects(root, { groups, group, detail }) {
+  if (!groups.length) {
+    root.innerHTML = empty('No subjects yet', 'People and cats will appear here as photos are analyzed.', link('Go to photos', '#library', 'arrow'));
+  } else if (detail) {
+    showSubject(root, groups, group, detail);
+  } else {
+    showSubjectGallery(root, groups);
   }
 }
 
 function showSubjectGallery(root, groups) {
   const pairs = recommendedMerges(groups);
+  const current = $('.recommended-merge', root)?.dataset.pair;
+  const expanded = $('details', root)?.open;
   const compact = { compact: true };
   root.innerHTML = `${pairs.length ? `<section class="recommended-merge" aria-labelledby="recommended-merge-title">
     <div class="recommended-pair" aria-live="polite" aria-atomic="true"></div>
@@ -42,13 +52,17 @@ function showSubjectGallery(root, groups) {
       ${button('Keep separate', 'recommended-separate', compact)}
       ${pairs.length > 1 ? button('Skip', 'recommended-skip', compact) : ''}</div>
   </section>` : ''}${subjectGallery(groups)}`;
+  const singles = $('details', root);
+  if (singles && expanded != null) singles.open = expanded;
   if (!pairs.length) return;
 
   const card = $('.recommended-merge', root);
   const preview = $('.recommended-pair', card);
-  let index = 0;
+  const pairKey = pair => pair.map(g => g.key).sort().join(' ');
+  let index = Math.max(0, pairs.findIndex(pair => pairKey(pair) === current));
   const showPair = () => {
     const pair = pairs[index];
+    card.dataset.pair = pairKey(pair);
     preview.innerHTML = `<div><p class="caption">Suggested merge${pairs.length > 1 ? ` · ${index + 1} of ${pairs.length}` : ''}</p>
       <h2 id="recommended-merge-title">${matchQuestion(pair[0])}</h2></div>
       <div class="recommended-portraits">${pair.map(group => `<div>${portraitImage(group.cover)}<p class="help">${appearances(group.count)}</p></div>`).join('')}</div>`;
@@ -173,6 +187,7 @@ function exampleHint(kind, count) {
 
 function showSubject(root, groups, group, detail) {
   const { members, suggestions } = detail;
+  let crops = $('.members .appearance-grid', root)?.classList.contains('crops') ?? !group.name;
   const others = groups.filter(g => g.kind === group.kind && g.key !== group.key);
   const hint = group.name ? exampleHint(group.kind, group.examples)
     : members.length > 1 ? 'Check the group before naming it. Split off any appearances that don’t belong.'
@@ -188,7 +203,7 @@ function showSubject(root, groups, group, detail) {
       ${button('Select all', 'match-all', compact)}${button('Reject', 'match-reject', compact)}${button('Confirm', 'match-confirm', { compact: true, primary: true })}</div></div>
       ${appearanceGrid(suggestions, true, true)}</section>` : ''}
     <section class="members"><div class="section-head"><h2>${group.name ? 'Confirmed' : 'Appearances'}</h2>
-      ${button(group.name ? 'Show crops' : 'Show photos', 'subject-toggle', compact)}</div>${appearanceGrid(members, !group.name)}</section>`;
+      ${button(crops ? 'Show photos' : 'Show crops', 'subject-toggle', compact)}</div>${appearanceGrid(members, crops)}</section>`;
 
   const edit = (op, fields, message, follow) => saveSubject(group, op, { ids: appearanceIds(members), ...fields }, message, follow);
   $('[data-action="subject-name"]', root).onclick = () => nameSubject(group, others, edit);
@@ -197,7 +212,6 @@ function showSubject(root, groups, group, detail) {
   const split = $('[data-action="subject-split"]', root);
   if (split) split.onclick = () => splitSubject(members, edit);
   const toggle = $('[data-action="subject-toggle"]', root);
-  let crops = !group.name;
   toggle.onclick = () => {
     crops = !crops;
     toggle.textContent = crops ? 'Show photos' : 'Show crops';
@@ -268,7 +282,7 @@ function mergeSubject(group, others, edit) {
 async function confirmMerge(source, group, target, edit) {
   const detail = await api(`subjects/${encodeURIComponent(target.cover.id)}`);
   if (!source.isConnected || !modal.open) return;
-  if (detail.key !== target.key || detail.members.length !== target.count) throw new Error('This subject changed. Refresh and try again.');
+  if (detail.key !== target.key || detail.members.length !== target.count) throw new Error('This group changed. Open it again from Subjects.');
   const name = target.name || group.name;
   const message = group.name && target.name ? `Merge ${html(group.name)} into ${html(name)} across photos and calendar rules.`
     : name ? `Confirm ${html(name)} for ${appearances(group.name ? target.count : group.count)}.` : 'Keep these appearances together as one unnamed subject.';

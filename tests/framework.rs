@@ -1,4 +1,5 @@
 //! Exercise the shipped application and its official worker against one real WAL database.
+use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -138,6 +139,8 @@ fn lan_dashboard_works_without_a_session_and_shares_the_worker_catalog() -> Test
         .call()?;
     assert_eq!(state.status(), 200);
     assert!(!state.headers().contains_key("set-cookie"));
+    let initial: serde_json::Value = state.into_body().read_json()?;
+    assert_eq!(initial["library_revision"], 0);
     let other_site = agent
         .get(format!("{backend}/api/state"))
         .header("host", HOST)
@@ -239,6 +242,18 @@ fn lan_dashboard_works_without_a_session_and_shares_the_worker_catalog() -> Test
         0,
         "successful subprocess must acknowledge the job"
     );
+    // A reconnect must see the completed theme pass even with no photos pending.
+    let stream = agent
+        .get(format!("{backend}/api/updates"))
+        .header("host", HOST)
+        .call()?
+        .into_body();
+    let mut lines = BufReader::new(stream.into_reader()).lines();
+    assert_eq!(lines.next().transpose()?.as_deref(), Some("event: update"));
+    let payload = lines.next().ok_or("missing update")??;
+    let update: serde_json::Value = serde_json::from_str(payload.trim_start_matches("data: "))?;
+    assert_eq!(update["library"], 1);
+    assert!(update["pending"].is_null());
     verify_theme_dispatch(&agent, &backend, &db)?;
     verify_image_origin(&agent, &backend, &db)?;
     Ok(())

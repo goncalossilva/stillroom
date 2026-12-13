@@ -99,16 +99,17 @@ pub fn library(c: &Connection, offset: usize) -> Result<Value, String> {
         [],
         read_rule,
     )?;
-    let settings = c
+    let (settings, library_revision, frame_revision) = c
         .query_row(
-            "SELECT timezone, cadence, times FROM config WHERE id = 1",
+            "SELECT timezone, cadence, times, library_revision, frame_revision FROM config WHERE id = 1",
             [],
             |row| {
-                Ok(json!({
+                let settings = json!({
                     "timezone": row.get::<_, String>(0)?,
                     "cadence": row.get::<_, i64>(1)?,
                     "times": read_json(row, 2)?,
-                }))
+                });
+                Ok((settings, row.get::<_, i64>(3)?, row.get::<_, i64>(4)?))
             },
         )
         .map_err(db_error)?;
@@ -117,6 +118,8 @@ pub fn library(c: &Connection, offset: usize) -> Result<Value, String> {
     catalog["themes"] = Value::Array(themes);
     catalog["rules"] = Value::Array(rules);
     catalog["settings"] = settings;
+    catalog["library_revision"] = json!(library_revision);
+    catalog["frame_revision"] = json!(frame_revision);
     Ok(catalog)
 }
 
@@ -291,7 +294,7 @@ fn review_suggestion(c: &Connection, input: &Value) -> Result<(), String> {
         [id, name], |row| row.get(0),
     ).map_err(db_error)?;
     if !current {
-        return Err("This suggestion changed. Refresh the library and try again.".into());
+        return Err("This suggestion changed. Reopen the photo to review it.".into());
     }
     if input["op"] == "confirm" {
         save_label(c, id, name)

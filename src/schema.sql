@@ -1,8 +1,9 @@
 CREATE TABLE IF NOT EXISTS config (
     id INTEGER PRIMARY KEY CHECK (id = 1),
-    timezone TEXT NOT NULL, cadence INTEGER NOT NULL, times TEXT NOT NULL
+    timezone TEXT NOT NULL, cadence INTEGER NOT NULL, times TEXT NOT NULL,
+    library_revision INTEGER NOT NULL DEFAULT 0, frame_revision INTEGER NOT NULL DEFAULT 0
 );
-INSERT OR IGNORE INTO config VALUES (1, 'Europe/Lisbon', 1, '["09:00"]');
+INSERT OR IGNORE INTO config (id, timezone, cadence, times) VALUES (1, 'Europe/Lisbon', 1, '["09:00"]');
 
 -- The ID is the original upload's SHA-256, independent of its display name.
 CREATE TABLE IF NOT EXISTS photos (
