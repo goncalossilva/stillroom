@@ -6,9 +6,9 @@ use rusqlite::params;
 use serde_json::{Value, json};
 use tempfile::tempdir;
 
-use super::{action, connect, image, init, pull, signal, stamp, state_page, thumb};
+use super::{action, connect, image, init, pull, signal, state_page, thumb};
 use crate::selection::Planner;
-use crate::timestamps::parse;
+use crate::timestamps::{parse, stamp};
 
 type Test = Result<(), Box<dyn Error>>;
 const ORIGIN: &str = "http://192.168.1.10:13536";
@@ -49,10 +49,13 @@ fn actual_pull_reuses_household_preview_and_render_then_records_feedback() -> Te
         frames[0]["preview"]["photo_id"],
         frames[1]["preview"]["photo_id"]
     );
-    let hall = &frames
+    let preview = &frames
         .iter()
         .find(|f| f["id"] == "hall")
-        .ok_or("missing hall")?["preview"]["photo_id"];
+        .ok_or("missing hall")?["preview"];
+    let hall = &preview["photo_id"];
+    assert!(preview["crop"]["h"].as_f64().is_some_and(|h| h < 1.0));
+    connect(&db)?.execute("UPDATE frames SET snapshot=x'1234' WHERE id='hall'", [])?;
     let offer = pull(
         &db,
         ORIGIN,
@@ -84,6 +87,7 @@ fn actual_pull_reuses_household_preview_and_render_then_records_feedback() -> Te
         .and_then(|s| s.strip_prefix(&format!("{ORIGIN}/eink_images/")))
         .ok_or("no image")?;
     assert!(file.ends_with("_L.jpg"));
+    connect(&db)?.execute("INSERT INTO regions(id,photo_id,kind,x,y,w,h,model) VALUES('face',?,'person',.4,.01,.1,.1,'yunet23:v2')", [hall.as_str().ok_or("missing photo")?])?;
     let rendered = image(&db, file)?;
     assert_eq!(::image::image_dimensions(&rendered)?, (24, 36));
     signal(&db, "hall", "retried", true)?;
@@ -101,6 +105,8 @@ fn actual_pull_reuses_household_preview_and_render_then_records_feedback() -> Te
         .ok_or("missing hall")?;
     assert_eq!(&h["history"][0]["photo_id"], hall);
     assert_eq!(h["history"][0]["confirmed"], true);
+    assert_eq!(h["history"][0]["crop"], preview["crop"]);
+    assert_eq!(h["snapshot"], false);
     assert_eq!(h["history"].as_array().map(Vec::len), Some(1));
     assert_eq!(h["battery"], 81);
     action(
@@ -203,6 +209,20 @@ fn empty_cycle_still_has_next_wake_and_stale_paths_cannot_escape() -> Test {
     assert_eq!(r["status"], 204);
     assert_eq!(r["data"]["image_url"], Value::Null);
     assert!(parse(r["data"]["next_cron_time"].as_str().ok_or("no next wake")?)? > Timestamp::now());
+    // A retry after missing the following wake needs a new, future time on both sides.
+    let c = connect(&db)?;
+    c.execute_batch(
+        "UPDATE frames SET next_wake='2020-01-01T00:00:00Z',snapshot=x'1234';
+                     UPDATE deliveries SET next_wake='2020-01-01T00:00:00Z';",
+    )?;
+    let retry = pull(&db, ORIGIN, "frame", "wire", "pull", None, None)?;
+    signal(&db, "frame", "pull", true)?;
+    let state = state_page(&db, 0)?;
+    assert_eq!(
+        state["frames"][0]["next_wake"],
+        retry["data"]["next_cron_time"]
+    );
+    assert_eq!(state["frames"][0]["snapshot"], true);
     assert!(image(&db, "../secret").is_err());
     Ok(())
 }

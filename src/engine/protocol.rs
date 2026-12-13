@@ -128,14 +128,22 @@ fn record_pull(
         params![frame, pull_id, slot],
     )?;
     let (filename, next): (Option<String>, String) = tx.query_row(
-        "SELECT CASE WHEN p.available AND NOT p.excluded AND d.expires_at>? THEN d.filename END,d.next_wake
-         FROM deliveries d LEFT JOIN photos p ON p.id=d.photo_id WHERE d.frame_id=? AND d.slot=?",
+        "SELECT CASE WHEN p.available AND NOT p.excluded AND d.expires_at>? THEN d.filename END,f.next_wake
+         FROM deliveries d JOIN frames f ON f.id=d.frame_id LEFT JOIN photos p ON p.id=d.photo_id
+         WHERE d.frame_id=? AND d.slot=?",
         params![stamp(now),frame,slot], |r| Ok((r.get(0)?,r.get(1)?)),
     )?;
     let next = if parse(&next)? > now {
         next
     } else {
-        stamp(Planner::new(&tx)?.next(&frame, now)?)
+        // A retry can outlive the original next wake. Report the same replacement
+        // on the dashboard as on the wire, without issuing a second offer.
+        let next = stamp(Planner::new(&tx)?.next(&frame, now)?);
+        tx.execute(
+            "UPDATE frames SET next_wake=? WHERE id=?",
+            params![next, frame],
+        )?;
+        next
     };
     tx.commit()?;
     let _ = prune(db, &c, now);
@@ -143,16 +151,17 @@ fn record_pull(
 }
 
 pub fn signal(db: &Path, token: &str, pull_id: &str, success: bool) -> Result<Value> {
-    let c = connect(db).map_err(message)?;
-    let n = c.execute(
-        "UPDATE deliveries SET confirmed=CASE WHEN confirmed=1 THEN 1 ELSE ? END WHERE (frame_id,slot) IN
-         (SELECT r.frame_id,r.slot FROM receipts r JOIN frames f ON r.frame_id=f.id WHERE f.token=? AND r.pull_id=?)",
-        params![success,token,pull_id],
-    ).map_err(message)?;
-    if n == 0 {
-        return Err("Unknown receipt".into());
-    }
-    Ok(json!({"status":200,"message":"Feedback recorded"}))
+    super::transact(db, |tx| {
+        let displayed: bool = tx.query_row(
+            "UPDATE deliveries SET confirmed=CASE WHEN confirmed=1 THEN 1 ELSE ? END WHERE (frame_id,slot) IN
+             (SELECT r.frame_id,r.slot FROM receipts r JOIN frames f ON r.frame_id=f.id WHERE f.token=? AND r.pull_id=?)
+             RETURNING confirmed=1 AND photo_id IS NOT NULL",
+            params![success,token,pull_id], |r| r.get(0),
+        ).optional()?.ok_or("Unknown receipt")?;
+        tx.execute("UPDATE frames SET last_seen=?, snapshot=CASE WHEN ? THEN NULL ELSE snapshot END WHERE token=?",
+            params![stamp(Timestamp::now()), displayed, token])?;
+        Ok(json!({"status":200,"message":"Feedback recorded"}))
+    }).map_err(message)
 }
 
 pub fn image(db: &Path, filename: &str) -> Result<PathBuf> {

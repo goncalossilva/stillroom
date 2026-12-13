@@ -32,6 +32,7 @@ pub fn dashboard_routes(api: &mut Router) {
     api.get("/state", state);
     api.get("/updates", updates);
     api.get("/thumb/{id}", thumb);
+    api.get("/frames/{id}/snapshot", snapshot);
     api.get("/photo-ids", photo_ids);
     api.get("/photos", photos);
     api.get("/photos/{id}", photo);
@@ -351,6 +352,15 @@ async fn image(Params(name): Params<String>) -> laravel::Result<Response> {
     })
     .await?;
     Ok(jpeg(path))
+}
+
+async fn snapshot(Params(id): Params<String>) -> laravel::Result<Response> {
+    let image =
+        laravel::task::spawn_blocking(move || engine::snapshot(&database_path(), &id)).await?;
+    Ok(match image {
+        Ok(bytes) => bytes.with_header("content-type", "image/jpeg"),
+        Err(_) => failure(StatusCode::NOT_FOUND, "Image not available"),
+    })
 }
 
 async fn thumb(Params(id): Params<String>) -> laravel::Result<Response> {

@@ -57,6 +57,9 @@ fn identity_is_serial_not_address_or_name() -> TestResult {
     assert_eq!(b.host, "192.168.10.7");
     assert_eq!(name, "Living Room Canvas");
     assert_eq!((a.width, a.height), (480, 800));
+    assert_eq!(a.battery, Some(85));
+    assert_eq!(a.version.as_deref(), Some("1.0.0"));
+    assert_eq!(a.image.as_deref(), Some("/gallerys/default/f1.jpg"));
     Ok(())
 }
 
@@ -92,6 +95,58 @@ fn fallback_dimensions_and_vendor_signature() -> TestResult {
                 .is_err()
         );
     }
+    Ok(())
+}
+
+#[test]
+fn optional_telemetry_and_gallery_paths_are_checked_independently() -> TestResult {
+    let mut info: Value = serde_json::from_str(DEVICE_FIXTURE)?;
+    info["battery"] = json!(0);
+    info["version"] = json!({ "malformed": true });
+    let ip = Ipv4Addr::new(192, 168, 0, 7);
+    let (panel, _) = serde_json::from_value::<DeviceInfo>(info.clone())?.verify(ip)?;
+    assert_eq!(panel.battery, Some(0));
+    assert_eq!(panel.version, None);
+    info["battery"] = json!(101);
+    for bad_path in [
+        "http://192.168.0.7/gallerys/default/f1.jpg",
+        "//192.168.0.7/gallerys/default/f1.jpg",
+        "/gallerys/../f1.jpg",
+        "/gallerys/%2e%2e/f1.jpg",
+        "/gallerys/default/f1.jpg?token=example",
+        "/gallerys/default/private/f1.jpg",
+    ] {
+        info["image"] = json!(bad_path);
+        let (panel, _) = serde_json::from_value::<DeviceInfo>(info.clone())?.verify(ip)?;
+        assert_eq!(panel.battery, None);
+        assert_eq!(panel.image, None);
+    }
+    Ok(())
+}
+
+#[test]
+fn landscape_preview_is_small_rotated_and_stripped() -> TestResult {
+    let stored = image::GrayImage::from_fn(400, 800, |x, _| {
+        image::Luma([if x < 200 { 32 } else { 224 }])
+    });
+    let mut jpeg = Vec::new();
+    JpegEncoder::new(&mut jpeg).encode_image(&stored)?;
+    jpeg.splice(2..2, b"\xff\xfe\x00\x0csample-tag".iter().copied());
+    let preview = preview_jpeg(jpeg, true).ok_or("expected landscape preview")?;
+    assert!(!preview.windows(10).any(|window| window == b"sample-tag"));
+    let image = image::load_from_memory(&preview)?.into_luma8();
+    assert_eq!(image.dimensions(), (512, 256));
+    assert!(image.get_pixel(256, 20)[0] > 200);
+    assert!(image.get_pixel(256, 236)[0] < 55);
+    Ok(())
+}
+
+#[test]
+fn preview_rejects_jpeg_wider_than_supported_panels() -> TestResult {
+    let too_wide = image::GrayImage::new(MAX_PANEL_DIMENSION + 1, 8);
+    let mut jpeg = Vec::new();
+    JpegEncoder::new(&mut jpeg).encode_image(&too_wide)?;
+    assert!(preview_jpeg(jpeg, false).is_none());
     Ok(())
 }
 

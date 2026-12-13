@@ -2,15 +2,14 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use jiff::{SignedDuration, Timestamp};
-use rusqlite::{Connection, Transaction, TransactionBehavior, params};
-
+use jiff::Timestamp;
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 use serde_json::{Value, json};
-use uuid::Uuid;
 
-use crate::timestamps::stamp;
 use crate::{catalog, device, selection};
 
+mod frames;
+pub use frames::snapshot;
 mod photos;
 pub use photos::photo_ids;
 mod protocol;
@@ -50,7 +49,8 @@ fn init_catalog(path: &Path) -> rusqlite::Result<()> {
 pub fn action(path: &Path, origin: &str, input: &Value) -> Result<Value> {
     match input["op"].as_str() {
         Some("discover") => return device::discover(),
-        Some("frame_add") => return add_frame(path, origin, input),
+        Some("frame_add") => return frames::add(path, origin, input).map_err(message),
+        Some("frame_sync") => return frames::sync(path, input).map_err(message),
         Some("photo_delete") => return photos::delete(path, &input["ids"]).map_err(message),
         _ => {}
     }
@@ -71,29 +71,6 @@ pub fn edit_subject(path: &Path, input: &Value) -> Result<()> {
     .map_err(message)
 }
 
-fn add_frame(path: &Path, origin: &str, input: &Value) -> Result<Value> {
-    let host = catalog::text(input, "host", 128)?;
-    let (name, orientation) = catalog::frame_details(input)?;
-    let panel = device::probe(host)?;
-    let token = Uuid::new_v4().simple().to_string();
-    let wake = stamp(Timestamp::now() + SignedDuration::from_mins(1));
-    // Persist credentials before contacting the frame, so an interrupted request can be retried.
-    let token: String = transact(path, |tx| {
-        tx.execute(
-            "INSERT INTO frames(id,name,host,orientation,width,height,token,next_wake) VALUES(?,?,?,?,?,?,?,?)
-             ON CONFLICT(id) DO UPDATE SET host=excluded.host, name=excluded.name, width=excluded.width,
-             height=excluded.height, orientation=excluded.orientation, next_wake=excluded.next_wake",
-            params![panel.id,name,panel.host,orientation,panel.width,panel.height,token,wake],
-        )?;
-        let token = tx.query_row("SELECT token FROM frames WHERE id=?", [&panel.id], |r| r.get(0))?;
-        tx.execute("DELETE FROM plans", [])?;
-        Ok(token)
-    }).map_err(message)?;
-    device::provision_verified(&panel.host, &panel.id, origin, &token, &wake)
-        .map_err(|why| format!("Frame saved but not armed; wake it and add it again. {why}"))?;
-    Ok(json!({"ok":true,"id":panel.id}))
-}
-
 /// Scrolling and reviewing subjects should not take the planner's writer lock.
 pub fn read_library(path: &Path, read: impl FnOnce(&Connection) -> Result<Value>) -> Result<Value> {
     let mut c = connect(path).map_err(message)?;
@@ -105,39 +82,10 @@ pub fn state_page(path: &Path, offset: usize) -> Result<Value> {
     transact(path, |tx| {
         selection::Planner::new(tx)?.ensure_plans(Timestamp::now())?;
         let mut state = catalog::library(tx, offset)?;
-        state["frames"] = Value::Array(frame_list(tx)?);
+        state["frames"] = Value::Array(frames::list(tx)?);
         Ok(state)
     })
     .map_err(message)
-}
-
-fn frame_list(c: &Connection) -> rusqlite::Result<Vec<Value>> {
-    let mut query = c.prepare(
-        "SELECT f.id,f.name,f.host,f.orientation,f.width,f.height,f.battery,f.last_seen,f.next_wake,p.photo_id,p.reason
-         FROM frames f JOIN plans p ON p.frame_id=f.id ORDER BY f.name,f.id"
-    )?;
-    let mut history = c.prepare(
-        "SELECT CASE WHEN p.available THEN d.photo_id END, d.offered_at, d.confirmed
-         FROM deliveries d JOIN photos p ON p.id=d.photo_id
-         WHERE d.rowid IN (SELECT rowid FROM deliveries WHERE frame_id=?1 AND photo_id IS NOT NULL
-                         ORDER BY offered_at DESC,rowid DESC LIMIT 8)
-            OR d.rowid = (SELECT rowid FROM deliveries WHERE frame_id=?1 AND photo_id IS NOT NULL AND confirmed=1
-                        ORDER BY offered_at DESC,rowid DESC LIMIT 1)
-         ORDER BY d.offered_at DESC,d.rowid DESC"
-    )?;
-    query.query_map([], |r| {
-        let id: String = r.get(0)?;
-        let history = history.query_map([&id], |entry| Ok(json!({
-            "photo_id": entry.get::<_,Option<String>>(0)?, "offered_at": entry.get::<_,String>(1)?,
-            "confirmed": entry.get::<_,Option<bool>>(2)?
-        })))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(json!({
-            "id": id, "name": r.get::<_,String>(1)?, "host": r.get::<_,String>(2)?,
-            "orientation": r.get::<_,String>(3)?, "width": r.get::<_,u32>(4)?, "height": r.get::<_,u32>(5)?,
-            "battery": r.get::<_,Option<u8>>(6)?, "last_seen": r.get::<_,Option<String>>(7)?, "next_wake":r.get::<_,String>(8)?,
-            "preview": {"photo_id": r.get::<_,Option<String>>(9)?, "reason": r.get::<_,String>(10)?}, "history": history
-        }))
-    })?.collect()
 }
 
 pub fn thumb(path: &Path, id: &str) -> Result<PathBuf> {

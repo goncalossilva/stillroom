@@ -12,16 +12,20 @@ mod tests;
 pub(crate) use rendition::{CropRect, CropSubject, cover_crop, render};
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Cursor;
 use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use image::codecs::jpeg::JpegEncoder;
+use image::{ImageFormat, ImageReader, Limits};
 use jiff::Timestamp;
 use mdns_sd::{ServiceDaemon, ServiceEvent};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ureq::Agent;
-use ureq::http::Response;
+use ureq::http::{Response, StatusCode};
+use url::Url;
 
 const DEVICE_INFO: &str = "/deviceInfo";
 const PULL_SETTINGS: &str = "/upstream/pull_settings";
@@ -31,8 +35,10 @@ const BROWSE_TIME: Duration = Duration::from_secs(5);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_CANDIDATES: usize = 25;
 const MAX_DEVICE_JSON: u64 = 32 * 1024;
+const MAX_JPEG: u64 = 16 * 1024 * 1024;
 const DEFAULT_PANEL_SIZE: (u32, u32) = (1200, 1600);
 const MAX_PANEL_DIMENSION: u32 = 4096;
+const PREVIEW_SIZE: u32 = 512;
 
 #[derive(Debug)]
 pub struct Panel {
@@ -41,6 +47,10 @@ pub struct Panel {
     pub width: u32,
     pub height: u32,
     pub host: String,
+    pub battery: Option<u8>,
+    pub version: Option<String>,
+    /// A device-local JPEG path, never an upstream URL.
+    pub image: Option<String>,
 }
 
 /// Browse DNS-SD, then return only candidates verified by their local API.
@@ -82,6 +92,42 @@ pub fn discover() -> Result<Value, String> {
 /// Verify a manually entered frame address. Call from a blocking worker.
 pub fn probe(host: &str) -> Result<Panel, String> {
     verify_at(&device_agent(), endpoint(host)?).map(|(panel, _)| panel)
+}
+
+/// A DHCP lease can change while a frame is asleep.
+pub fn verified_panel(host: &str, expected_serial: &str) -> Result<Panel, String> {
+    verify_serial(&device_agent(), endpoint(host)?, expected_serial)
+}
+
+/// Best-effort dashboard JPEG from the verified frame's local gallery. Call from a blocking worker.
+pub fn current_image(panel: &Panel) -> Option<Vec<u8>> {
+    let (gallery, name) = local_gallery_image(panel.image.as_deref()?)?;
+    if matches!(name, "stillroom_P.jpg" | "stillroom_L.jpg") {
+        // Never import a second copy of a Show now upload, even after library deletion.
+        return None;
+    }
+    let addr = endpoint(&panel.host).ok()?;
+    let mut url = Url::parse(&format!("http://{addr}")).ok()?;
+    url.path_segments_mut()
+        .ok()?
+        .extend(["gallerys", gallery, name]);
+    let mut response = device_agent()
+        .get(url.as_str())
+        .config()
+        .timeout_global(Some(Duration::from_secs(8)))
+        .build()
+        .call()
+        .ok()?;
+    if response.status() != StatusCode::OK {
+        return None;
+    }
+    let bytes = response
+        .body_mut()
+        .with_config()
+        .limit(MAX_JPEG)
+        .read_to_vec()
+        .ok()?;
+    preview_jpeg(bytes, name.ends_with("_L.jpg"))
 }
 
 /// Configure an awake frame after confirming that its serial matches the approved device.
@@ -167,10 +213,7 @@ fn provision_at(
 ) -> Result<(), String> {
     let settings = PullSettings::new(origin, token, first_wake)?;
     let agent = device_agent();
-    let (panel, _) = verify_at(&agent, endpoint)?;
-    if expected_serial != panel.id {
-        return Err("The serial at this address changed; verify the frame again".into());
-    }
+    verify_serial(&agent, endpoint, expected_serial)?;
     let response = agent
         .put(format!("http://{endpoint}{PULL_SETTINGS}"))
         .send_json(&settings);
@@ -179,6 +222,60 @@ fn provision_at(
         return Err("The frame did not enable scheduled pulling".into());
     }
     Ok(())
+}
+
+fn verify_serial(
+    agent: &Agent,
+    addr: SocketAddrV4,
+    expected_serial: &str,
+) -> Result<Panel, String> {
+    let (panel, _) = verify_at(agent, addr)?;
+    if expected_serial != panel.id {
+        return Err("The serial at this address changed; verify the frame again".into());
+    }
+    Ok(panel)
+}
+
+fn local_gallery_image(path: &str) -> Option<(&str, &str)> {
+    let (gallery, file) = path.strip_prefix("/gallerys/")?.split_once('/')?;
+    if path.len() > 1024
+        || [gallery, file].into_iter().any(|segment| {
+            segment.trim().is_empty()
+                || matches!(segment, "." | "..")
+                || segment
+                    .chars()
+                    .any(|c| c.is_control() || matches!(c, '/' | '\\' | '%' | '?' | '#'))
+        })
+    {
+        return None;
+    }
+    let (stem, ext) = file.rsplit_once('.')?;
+    (!stem.is_empty() && (ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg")))
+        .then_some((gallery, file))
+}
+
+fn preview_jpeg(bytes: Vec<u8>, landscape: bool) -> Option<Vec<u8>> {
+    if !bytes.ends_with(&[0xff, 0xd9]) {
+        return None;
+    }
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Jpeg);
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_PANEL_DIMENSION);
+    limits.max_image_height = Some(MAX_PANEL_DIMENSION);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let thumbnail = reader.decode().ok()?.thumbnail(PREVIEW_SIZE, PREVIEW_SIZE);
+    let thumbnail = if landscape {
+        // The frame displays _L.jpg by rotating the clockwise-stored pixels back.
+        thumbnail.rotate270()
+    } else {
+        thumbnail
+    };
+    let mut preview = Vec::new();
+    JpegEncoder::new(&mut preview)
+        .encode_image(&thumbnail.into_rgb8())
+        .ok()?;
+    Some(preview)
 }
 
 fn device_json<T: serde::de::DeserializeOwned>(
@@ -213,6 +310,12 @@ struct DeviceInfo {
     name: Option<String>,
     width: Option<u32>,
     height: Option<u32>,
+    #[serde(default)]
+    battery: Value,
+    #[serde(default)]
+    version: Value,
+    #[serde(default)]
+    image: Value,
 }
 
 impl DeviceInfo {
@@ -235,12 +338,31 @@ impl DeviceInfo {
         if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
             name = format!("BLOOMIN8 Canvas ({serial})");
         }
+        let battery = self
+            .battery
+            .as_u64()
+            .and_then(|pct| u8::try_from(pct).ok())
+            .filter(|&pct| pct <= 100);
+        let version = self
+            .version
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
+            .map(str::to_owned);
+        let image = self
+            .image
+            .as_str()
+            .filter(|path| local_gallery_image(path).is_some())
+            .map(str::to_owned);
         Ok((
             Panel {
                 id: serial.to_owned(),
                 width,
                 height,
                 host: ip.to_string(),
+                battery,
+                version,
+                image,
             },
             name,
         ))

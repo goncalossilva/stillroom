@@ -626,7 +626,7 @@ fn rows<T>(
         .map_err(db_error)
 }
 
-fn read_json(row: &Row<'_>, index: usize) -> rusqlite::Result<Value> {
+pub(crate) fn read_json(row: &Row<'_>, index: usize) -> rusqlite::Result<Value> {
     row.get::<_, Option<String>>(index)?
         .map_or(Ok(Value::Null), |raw| {
             serde_json::from_str(&raw).map_err(|error| {
