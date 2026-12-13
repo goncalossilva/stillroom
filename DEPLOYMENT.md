@@ -11,11 +11,13 @@ Use one origin for the dashboard, frame callbacks and image URLs. To use `APP_UR
 3. If frames are on a separate network, allow their reserved addresses to reach **only** `GET /eink_*` on this host: `/eink_pull`, `/eink_signal` and `/eink_images/*`. Keep the dashboard and `/api/*` restricted to trusted clients. Preserve paths and `X-Access-Token`, without redirects. The [Canvas protocol](https://github.com/ARPOBOT-BLOOMIN8/eink_canvas_home_assistant_component/blob/main/docs/Schedule_Pull_API.md#54-static-file-http-server-requirements) requires a direct `200` for images, `Content-Type: image/jpeg`, accurate `Content-Length`, no compression and no chunked transfer.
 4. Allow request bodies up to 256 MiB on `/api/photos` and enough time for the upload and image processing.
 
+Registration, **Sync now** and **Show now** also require the server to reach the awake frame on TCP port 80. If its IP changes, register it again at the new address. Stillroom identifies the frame by serial number, not by IP.
+
 Each frame receives its own token at registration. If `APP_URL` changes, recreate the web container and re-register each frame while it’s awake. Changing only the proxy’s backend address doesn’t require re-registration.
 
 ## Photo storage
 
-The only volume is mounted at `/data`. It holds the SQLite catalog, frame tokens, reviews, delivery history, embeddings and JPEGs. For each uploaded photo, Stillroom saves a verified, normalized JPEG (longest edge at most 2560 pixels) and a thumbnail, named by the SHA-256 of the original bytes. It does not keep the original file. Treat `/data` and its backups as private, and keep originals backed up separately.
+The only volume is mounted at `/data`. It holds the SQLite catalog, frame tokens, reviews, delivery history, embeddings and JPEGs. For each uploaded photo, Stillroom saves a verified, normalized JPEG (longest edge at most 2560 pixels) and a thumbnail, named by the SHA-256 of the original bytes. It does not keep the original file. A frame’s initial gallery thumbnail is stored in SQLite until its first confirmed display. **Show now** uploads a JPEG to the frame’s own default gallery; deleting a photo in Stillroom does not delete copies on a device. Treat `/data` and its backups as private, and keep originals backed up separately.
 
 The Library sends each file as the raw body of `POST /api/photos` with `Content-Type: application/octet-stream`. The `Origin` header must match `APP_URL`, as for other dashboard actions. The optional `X-Photo-Name` header uses `encodeURIComponent(file.name)`. A successful upload returns JSON with `status` (`added` or `duplicate`) and `id` (the SHA-256 digest); invalid images return HTTP `422`.
 

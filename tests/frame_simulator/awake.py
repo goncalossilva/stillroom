@@ -6,6 +6,8 @@ import os
 import socket
 import time
 from datetime import UTC, datetime
+from email import policy
+from email.parser import BytesParser
 from hashlib import sha256
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -26,7 +28,9 @@ PHOTO = Path("/fixture/astronaut.jpg")
 
 class Canvas(BaseHTTPRequestHandler):
     info_requests = 0
+    snapshots = 0
     settings = None
+    upload = None
 
     def reply(self, body):
         data = json.dumps(body).encode()
@@ -37,6 +41,15 @@ class Canvas(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        if self.path == "/gallerys/default/start_P.jpg":
+            Canvas.snapshots += 1
+            data = PHOTO.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if self.path != "/deviceInfo":
             return self.send_error(404)
         Canvas.info_requests += 1
@@ -47,12 +60,26 @@ class Canvas(BaseHTTPRequestHandler):
                 "ms_code": "ARPO",
                 "type": "warptrek",
                 "bt_mac": "020000000001",
-                "battery": 84,
+                "battery": 16,
+                "version": "1.2.3",
+                "image": "/gallerys/default/start_P.jpg",
                 "width": HEIGHT,
                 "height": WIDTH,
                 "screen_model": "EL073TF1",
             }
         )
+
+    def do_POST(self):
+        assert self.path == "/upload?show_now=1&gallery=default&filename=stillroom_L.jpg"
+        assert "Transfer-Encoding" not in self.headers
+        headers = f'Content-Type: {self.headers["Content-Type"]}\r\n\r\n'.encode()
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        message = BytesParser(policy=policy.default).parsebytes(headers + body)
+        (part,) = message.iter_parts()
+        assert part.get_param("name", header="Content-Disposition") == "image"
+        assert part.get_filename() == "stillroom_L.jpg" and part.get_content_type() == "image/jpeg"
+        Canvas.upload = part.get_payload(decode=True)
+        self.reply({"status": 100, "path": "/gallerys/default/"})
 
     def do_PUT(self):
         if self.path != "/upstream/pull_settings":
@@ -115,7 +142,7 @@ def jpeg_sof(data):
     raise AssertionError("missing JPEG Start of Frame")
 
 
-def check_rendition(url):
+def check_rendition(url, crop):
     parsed = urlsplit(url)
     assert f"{parsed.scheme}://{parsed.netloc}" == ORIGIN, url
     assert parsed.path.startswith("/eink_images/") and parsed.path.endswith("_L.jpg"), url
@@ -131,14 +158,16 @@ def check_rendition(url):
         # Undo the wire rotation as the frame would. Compare against the actual source's
         # landscape projection, allowing JPEG/resampling error but not a reversed rotation.
         displayed = encoded.transpose(Image.Transpose.ROTATE_90)
-        expected = ImageOps.pad(
-            ImageOps.exif_transpose(original).convert("RGB"),
-            (HEIGHT, WIDTH),
-            color="white",
-        )
+        source = ImageOps.exif_transpose(original).convert("RGB")
+        x, y, w, h = (crop[k] for k in ("x", "y", "w", "h"))
+        assert abs(w * source.width / (h * source.height) - HEIGHT / WIDTH) < 0.001
+        expected = source.crop(
+            (x * source.width, y * source.height, (x + w) * source.width, (y + h) * source.height)
+        ).resize((HEIGHT, WIDTH))
         diff = ImageChops.difference(displayed.resize((32, 32)), expected.resize((32, 32)))
         mean = ImageStat.Stat(diff).mean
         assert max(mean) < 4, mean
+    assert data == Canvas.upload, "Preview, Show now and the scheduled pull must use the same crop"
     print(
         f"GET {parsed.path}: direct HTTP 200; Content-Type: image/jpeg; "
         f"Content-Length: {len(data)}; no transfer/content encoding; "
@@ -188,6 +217,29 @@ def run_flow(ip):
     cron = datetime.fromisoformat(slot)
     assert slot.endswith("Z") and cron > datetime.now(UTC), slot
     print(f"Dashboard verified simulated frame at {ip}:80 twice and armed {slot}")
+    snapshot = f"/api/frames/{SERIAL}/snapshot"
+    (frame,) = state()["frames"]
+    assert frame["battery"] == 16 and frame["version"] == "1.2.3" and frame["snapshot"]
+    headers, data = request(snapshot)
+    assert headers["Content-Type"] == "image/jpeg" and jpeg_sof(data) == 0xC0
+    request("/api/action", body={"op": "frame_sync", "id": SERIAL}, headers={"Origin": ORIGIN})
+    assert Canvas.snapshots == 1 and Canvas.settings == settings
+    wait_for(lambda: state()["photos"][0]["analyzed"], 100, "worker did not finish")
+    (frame,) = state()["frames"]
+    crop = frame["preview"]["crop"]
+    show = {
+        "op": "frame_show", "id": SERIAL, "photo_id": photo_id, "orientation": "landscape",
+        "next_wake": slot, "crop": crop,
+    }
+    stale = {**show, "crop": {**crop, "h": 0}}
+    request("/api/action", body=stale, headers={"Origin": ORIGIN}, status=409)
+    assert Canvas.upload is None
+    request("/api/action", body=show, headers={"Origin": ORIGIN})
+    (frame,) = state()["frames"]
+    (upload,) = frame["history"]
+    assert Canvas.upload and upload["immediate"] and upload["confirmed"] is None
+    assert frame["next_wake"] == slot and frame["snapshot"] and Canvas.settings == settings
+    print("Initial picture synced once. Show now uploaded without confirming or changing the wake.")
     wait_for(lambda: datetime.now(UTC) >= cron, 75, "scheduled wake did not arrive")
 
     access = {"X-Access-Token": settings["token"]}
@@ -209,7 +261,7 @@ def run_flow(ip):
     assert (first["status"], first["type"]) == (200, "SHOW"), first
     next_wake = first["data"]["next_cron_time"]
     assert next_wake.endswith("Z") and datetime.fromisoformat(next_wake) > cron, next_wake
-    check_rendition(first["data"]["image_url"])
+    check_rendition(first["data"]["image_url"], crop)
 
     retry_id = str(uuid4())
     retry = json.loads(request(pull_path(retry_id, 83), headers=access)[1])
@@ -221,8 +273,10 @@ def run_flow(ip):
     assert json.loads(ack)["status"] == 200, ack
     (frame,) = state()["frames"]
     assert frame["id"] == SERIAL and frame["battery"] == 83 and frame["next_wake"] == next_wake
-    (delivery,) = frame["history"]
+    delivery, previous = frame["history"]
     assert delivery["confirmed"] is True and delivery["photo_id"] == photo_id, delivery
+    assert previous == upload and not frame["snapshot"]
+    request(snapshot, status=404)
     print(
         "Same slot with a new UUID returned the same JPEG URL and wake time; "
         "ack via retry UUID confirmed exactly one dashboard delivery"

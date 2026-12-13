@@ -1,11 +1,13 @@
 use std::path::Path;
+use std::sync::Mutex;
 
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Result, StoreResult, connect, message, protocol::photo_crop, transact};
+use super::{Result, StoreResult, connect, derived, message, protocol::photo_crop, transact};
+use crate::selection::Planner;
 use crate::timestamps::stamp;
 use crate::{catalog, device};
 
@@ -132,4 +134,101 @@ fn save_status(
         return Err("The frame address changed. Open the frame again.".into());
     }
     Ok(())
+}
+
+pub(super) fn show(path: &Path, input: &Value) -> StoreResult<Value> {
+    // Two tabs must not send competing uploads to the same gallery file.
+    static SENDING: Mutex<()> = Mutex::new(());
+    let _sending = SENDING
+        .try_lock()
+        .map_err(|_| "A photo is already being sent. Try again shortly.")?;
+    let id = catalog::text(input, "id", 128)?;
+    let photo = catalog::text(input, "photo_id", 128)?;
+    let pick = transact(path, |tx| preview(tx, id, photo, input))?;
+    let temporary = tempfile::tempdir()?;
+    let filename = if pick.orientation == "portrait" {
+        "photo_P.jpg"
+    } else {
+        "photo_L.jpg"
+    };
+    let out = temporary.path().join(filename);
+    device::render(
+        &derived(path, "sources", &pick.source)?,
+        &out,
+        pick.width,
+        pick.height,
+        &pick.orientation,
+        pick.crop,
+    )?;
+    let panel = device::verified_panel(&pick.host, id)?;
+    // Rendering and probing take time. Recheck the reviewed proposal immediately
+    // before upload, without holding SQLite's writer lock during network I/O.
+    let current = transact(path, |tx| preview(tx, id, photo, input))?;
+    if current.host != pick.host || (current.width, current.height) != (pick.width, pick.height) {
+        return Err(CHANGED.into());
+    }
+    device::show_now(&panel, &out)?;
+    transact(path, |tx| {
+        // An accepted upload counts for rotation, not as a display acknowledgement.
+        // Give it a distinct slot without moving the next scheduled wake or any receipt.
+        let slot = format!("now:{}", Uuid::new_v4().simple());
+        tx.execute(
+            "INSERT INTO deliveries(frame_id,slot,pull_id,photo_id,offered_at,next_wake,expires_at,
+                reason,width,height,orientation,crop,immediate) VALUES(?1,?2,?2,?3,?4,?5,?4,?6,?7,?8,?9,?10,1)",
+            params![id, slot, photo, stamp(Timestamp::now()), input["next_wake"].as_str(), current.reason,
+                    pick.width, pick.height, pick.orientation, json!(pick.crop).to_string()],
+        )?;
+        save_status(tx, &panel, None)?;
+        tx.execute("DELETE FROM plans WHERE frame_id=?", [id])?;
+        Ok(())
+    }).map_err(|_| "The frame accepted the photo, but Stillroom could not save the delivery.")?;
+    Ok(json!({"ok":true}))
+}
+
+pub const CHANGED: &str = "This preview changed. Check the next pick before sending.";
+
+struct Preview {
+    host: String,
+    width: u32,
+    height: u32,
+    orientation: String,
+    source: String,
+    reason: String,
+    crop: device::CropRect,
+}
+
+fn preview(c: &Connection, id: &str, photo: &str, input: &Value) -> StoreResult<Preview> {
+    Planner::new(c)?.ensure_plans(Timestamp::now())?;
+    let mut query = c.prepare(
+        "SELECT f.host,f.width,f.height,f.orientation,p.source,plan.reason
+         FROM frames f JOIN plans plan ON plan.frame_id=f.id JOIN photos p ON p.id=plan.photo_id
+         WHERE f.id=? AND p.id=? AND f.next_wake=? AND f.orientation=? AND p.available AND NOT p.excluded",
+    )?;
+    let mut rows = query.query(params![
+        id,
+        photo,
+        input["next_wake"].as_str(),
+        input["orientation"].as_str()
+    ])?;
+    let row = rows.next()?.ok_or(CHANGED)?;
+    let (width, height, orientation): (_, _, String) = (row.get(1)?, row.get(2)?, row.get(3)?);
+    let crop = photo_crop(c, photo, width, height, &orientation)?;
+    // Browsers round-trip JSON numbers, not the original decimal representation.
+    for (field, value) in [("x", crop.x), ("y", crop.y), ("w", crop.w), ("h", crop.h)] {
+        if input["crop"][field]
+            .as_f64()
+            .is_none_or(|v| (v - value).abs() > 1e-9)
+        {
+            return Err(CHANGED.into());
+        }
+    }
+    Ok(Preview {
+        host: row.get(0)?,
+        width,
+        height,
+        orientation,
+        source: row.get(4)?,
+        reason: row.get(5)?,
+        crop,
+    })
 }

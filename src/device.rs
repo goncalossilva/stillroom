@@ -12,8 +12,10 @@ mod tests;
 pub(crate) use rendition::{CropRect, CropSubject, cover_crop, render};
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Cursor;
+use std::fs::File;
+use std::io::{Cursor, Read};
 use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -23,9 +25,10 @@ use jiff::Timestamp;
 use mdns_sd::{ServiceDaemon, ServiceEvent};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use ureq::Agent;
 use ureq::http::{Response, StatusCode};
+use ureq::{Agent, SendBody};
 use url::Url;
+use uuid::Uuid;
 
 const DEVICE_INFO: &str = "/deviceInfo";
 const PULL_SETTINGS: &str = "/upstream/pull_settings";
@@ -33,6 +36,7 @@ const HTTP_SERVICE: &str = "_http._tcp.local.";
 const HTTP_PORT: u16 = 80;
 const BROWSE_TIME: Duration = Duration::from_secs(5);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(2);
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_CANDIDATES: usize = 25;
 const MAX_DEVICE_JSON: u64 = 32 * 1024;
 const MAX_JPEG: u64 = 16 * 1024 * 1024;
@@ -128,6 +132,21 @@ pub fn current_image(panel: &Panel) -> Option<Vec<u8>> {
         .read_to_vec()
         .ok()?;
     preview_jpeg(bytes, name.ends_with("_L.jpg"))
+}
+
+/// Upload acceptance from a freshly verified panel is not confirmation of display.
+pub fn show_now(panel: &Panel, photo: &Path) -> Result<(), String> {
+    let addr = endpoint(&panel.host)?;
+    let name = upload_name(photo).ok_or("The rendition filename must end with _P.jpg or _L.jpg")?;
+    let file = File::open(photo).map_err(|_| "Could not open the frame rendition")?;
+    let size = file
+        .metadata()
+        .ok()
+        .filter(|metadata| metadata.is_file() && (1..=MAX_JPEG).contains(&metadata.len()))
+        .map(|metadata| metadata.len())
+        .ok_or("Invalid frame rendition size")?;
+
+    upload_at(&device_agent(), addr, name, file.take(size), size)
 }
 
 /// Configure an awake frame after confirming that its serial matches the approved device.
@@ -276,6 +295,66 @@ fn preview_jpeg(bytes: Vec<u8>, landscape: bool) -> Option<Vec<u8>> {
         .encode_image(&thumbnail.into_rgb8())
         .ok()?;
     Some(preview)
+}
+
+fn upload_name(photo: &Path) -> Option<&'static str> {
+    // Do not share the local cache key or accumulate a new gallery item on every upload.
+    let name = photo.file_name()?.to_str()?;
+    if name.ends_with("_P.jpg") {
+        Some("stillroom_P.jpg")
+    } else if name.ends_with("_L.jpg") {
+        Some("stillroom_L.jpg")
+    } else {
+        None
+    }
+}
+
+fn upload_at(
+    agent: &Agent,
+    addr: SocketAddrV4,
+    name: &str,
+    jpeg: impl Read,
+    size: u64,
+) -> Result<(), String> {
+    let boundary = format!("stillroom-{}", Uuid::new_v4().simple());
+    let head = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"{name}\"\r\nContent-Type: image/jpeg\r\n\r\n"
+    );
+    let tail = format!("\r\n--{boundary}--\r\n");
+    let length = size + (head.len() + tail.len()) as u64;
+    let mut multipart = head.as_bytes().chain(jpeg).chain(tail.as_bytes());
+    let response = agent
+        .post(format!(
+            "http://{addr}/upload?show_now=1&gallery=default&filename={name}"
+        ))
+        .config()
+        .timeout_global(Some(UPLOAD_TIMEOUT))
+        .build()
+        .header(
+            "Content-Type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .header("Content-Length", length)
+        .send(SendBody::from_reader(&mut multipart));
+    if let Ok(response) = &response
+        && response.status() != StatusCode::OK
+    {
+        return Err(format!(
+            "Could not show the photo: HTTP {}",
+            response.status()
+        ));
+    }
+    // Firmware returns JSON as text/javascript. HTTP 200 alone isn't confirmation.
+    let reply: UploadResponse = device_json(response, "show the photo")?;
+    if reply.status != 100 {
+        return Err("The frame did not accept the photo".into());
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct UploadResponse {
+    status: u32,
 }
 
 fn device_json<T: serde::de::DeserializeOwned>(

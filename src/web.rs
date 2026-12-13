@@ -47,7 +47,8 @@ pub fn dashboard_routes(api: &mut Router) {
         .middleware(Timeout::after(3.minutes()));
     api.post("/action", action)
         .middleware(dashboard_origin)
-        .middleware(LimitBody::bytes(64 * 1024));
+        .middleware(LimitBody::bytes(64 * 1024))
+        .middleware(Timeout::after(1.minutes()));
 }
 
 #[middleware]
@@ -255,9 +256,23 @@ async fn action(axum::Json(command): axum::Json<Value>) -> laravel::Result<Respo
             "theme_save" | "photo_delete" | "label" | "unlabel" | "confirm" | "reject" | "exclude"
         )
     );
+    // A blocking task outlives a timed-out request. Never queue an immediate
+    // display behind a long-running import, then upload after reporting failure.
+    let show = if op == Some("frame_show") {
+        let Ok(guard) = PHOTO_FILES.try_read() else {
+            return Ok(failure(
+                StatusCode::LOCKED,
+                "The library is busy. Try again shortly.",
+            ));
+        };
+        Some(guard)
+    } else {
+        None
+    };
     let origin = laravel::config().app.url.clone();
     let result = laravel::task::spawn_blocking(move || {
-        let _guard = (command["op"] == "photo_delete").then(|| PHOTO_FILES.blocking_write());
+        let _show = show;
+        let _delete = (command["op"] == "photo_delete").then(|| PHOTO_FILES.blocking_write());
         engine::action(&database_path(), &origin, &command)
     })
     .await?;
@@ -267,6 +282,9 @@ async fn action(axum::Json(command): axum::Json<Value>) -> laravel::Result<Respo
                 jobs::enqueue().await?;
             }
             Json(data).into_response()
+        }
+        Err(message) if message == engine::PREVIEW_CHANGED => {
+            failure(StatusCode::CONFLICT, &message)
         }
         Err(message) => failure(StatusCode::UNPROCESSABLE_ENTITY, &message),
     })

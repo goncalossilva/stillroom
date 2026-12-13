@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::{catalog, device, selection};
 
 mod frames;
-pub use frames::snapshot;
+pub use frames::{CHANGED as PREVIEW_CHANGED, snapshot};
 mod photos;
 pub use photos::photo_ids;
 mod protocol;
@@ -51,6 +51,7 @@ pub fn action(path: &Path, origin: &str, input: &Value) -> Result<Value> {
         Some("discover") => return device::discover(),
         Some("frame_add") => return frames::add(path, origin, input).map_err(message),
         Some("frame_sync") => return frames::sync(path, input).map_err(message),
+        Some("frame_show") => return frames::show(path, input).map_err(message),
         Some("photo_delete") => return photos::delete(path, &input["ids"]).map_err(message),
         _ => {}
     }
