@@ -55,7 +55,8 @@ INSERT OR IGNORE INTO themes (name,description) VALUES
 CREATE TABLE IF NOT EXISTS frames (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, host TEXT NOT NULL, orientation TEXT NOT NULL,
     width INTEGER NOT NULL, height INTEGER NOT NULL, token TEXT NOT NULL UNIQUE,
-    device_id TEXT, last_seen TEXT, battery INTEGER, next_wake TEXT NOT NULL
+    device_id TEXT, last_seen TEXT, battery INTEGER, next_wake TEXT NOT NULL,
+    version TEXT, snapshot BLOB
 );
 CREATE TABLE IF NOT EXISTS rules (
     id INTEGER PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, start TEXT, end TEXT,
@@ -72,6 +73,7 @@ CREATE TABLE IF NOT EXISTS deliveries (
     photo_id TEXT REFERENCES photos(id), offered_at TEXT NOT NULL, next_wake TEXT NOT NULL,
     confirmed INTEGER, filename TEXT UNIQUE, expires_at TEXT NOT NULL, reason TEXT NOT NULL,
     width INTEGER NOT NULL, height INTEGER NOT NULL, orientation TEXT NOT NULL,
+    crop TEXT, immediate INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (frame_id,pull_id), UNIQUE (frame_id,slot)
 );
 CREATE TABLE IF NOT EXISTS receipts (

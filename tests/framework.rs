@@ -54,6 +54,10 @@ fn catalog_upgrade_preserves_photos_and_reviews_without_mount_state() -> Test {
         DELETE FROM migrations WHERE migration LIKE '2026_%';
         ALTER TABLE photos DROP COLUMN filename;
         ALTER TABLE regions DROP COLUMN cluster_id;
+        ALTER TABLE frames DROP COLUMN version;
+        ALTER TABLE frames DROP COLUMN snapshot;
+        ALTER TABLE deliveries DROP COLUMN crop;
+        ALTER TABLE deliveries DROP COLUMN immediate;
         CREATE TABLE worker_mount(slot INTEGER PRIMARY KEY,identity TEXT NOT NULL);
         CREATE TABLE paths (path TEXT PRIMARY KEY, photo_id TEXT NOT NULL REFERENCES photos(id));
         CREATE TABLE worker_stats (path TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, ctime INTEGER, inode INTEGER);
