@@ -5,15 +5,16 @@
 .subject { padding: 0; border: 0; background: none; display: flex; flex-direction: column; align-items: center; min-width: 0; text-align: center; }
 .subject > span:nth-child(2) { font: 500 1.075rem/1.35 var(--display); letter-spacing: -.02em; }
 .subject:hover { color: var(--accent); }
-.subject .badge { margin-top: .35rem; }
+.subject .review-count { color: var(--accent); }
 .portrait-crop { display: block; position: relative; width: 100%; aspect-ratio: 1; background: var(--wash); overflow: hidden; border-radius: 9px; }
 .portrait-crop img { position: absolute; top: 0; left: 0; width: 100%; max-width: none; opacity: 0; }
 .portrait-crop img.loaded { opacity: 1; }
 .subject .portrait-crop { width: 82%; max-width: 134px; border-radius: 50%; margin-bottom: .7rem; }
 .subject:hover .portrait-crop { outline: 1px solid var(--accent); outline-offset: 3px; }
 .recommended-merge, .recommended-pair { display: flex; flex-wrap: wrap; align-items: center; gap: .85rem 1.5rem; }
-.recommended-merge { justify-content: space-between; padding: 1rem clamp(.85rem, 3vw, 1.25rem); border: 1px solid var(--line); border-radius: 12px; }
-.subjects > .recommended-merge + :is(section, details) { margin-top: 1.75rem; padding-top: 0; border-top: 0; }
+.recommended-merge { justify-content: center; padding: .75rem 0 0; column-gap: 3.5rem; }
+.recommended-pair { column-gap: 2.25rem; }
+.subjects > .recommended-merge + :is(section, details) { margin-top: 1.65rem; }
 .recommended-merge h2 { font-size: 1.35rem; }
 .recommended-merge .caption { margin-bottom: .35rem; }
 .recommended-merge [data-action='recommended-skip'] { border-color: transparent; }
@@ -23,9 +24,13 @@
 .subject-link { text-decoration: underline; text-underline-offset: .15em; color: var(--accent); }
 .subjects-back { display: inline-flex; align-items: center; gap: .45rem; color: var(--accent); }
 .subjects-back .icon { transform: rotate(180deg); }
-.subject-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; margin: 1rem 0 2rem; }
+.subject-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; margin: 1rem 0 1.25rem; }
+.subjects .section-head { margin-bottom: .6rem; }
 .subject-head .help { margin-top: .5rem; max-width: 64ch; }
 .subjects .section-head h2 { font-size: 1.15rem; }
+.matches .section-head, .matches .actions { flex-wrap: nowrap; }
+.matches .actions { margin-inline-start: auto; white-space: nowrap; }
+.matches .section-head h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .appearance-grid { gap: .8rem; }
 .appearance-grid:not(.crops) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .appearance, .split-grid label { position: relative; }
@@ -54,5 +59,11 @@ dialog:has(.recommended-review) .dialog-head { position: static; }
   .subject-head .actions { width: 100%; }
   .subjects .button.compact, .subjects-back { min-height: 42px; }
   .subjects .section-head { gap: .7rem; }
-  .subjects .actions { gap: .4rem; }
+  .subjects .recommended-merge .actions { gap: .4rem; }
+  .recommended-merge { padding-top: .25rem; }
+  .recommended-pair { flex-direction: column; }
+}
+@media (max-width: 535px) {
+  /* Give decisions the same row without removing the heading from the accessibility tree. */
+  .matches:has(input:checked) .section-head h2 { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
 }

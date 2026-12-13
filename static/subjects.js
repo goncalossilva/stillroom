@@ -149,7 +149,7 @@ function subjectGallery(groups, picking = false) {
     if (!items.length) return '';
     const grid = `<div class="subject-grid">${items.map(group => {
       const portrait = `${portraitImage(group.cover)}<span>${html(group.name || kindLabel(group.kind))}</span>
-        <span class="help">${photoCount(group.photos)}</span>${group.suggestions && !picking ? `<span class="badge">${group.suggestions} to review</span>` : ''}`;
+        <span class="help">${photoCount(group.photos)}</span>${group.suggestions && !picking ? `<span class="review-count">${group.suggestions} to review</span>` : ''}`;
       return picking
         ? `<button type="button" class="subject" data-merge="${html(group.cover.id)}">${portrait}</button>`
         : `<a class="subject" href="${subjectUrl(group.cover.id)}">${portrait}</a>`;
@@ -200,18 +200,19 @@ function showSubject(root, groups, group, detail) {
   const hint = group.name ? exampleHint(group.kind, group.examples)
     : members.length > 1 ? 'Check the group before naming it. Split off any appearances that don’t belong.'
     : !members[0].recognizable ? 'This appearance can be named but won’t help suggest matches.' : '';
-  const compact = { compact: true };
+  const plain = { plain: true };
+  const primary = { compact: true, primary: true };
   root.innerHTML = `<a class="subjects-back" href="#library/subjects">${icon('arrow')} All subjects</a>
     <div class="subject-head"><div><h1>${html(subjectTitle(group))}</h1><p class="help">${photoCount(group.photos)}${hint ? ` · ${hint}` : ''}</p></div>
-      <div class="actions">${button(group.name ? 'Rename' : 'Name subject', 'subject-name', { compact: true, primary: !group.name })}
-        ${others.length ? button('Merge', 'subject-merge', compact) : ''}
-        ${members.length > 1 ? button('Split', 'subject-split', compact) : ''}</div>
+      <div class="actions">${group.name ? button('Rename', 'subject-name', plain) : button('Name subject', 'subject-name', primary)}
+        ${others.length ? button('Merge', 'subject-merge', plain) : ''}
+        ${members.length > 1 ? button('Split', 'subject-split', plain) : ''}</div>
     </div>
-    ${suggestions.length ? `<section class="matches"><div class="section-head"><h2>Suggested matches (${suggestions.length})</h2><div class="actions">
-      ${button('Select all', 'match-all', compact)}${button('Reject', 'match-reject', compact)}${button('Confirm', 'match-confirm', { compact: true, primary: true })}</div></div>
+    ${suggestions.length ? `<section class="matches" aria-labelledby="suggested-matches-title"><div class="section-head"><h2 id="suggested-matches-title">Suggested matches (${suggestions.length})</h2><div class="actions">
+      ${button('Select all', 'match-all', plain)}${button('Reject', 'match-reject', plain)}${button('Confirm', 'match-confirm', primary)}</div></div>
       ${appearanceGrid(suggestions, true, true)}</section>` : ''}
     <section class="members"><div class="section-head"><h2>${group.name ? 'Confirmed' : 'Appearances'}</h2>
-      ${button(crops ? 'Show photos' : 'Show crops', 'subject-toggle', compact)}</div>${appearanceGrid(members, crops)}</section>`;
+      ${button(crops ? 'Show photos' : 'Show crops', 'subject-toggle', plain)}</div>${appearanceGrid(members, crops)}</section>`;
 
   const edit = (op, fields, message, follow) => saveSubject(group, op, { ids: appearanceIds(members), ...fields }, message, follow);
   $('[data-action="subject-name"]', root).onclick = () => nameSubject(group, others, edit);
@@ -244,7 +245,7 @@ function reviewMatches(section, edit) {
   function sync() {
     const count = selected().length;
     all.textContent = count === boxes.length ? 'Clear' : 'Select all';
-    confirm.disabled = reject.disabled = !count;
+    confirm.hidden = reject.hidden = !count;
     confirm.textContent = count ? `Confirm ${count}` : 'Confirm';
     reject.textContent = count ? `Reject ${count}` : 'Reject';
   }

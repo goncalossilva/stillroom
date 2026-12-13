@@ -213,8 +213,8 @@ function refreshFrameWorkspace() {
   if (focused && !focused.isConnected) (replacementControl(focused) || workspace).focus({ preventScroll: true });
 }
 
-function button(label, event, { icon: glyph, primary, compact, danger, id, extra = '' } = {}) {
-  const cls = ['button', primary && 'primary', compact && 'compact', danger && 'danger'].filter(Boolean).join(' ');
+function button(label, event, { icon: glyph, primary, compact, plain, danger, id, extra = '' } = {}) {
+  const cls = [plain ? 'text-button' : 'button', primary && 'primary', compact && 'compact', danger && 'danger'].filter(Boolean).join(' ');
   return `<button type="button" class="${cls}" data-action="${event}"${id == null ? '' : ` data-id="${html(id)}"`} ${extra}>${glyph ? icon(glyph) : ''}${html(label)}</button>`;
 }
 
@@ -512,18 +512,18 @@ function updateLibraryDetail() {
 
 function renderPhotos() {
   const tools = photoSelection ? `<div class="photo-tools spread">
-    <p id="photo-selection-status" role="status">${photoCount(photoSelection.ids.size)} selected</p>
+    <p id="photo-selection-status" role="status">${photoSelection.ids.size} selected</p>
     <div class="actions">
-      ${button('Select all', 'photo-select-all', { compact: true })}
-      ${button('Cancel', 'photo-select-cancel', { compact: true })}
-      ${button('Delete', 'photo-delete', { compact: true, danger: true, extra: photoSelection.ids.size ? '' : 'disabled' })}
+      ${button('Select all', 'photo-select-all', { plain: true })}
+      ${button('Cancel', 'photo-select-cancel', { plain: true })}
+      ${button('Delete', 'photo-delete', { plain: true, danger: true, extra: photoSelection.ids.size ? '' : 'disabled' })}
     </div>
   </div>` : `<div class="photo-tools spread">
     <div class="photo-upload">
-      ${button('Upload photos', 'photo-upload', { icon: 'plus', compact: true, extra: 'aria-describedby="photo-upload-formats"' })}
+      ${button('Upload photos', 'photo-upload', { icon: 'plus', plain: true, extra: 'aria-describedby="photo-upload-formats"' })}
       <p class="help" id="photo-upload-formats"><span class="photo-drop-hint">Drop photos here · </span>JPEG, PNG, HEIC, HEIF</p>
     </div>
-    ${button('Select', 'photo-select', { compact: true, extra: photoCatalog.total ? '' : 'hidden' })}
+    ${button('Select', 'photo-select', { plain: true, extra: photoCatalog.total ? '' : 'hidden' })}
   </div>`;
   const uploadFeedback = `<div class="photo-upload-feedback" hidden>
     <progress id="photo-upload-progress" aria-label="Photo upload progress" hidden></progress>
@@ -857,7 +857,7 @@ function setPhotoSelection(selection) {
 
 function syncPhotoSelection() {
   const { ids } = photoSelection;
-  $('#photo-selection-status').textContent = `${photoCount(ids.size)} selected`;
+  $('#photo-selection-status').textContent = `${ids.size} selected`;
   $('[data-action="photo-delete"]').disabled = !ids.size;
   for (const input of workspace.querySelectorAll('[data-photo-select]')) input.checked = ids.has(input.dataset.photoSelect);
 }
@@ -1016,16 +1016,16 @@ function openPhoto(photo, focusAction, focusId) {
   const assignedThemes = photo.themes || [];
   const title = photoTitle(photo, 'Photo details');
   dialog(title, `<div class="stack photo-detail" data-photo="${html(photo.id)}">
-    <div class="spread"><p class="help">${photo.excluded ? 'Excluded from all frames' : 'Eligible for frame rotation'}${photo.analyzed === false ? ' · Analysis pending' : ''}${photo.filename && photo.captured_at ? ` · ${html(captureDate(photo))}` : ''}</p>${button(photo.excluded ? 'Restore to rotation' : 'Exclude from frames', 'photo-exclude', { id: photo.id, compact: true, danger: !photo.excluded })}</div>
+    <div class="spread"><p class="help">${[photo.filename && photo.captured_at && html(captureDate(photo)), photo.excluded && 'Excluded', photo.analyzed === false && 'Analysis pending'].filter(Boolean).join(' · ')}</p>${button(photo.excluded ? 'Restore to rotation' : 'Exclude from frames', 'photo-exclude', { id: photo.id, plain: true })}</div>
     <div class="region-stage"><div class="region-board"><img src="${thumbUrl(photo.id)}" alt="Photo being annotated"></div></div>
     <p class="alert image-unavailable" role="status" hidden>The photo preview is unavailable. Existing labels and themes can still be edited.</p>
-    <section><div class="section-head"><div><h3>People & cats</h3><p class="help">Each label applies to one region, not the whole photo.</p></div>${button('Draw a region', 'region-draw', { id: photo.id, compact: true, icon: 'plus' })}</div>
+    <section><div class="section-head"><h3>People & cats</h3>${button('Draw a region', 'region-draw', { id: photo.id, plain: true, icon: 'plus' })}</div>
     ${regions.length ? `<ol class="item-list">${regions.map((region, i) => renderRegion(region, i, photo.excluded)).join('')}</ol>` : '<p class="help">No regions have been labeled or detected yet.</p>'}</section>
-    <section><div class="section-head"><div><h3>Photo themes</h3><p class="help">Check a theme to assign it. Uncheck a suggested theme to reject it.</p></div></div>
+    <section><div class="section-head"><h3>Themes</h3></div>
     ${themes.length ? `<ul class="item-list">${themes.map(theme => {
       const assignment = assignedThemes.find(item => item.name === theme.name);
       const suggested = assignment?.enabled && !assignment.manual;
-      return `<li><label class="check"><input type="checkbox" data-photo-theme="${html(theme.name)}"${assignment?.enabled ? ' checked' : ''}> ${html(theme.name)} ${suggested ? badge('Suggested') : ''}</label>${suggested ? button('Confirm', 'theme-confirm', { compact: true, id: theme.name }) : ''}</li>`;
+      return `<li><label class="check"><input type="checkbox" data-photo-theme="${html(theme.name)}"${assignment?.enabled ? ' checked' : ''}> ${html(theme.name)} ${suggested ? badge('Suggested') : ''}</label>${suggested ? button('Confirm', 'theme-confirm', { plain: true, id: theme.name }) : ''}</li>`;
     }).join('')}</ul>` : '<p class="help">No themes yet. Create one in Library → Themes.</p>'}</section>
     ${formErrorMarkup()}</div>`, true);
   const board = $('.region-board', modal);
@@ -1069,9 +1069,9 @@ function renderRegion(region, index, excluded) {
   const remove = manual ? `Remove region ${index + 1}` : `Remove label ${html(label)} from region ${index + 1}`;
   return `<li><div><h3>${index + 1}. ${html(kindLabel(kind))}${label ? ` · ${html(label)}` : ''}</h3>
     <p class="help">${status}</p></div>
-    <div class="actions">${!label && suggestion ? button('Confirm', 'suggestion-confirm', { id, compact: true, primary: true }) + button('Reject', 'suggestion-reject', { id, compact: true }) : ''}
-    ${button(label ? 'Rename' : 'Label', 'region-label', { id, compact: true })}
-    ${manual || label ? button(manual ? 'Remove region' : 'Remove label', 'region-unlabel', { id, compact: true, extra: `aria-label="${remove}"` }) : ''}</div></li>`;
+    <div class="actions">${!label && suggestion ? button('Confirm', 'suggestion-confirm', { id, compact: true, primary: true }) + button('Reject', 'suggestion-reject', { id, plain: true }) : ''}
+    ${button(label ? 'Rename' : 'Label', 'region-label', { id, plain: true })}
+    ${manual || label ? button(manual ? 'Remove region' : 'Remove label', 'region-unlabel', { id, plain: true, extra: `aria-label="${remove}"` }) : ''}</div></li>`;
 }
 
 function savePhotoTheme(photoId, name, enabled, success) {
