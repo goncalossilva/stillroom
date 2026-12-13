@@ -78,7 +78,7 @@ h2 { font-size: clamp(1.375rem, 2.4vw, 1.875rem); letter-spacing: -.025em; }
 li, .facts div { padding: .8rem 0; border-top: 1px solid var(--line); }
 li:last-child { padding-bottom: 0; }
 .alert, .form-error, .notice { border-radius: 8px; padding: .7rem 1rem; background: #f7e9e3; color: var(--danger); }
-.notice { position: fixed; right: 1rem; bottom: 1rem; max-width: min(390px, calc(100vw - 2rem)); z-index: 3; background: var(--ink); color: var(--paper); }
+.notice { position: fixed; pointer-events: none; right: 1rem; bottom: 1rem; max-width: min(390px, calc(100vw - 2rem)); z-index: 3; background: var(--ink); color: var(--paper); }
 .notice.is-error { background: var(--danger); }
 
 /* Canvas and frames */
