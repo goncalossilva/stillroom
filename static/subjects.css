@@ -28,9 +28,7 @@
 .subjects .section-head { margin-bottom: .6rem; }
 .subject-head .help { margin-top: .5rem; max-width: 64ch; }
 .subjects .section-head h2 { font-size: 1.15rem; }
-.matches .section-head, .matches .actions { flex-wrap: nowrap; }
-.matches .actions { margin-inline-start: auto; white-space: nowrap; }
-.matches .section-head h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.matches .actions { flex-wrap: nowrap; gap: .55rem; margin-inline-start: auto; }
 .appearance-grid { gap: .8rem; }
 .appearance-grid:not(.crops) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .appearance, .split-grid label { position: relative; }
@@ -59,11 +57,12 @@ dialog:has(.recommended-review) .dialog-head { position: static; }
   .subject-head .actions { width: 100%; }
   .subjects .button.compact, .subjects-back { min-height: 42px; }
   .subjects .section-head { gap: .7rem; }
+  /* Keep the heading visible and the action row in place as selection changes. */
+  .matches .actions { width: 100%; justify-content: flex-end; }
   .subjects .recommended-merge .actions { gap: .4rem; }
   .recommended-merge { padding-top: .25rem; }
   .recommended-pair { flex-direction: column; }
 }
 @media (max-width: 535px) {
-  /* Give decisions the same row without removing the heading from the accessibility tree. */
-  .matches:has(input:checked) .section-head h2 { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+  .matches .actions .button { padding: .3rem .5rem; }
 }

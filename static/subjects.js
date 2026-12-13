@@ -5,6 +5,8 @@ const subjectUrl = id => `#library/subjects/${encodeURIComponent(id)}`;
 const subjectTitle = group => group.name || `Unnamed ${kindLabel(group.kind).toLowerCase()}`;
 const appearances = count => `${count} ${count === 1 ? 'appearance' : 'appearances'}`;
 const appearanceIds = list => list.map(region => region.id);
+// Background refreshes reuse the gallery root; revisiting Subjects gets a new one.
+const skippedRecommendations = new WeakMap();
 
 // Match the catalog’s SQLite NOCASE collation.
 function sameName(a, b) {
@@ -42,15 +44,17 @@ function showSubjects(root, { groups, group, detail }) {
 }
 
 function showSubjectGallery(root, groups) {
-  const pairs = recommendedMerges(groups);
+  const skipped = skippedRecommendations.get(root) ?? new Set();
+  const pairKey = pair => pair.map(g => g.key).sort().join(' ');
+  const pairs = recommendedMerges(groups).filter(pair => !skipped.has(pairKey(pair)));
   const current = $('.recommended-merge', root)?.dataset.pair;
   const expanded = $('details', root)?.open;
   const compact = { compact: true };
   root.innerHTML = `${pairs.length ? `<section class="recommended-merge" aria-labelledby="recommended-merge-title">
     <div class="recommended-pair" aria-live="polite" aria-atomic="true"></div>
     <div class="actions">${button('Merge', 'recommended-merge', { ...compact, primary: true })}
-      ${button('Keep separate', 'recommended-separate', compact)}
-      ${pairs.length > 1 ? button('Skip', 'recommended-skip', compact) : ''}</div>
+      ${button('Separate', 'recommended-separate', compact)}
+      ${button('Skip', 'recommended-skip', compact)}</div>
   </section>` : ''}${subjectGallery(groups)}`;
   const singles = $('details', root);
   if (singles && expanded != null) singles.open = expanded;
@@ -58,7 +62,6 @@ function showSubjectGallery(root, groups) {
 
   const card = $('.recommended-merge', root);
   const preview = $('.recommended-pair', card);
-  const pairKey = pair => pair.map(g => g.key).sort().join(' ');
   let index = Math.max(0, pairs.findIndex(pair => pairKey(pair) === current));
   const showPair = () => {
     const pair = pairs[index];
@@ -68,10 +71,16 @@ function showSubjectGallery(root, groups) {
       <div class="recommended-portraits">${pair.map(group => `<div>${portraitImage(group.cover)}<p class="help">${appearances(group.count)}</p></div>`).join('')}</div>`;
   };
   showPair();
-  const skip = $('[data-action="recommended-skip"]', card);
-  if (skip) skip.onclick = () => {
-    index = (index + 1) % pairs.length;
-    showPair();
+  $('[data-action="recommended-skip"]', card).onclick = () => {
+    if (pairs.length > 1) {
+      index = (index + 1) % pairs.length;
+      showPair();
+      return;
+    }
+    skipped.add(card.dataset.pair);
+    skippedRecommendations.set(root, skipped);
+    card.remove();
+    workspace.focus({ preventScroll: true });
   };
   for (const op of ['merge', 'separate']) {
     const control = $(`[data-action="recommended-${op}"]`, card);
@@ -115,7 +124,7 @@ async function reviewRecommendation(card, [group, target], op) {
       || source.members.length !== group.count || other.members.length !== target.count) return changed();
 
     dialog(title, `<form>
-      <div class="section-head"><p>${separate ? 'Keep these groups separate?' : 'Merge these two groups?'}</p>${formEnd(separate ? 'Keep separate' : 'Merge')}</div>
+      <div class="section-head"><p>${separate ? 'Keep these groups separate?' : 'Merge these two groups?'}</p>${formEnd(separate ? 'Separate' : 'Merge')}</div>
       <div class="recommended-review">${[source, other].map(({ members }, i) => `<section aria-labelledby="recommended-group-${i}">
         <h3 id="recommended-group-${i}">Group ${i + 1}</h3><p class="help">${appearances(members.length)}</p>
         <div class="merge-review">${members.map(reviewPortrait).join('')}</div>
@@ -209,7 +218,7 @@ function showSubject(root, groups, group, detail) {
         ${members.length > 1 ? button('Split', 'subject-split', plain) : ''}</div>
     </div>
     ${suggestions.length ? `<section class="matches" aria-labelledby="suggested-matches-title"><div class="section-head"><h2 id="suggested-matches-title">Suggested matches (${suggestions.length})</h2><div class="actions">
-      ${button('Select all', 'match-all', plain)}${button('Reject', 'match-reject', plain)}${button('Confirm', 'match-confirm', primary)}</div></div>
+      ${button('Select all', 'match-all', plain)}${button('Reject', 'match-reject', { compact: true })}${button('Confirm', 'match-confirm', primary)}</div></div>
       ${appearanceGrid(suggestions, true, true)}</section>` : ''}
     <section class="members"><div class="section-head"><h2>${group.name ? 'Confirmed' : 'Appearances'}</h2>
       ${button(crops ? 'Show photos' : 'Show crops', 'subject-toggle', plain)}</div>${appearanceGrid(members, crops)}</section>`;

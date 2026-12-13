@@ -42,7 +42,7 @@ The highest-priority rule for the frame and local date wins. When a rule specifi
 
 Photos load as you scroll. Choose **Select** to pick photos, then **Delete** to remove them together. To select a range, pick the first photo and Shift-click the last, even if the first is no longer on screen. Deletion removes Stillroom’s copies, names, annotations and scores for those photos, but keeps delivery history. To keep a photo and its reviews without showing it on frames, use **Exclude from frames** instead.
 
-In **Subjects**, review possible matches between unnamed groups. When available, each portrait in the merge dialog shows the camera’s original date and time. **Merge** keeps the two groups together without naming them. **Keep separate** remembers they’re different, while **Skip** leaves the decision for later. You can also merge groups yourself or **Split** out appearances that don’t belong.
+In **Subjects**, review possible matches between unnamed groups. When available, each portrait in the merge dialog shows the camera’s original date and time. **Merge** keeps the two groups together without naming them. **Separate** remembers they’re different, while **Skip** leaves the decision for later. You can also merge groups yourself or **Split** out appearances that don’t belong.
 
 Naming a group confirms all its appearances. Renaming a subject also updates calendar rules.
 
