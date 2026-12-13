@@ -33,9 +33,13 @@
 .appearance:has(:checked) .photo-tile, .split-grid label:has(:checked) .portrait-crop { outline: 2px solid var(--ink); outline-offset: 2px; }
 .split-grid label { cursor: pointer; }
 .merge-pair { display: flex; align-items: center; gap: 1rem; justify-content: center; }
-.merge-pair .portrait-crop { max-width: 100px; border-radius: 50%; }
-.merge-review { grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); gap: .5rem; }
+.merge-pair .portrait-crop { max-width: 7.5rem; }
+.merge-review { grid-template-columns: repeat(auto-fill, minmax(min(100%, 7rem), 1fr)); gap: .5rem; }
+.photo-caption.capture-stamp { left: .2rem; bottom: .2rem; max-width: calc(100% - .4rem); padding: .1rem .2rem; font-size: .64rem; line-height: 1.2; white-space: normal; }
 .split-grid, .merge-review { max-height: 48dvh; padding: 5px; overflow-y: auto; }
+/* Keep the decision in reach even at the end of a long comparison. */
+dialog:has(.recommended-review) .dialog-head { position: static; }
+.dialog-body:has(.recommended-review) .section-head { position: sticky; top: 0; z-index: 1; background: var(--paper); padding-block: .5rem; margin-top: -.5rem; }
 .recommended-review { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(.75rem, 3vw, 1.5rem); }
 .recommended-review .merge-review { padding: .5rem 0 0; max-height: none; overflow: visible; }
 @media (max-width: 900px) {
@@ -43,7 +47,6 @@
   .recommended-pair { text-align: center; }
 }
 @media (max-width: 700px) {
-  .recommended-review .merge-review { grid-template-columns: repeat(auto-fill, minmax(52px, 1fr)); }
   .subject-grid, .crops, .split-grid { grid-template-columns: repeat(auto-fill, minmax(94px, 1fr)); gap: 1rem .5rem; }
   .appearance-grid:not(.crops) { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
   .subject > span:nth-child(2) { font-size: 1rem; }

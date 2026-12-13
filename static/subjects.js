@@ -118,7 +118,7 @@ async function reviewRecommendation(card, [group, target], op) {
       <div class="section-head"><p>${separate ? 'Keep these groups separate?' : 'Merge these two groups?'}</p>${formEnd(separate ? 'Keep separate' : 'Merge')}</div>
       <div class="recommended-review">${[source, other].map(({ members }, i) => `<section aria-labelledby="recommended-group-${i}">
         <h3 id="recommended-group-${i}">Group ${i + 1}</h3><p class="help">${appearances(members.length)}</p>
-        <div class="merge-review">${members.map(portraitImage).join('')}</div>
+        <div class="merge-review">${members.map(reviewPortrait).join('')}</div>
       </section>`).join('')}</div></form>`, true);
     const form = $('.dialog-body form', modal);
     // Submit precisely what was reviewed; the server rejects changes made since then.
@@ -160,8 +160,16 @@ function subjectGallery(groups, picking = false) {
   }).join('');
 }
 
-function portraitImage(r) {
-  return `<span class="portrait-crop"><img loading="lazy" src="${thumbUrl(r.photo_id)}" alt="" data-crop="${[r.x,r.y,r.w,r.h].join(',')}"></span>`;
+function reviewPortrait(region) {
+  // Keep the camera’s calendar date and clock, regardless of its UTC offset.
+  const capture = region.captured_at?.match(/^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2})|$)/);
+  if (!capture) return portraitImage(region);
+  const [, date, clock] = capture;
+  return portraitImage(region, `<time class="photo-caption capture-stamp" datetime="${html(region.captured_at)}">${date}${clock ? ` ${clock}` : ''}</time>`);
+}
+
+function portraitImage(r, caption = '') {
+  return `<span class="portrait-crop"><img loading="lazy" src="${thumbUrl(r.photo_id)}" alt="" data-crop="${[r.x,r.y,r.w,r.h].join(',')}">${caption}</span>`;
 }
 
 // Crop the lazy-loaded thumbnail, allowing a little context around the detector's box.
@@ -286,8 +294,8 @@ async function confirmMerge(source, group, target, edit) {
   const name = target.name || group.name;
   const message = group.name && target.name ? `Merge ${html(group.name)} into ${html(name)} across photos and calendar rules.`
     : name ? `Confirm ${html(name)} for ${appearances(group.name ? target.count : group.count)}.` : 'Keep these appearances together as one unnamed subject.';
-  dialog('Merge subjects?', `<form class="stack"><div class="merge-pair">${portraitImage(group.cover)}${icon('arrow')}${portraitImage(target.cover)}</div><p>${message}</p>
-    ${!target.name && target.count > 1 ? `<div class="merge-review">${detail.members.map(portraitImage).join('')}</div>` : ''}${formEnd('Merge')}</form>`);
+  dialog('Merge subjects?', `<form class="stack"><div class="merge-pair">${reviewPortrait(group.cover)}${icon('arrow')}${reviewPortrait(target.cover)}</div><p>${message}</p>
+    ${!target.name && target.count > 1 ? `<div class="merge-review">${detail.members.map(reviewPortrait).join('')}</div>` : ''}${formEnd('Merge')}</form>`);
   bindForm($('.dialog-body form', modal), () => edit('merge', { target: target.key, target_ids: appearanceIds(detail.members) }, 'Subjects merged.'));
 }
 

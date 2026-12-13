@@ -26,7 +26,7 @@ pub fn list(c: &Connection) -> Result<Value, String> {
                count(*) FILTER (WHERE suggestion IS NULL), count(suggestion),
                count(DISTINCT photo_id) FILTER (WHERE label IS NOT NULL AND recognizable AND NOT excluded),
                max(CASE WHEN suggestion IS NULL THEN recognizable + w*h ELSE -1 END) AS quality,
-               {MATCH_PAIR}
+               {MATCH_PAIR}, captured_at
         FROM members LEFT JOIN subject_matches ON region_id=id
         GROUP BY subject HAVING count(*) > count(suggestion)
         ORDER BY label IS NULL, photos DESC, label COLLATE NOCASE, quality DESC, subject");
@@ -46,7 +46,7 @@ pub fn detail(c: &Connection, id: &str) -> Result<Value, String> {
     // Address a group by a region in it, keeping people's names out of request URLs.
     let sql = format!(
         "{MEMBERS}
-        SELECT id,photo_id,x,y,w,h,recognizable,excluded,subject,suggestion IS NOT NULL
+        SELECT id,photo_id,x,y,w,h,recognizable,excluded,subject,suggestion IS NOT NULL,captured_at
         FROM members WHERE subject=(SELECT subject FROM members WHERE id=?1)
         ORDER BY captured_at DESC,photo_id,id"
     );
@@ -75,7 +75,8 @@ fn appearance(row: &Row<'_>) -> rusqlite::Result<Value> {
         "id": row.get::<_, String>(0)?, "photo_id": row.get::<_, String>(1)?,
         "x": row.get::<_, f64>(2)?, "y": row.get::<_, f64>(3)?,
         "w": row.get::<_, f64>(4)?, "h": row.get::<_, f64>(5)?,
-        "recognizable": row.get::<_, bool>(6)?, "excluded": row.get::<_, bool>(7)?
+        "recognizable": row.get::<_, bool>(6)?, "excluded": row.get::<_, bool>(7)?,
+        "captured_at": row.get::<_, Option<String>>("captured_at")?
     }))
 }
 
