@@ -423,7 +423,9 @@ function frameEditor(frame, candidate) {
     ${existing ? '' : '<p class="help">Keep the frame awake and on the same local network. Adding it can replace its current upstream schedule.</p>'}
     <label>Frame IP address<input name="host" autocomplete="off" required placeholder="192.168.1.42" value="${html(frame?.host ?? candidate?.host)}"></label>
     <label>Frame label<input name="name" required maxlength="120" placeholder="Living room" value="${html(frame?.name ?? candidate?.name)}"></label>
-    <label>Physical orientation<select name="orientation">${orientations.map(option => `<option value="${option}"${option === frame?.orientation ? ' selected' : ''}>${option[0].toUpperCase() + option.slice(1)}</option>`).join('')}</select></label>
+    <fieldset class="orientation"><legend>Physical orientation</legend>
+      ${orientations.map(option => `<label><input type="radio" name="orientation" value="${option}"${option === (frame?.orientation ?? orientations[0]) ? ' checked' : ''}>${option[0].toUpperCase() + option.slice(1)}</label>`).join('')}
+    </fieldset>
     ${formEnd(existing ? 'Save frame' : 'Register frame')}
   </form>`);
   const form = $('.dialog-body form', modal);
@@ -510,7 +512,7 @@ async function discoverFrames() {
     const response = await action('discover');
     if (!modal.open || !loadingBody.isConnected) return;
     const candidates = Array.isArray(response?.candidates) ? response.candidates : [];
-    loadingBody.innerHTML = `<div class="stack">${candidates.length ? `<ul class="item-list">${candidates.map(candidate => {
+    loadingBody.innerHTML = `<div class="stack">${candidates.length ? `<ul class="frame-candidates">${candidates.map(candidate => {
       const registered = data.frames.some(frame => frame.host === candidate.host);
       return `<li><div><h3>${html(candidate.name || 'Canvas')}</h3><p class="help">${html(candidate.host)}</p></div>${registered ? badge('Registered') : button('Select', 'frame-select', { id: candidate.host, extra: `data-name="${html(candidate.name)}"`, compact: true })}</li>`;
     }).join('')}</ul>` : '<p role="status">No awake frames were found. Wake the frame and try again, or enter its IP address.</p>'}<div class="actions">${button('Search again', 'discover')}${manual}</div></div>`;
