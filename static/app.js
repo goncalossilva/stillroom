@@ -422,13 +422,13 @@ function openFrame(frame) {
 function frameEditor(frame, candidate) {
   const existing = Boolean(frame);
   dialog(existing ? 'Edit frame' : 'Add frame', `<form class="stack">
-    ${existing ? '' : '<p class="help">Keep the frame awake and on the same local network. Adding it can replace its current upstream schedule.</p>'}
-    <label>Frame IP address<input name="host" autocomplete="off" required placeholder="192.168.1.42" value="${html(frame?.host ?? candidate?.host)}"></label>
-    <label>Frame label<input name="name" required maxlength="120" placeholder="Living room" value="${html(frame?.name ?? candidate?.name)}"></label>
-    <fieldset class="orientation"><legend>Physical orientation</legend>
+    ${existing ? '' : '<p class="help">Keep the frame awake and on this network. Registration replaces its current schedule.</p>'}
+    <label>IP address<input name="host" autocomplete="off" required placeholder="192.168.1.42" value="${html(frame?.host ?? candidate?.host)}"></label>
+    <label>Label<input name="name" required maxlength="120" placeholder="Living room" value="${html(frame?.name ?? candidate?.name)}"></label>
+    <fieldset class="orientation"><legend>Orientation</legend>
       ${orientations.map(option => `<label><input type="radio" name="orientation" value="${option}"${option === (frame?.orientation ?? orientations[0]) ? ' checked' : ''}>${option[0].toUpperCase() + option.slice(1)}</label>`).join('')}
     </fieldset>
-    ${formEnd(existing ? 'Save frame' : 'Register frame')}
+    ${formEnd(existing ? 'Save' : 'Register frame')}
   </form>`);
   const form = $('.dialog-body form', modal);
   bindForm(form, () => save(existing ? 'frame_update' : 'frame_add', {
@@ -517,7 +517,7 @@ async function discoverFrames() {
     loadingBody.innerHTML = `<div class="stack">${candidates.length ? `<ul class="frame-candidates">${candidates.map(candidate => {
       const registered = data.frames.some(frame => frame.host === candidate.host);
       return `<li><div><h3>${html(candidate.name || 'Canvas')}</h3><p class="help">${html(candidate.host)}</p></div>${registered ? badge('Registered') : button('Select', 'frame-select', { id: candidate.host, extra: `data-name="${html(candidate.name)}"`, compact: true })}</li>`;
-    }).join('')}</ul>` : '<p role="status">No awake frames were found. Wake the frame and try again, or enter its IP address.</p>'}<div class="actions">${button('Search again', 'discover')}${manual}</div></div>`;
+    }).join('')}</ul>` : '<p role="status">No frames found. Wake your frame and try again.</p>'}<div class="actions">${button('Search again', 'discover')}${manual}</div></div>`;
   } catch (error) {
     if (!modal.open || !loadingBody.isConnected) return;
     loadingBody.innerHTML = `<div class="stack"><p class="alert" role="alert">${html(error.message)}</p><div class="actions">${button('Try again', 'discover')}${manual}</div></div>`;
@@ -582,7 +582,7 @@ function renderPhotoTile(photo, index) {
   const state = photo.excluded ? 'Excluded' : '';
   const counts = state || `${labels ? icon('person') + labels : ''}${themes ? icon('tag') + themes : ''}`;
   const status = state || `${labels} ${labels === 1 ? 'label' : 'labels'}, ${themes} ${themes === 1 ? 'theme' : 'themes'}`;
-  const description = `${title}, photo ${number}. ${status}`;
+  const description = `${title}${photo.filename || photo.captured_at ? `, photo ${number}` : ''}. ${status}`;
   const content = `${media(photo.id)}<span class="photo-caption" aria-hidden="true">${title}</span>${counts ? `<span class="photo-status" aria-hidden="true">${counts}</span>` : ''}`;
   const control = `data-photo-index="${index}" tabindex="-1"`;
   if (photoSelection) {
@@ -1005,7 +1005,7 @@ function themeEditor(theme) {
   dialog(theme ? 'Edit theme' : 'New theme', `<form class="stack">
     <label>Name<input name="name" required maxlength="120" value="${html(theme?.name)}" placeholder="São João do Porto"></label>
     <label>Description<textarea name="description" rows="3" required maxlength="1000" placeholder="Glowing paper balloons over Porto at night, street parties and martelinhos">${html(theme?.description)}</textarea></label>
-    ${formEnd('Save theme')}</form>`);
+    ${formEnd('Save')}</form>`);
   const form = $('.dialog-body form', modal);
   bindForm(form, () => save('theme_save', { ...(theme && { id: theme.id }), name: value(form, 'name'), description: value(form, 'description') }, 'Theme saved.', { close: true }));
 }
@@ -1278,7 +1278,7 @@ function ruleEditor(rule) {
   const subjectNames = new Set([...data.names, ...(rule?.names || [])]);
   const themeNames = new Set([...data.themes.map(theme => theme.name), ...(rule?.themes || [])]);
   dialog(rule ? 'Edit special date' : 'New special date', `<form class="stack">
-    <div class="form-grid paired-fields"><label class="full">Rule name<input required maxlength="120" name="title" placeholder="São João in the kitchen" value="${html(rule?.title)}"></label>
+    <div class="form-grid paired-fields"><label class="full">Name<input required maxlength="120" name="title" placeholder="São João in the kitchen" value="${html(rule?.title)}"></label>
       <label>Date type<select name="kind">${Object.entries(dateKinds).map(([kind, label]) => `<option value="${kind}"${ruleKind === kind ? ' selected' : ''}>${label}</option>`).join('')}</select></label>
       <label>Priority (highest wins)<input type="number" required name="priority" min="-2147483648" max="2147483647" step="1" value="${html(rule?.priority ?? 10)}"></label>
       <div class="form-grid full" data-date="once"><label>Start date<input type="date" name="once_start" required value="${ruleKind === 'once' ? html(rule?.start) : ''}"></label><label>End date (optional)<input type="date" name="once_end" value="${ruleKind === 'once' ? html(rule?.end) : ''}"></label></div>
@@ -1292,7 +1292,7 @@ function ruleEditor(rule) {
       <div class="form-grid"><label>Refresh every (days)<input type="number" name="cadence" min="1" max="365" step="1" placeholder="Use household cadence" value="${html(rule?.cadence)}"></label>
       <div><label class="check"><input type="checkbox" name="custom_times" ${rule?.times?.length ? 'checked' : ''}>Use different local times</label><div class="time-list"></div></div></div>
     </details>
-    ${formErrorMarkup()}<div class="form-footer">${rule ? button('Delete rule', 'rule-delete', { danger: true, id: rule.id }) : ''}<button type="submit" class="button primary">Save rule</button></div>
+    ${formErrorMarkup()}<div class="form-footer">${rule ? button('Delete rule', 'rule-delete', { danger: true, id: rule.id }) : ''}<button type="submit" class="button primary">Save</button></div>
   </form>`, true);
   const form = $('.dialog-body form', modal);
   const kind = field(form, 'kind');

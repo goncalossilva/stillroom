@@ -235,11 +235,9 @@ legend { padding-inline: .25rem; }
 .orientation legend { padding: 0; margin-bottom: .4rem; }
 .orientation label { flex: 1; display: flex; align-items: center; justify-content: center; gap: .5rem; min-height: 52px; border: 1px solid var(--edge); border-radius: 6px; cursor: pointer; color: var(--muted); }
 .orientation label:has(:checked) { border-color: var(--ink); background: var(--wash); color: var(--ink); }
-.orientation input { appearance: none; margin: 0; width: 23px; height: 18px; border: 1px solid; padding: 3px; cursor: pointer; }
+.orientation input { appearance: none; margin: 0; width: 23px; height: 18px; border: 1px solid; outline: 1px solid; outline-offset: -5px; cursor: pointer; }
 .orientation input[value='portrait'] { width: 18px; height: 23px; }
-.orientation input:checked { background: currentColor content-box; }
 .orientation label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 3px; }
-.orientation input:focus-visible { outline: none; }
 @media (forced-colors: active) { .orientation input { appearance: auto; } }
 .check-list { gap: .15rem .9rem; }
 .check { display: inline-flex; align-items: center; gap: .45rem; min-height: 34px; }
