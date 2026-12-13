@@ -27,8 +27,8 @@ curl -fsSL https://raw.githubusercontent.com/goncalossilva/stillroom/main/.env.e
 ## Try one frame
 
 1. Open **Calendar** and set your timezone and refresh times.
-2. Wake the frame. In **Frames**, choose **Discover** or enter its private IPv4 address. Confirm the device and orientation. Registration replaces its upstream schedule.
-3. Check **Preview**. Stillroom fills the screen, keeping faces and other subjects in view where possible. If the frame is awake, **Show now** sends that crop immediately without changing the wake schedule.
+2. Wake the frame. In **Frames**, choose **Add frame** to search the network, or use **Add by IP** to enter its private IPv4 address. Confirm the device and orientation. Registration replaces its upstream schedule.
+3. Check **Preview**. Stillroom fills the screen, keeping faces and other subjects in view where possible. Hover over or tap **?** to see why it picked a photo. If the frame is awake, **Show now** sends that crop immediately without changing the wake schedule.
 4. In **Library → Subjects**, check the groups and name people or cats. You can also open a photo to label someone Stillroom missed.
 5. Open **Library → Themes** to edit the six starter themes or describe your own.
 

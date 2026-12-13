@@ -26,7 +26,7 @@ function html(value) {
 }
 
 const icon = name => `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
-const badge = (text, tone = '') => `<span class="badge ${tone}">${html(text)}</span>`;
+const badge = text => `<span class="badge">${html(text)}</span>`;
 const itemById = (list, id) => list.find(item => String(item.id) === String(id));
 const field = (form, name) => form.elements.namedItem(name);
 const value = (form, name) => field(form, name).value.trim();
@@ -98,7 +98,7 @@ function watchUpdates() {
   let stream, latest, retry;
   let syncing = false;
   const behind = () => latest && (latest.library > data.library_revision || latest.frames > data.frame_revision);
-  const busy = () => updating || photoUpload?.busy || modal.open || $('.matches input:checked', workspace);
+  const busy = () => updating || photoUpload?.busy || modal.open || $('.matches input:checked, .pick-help [role="tooltip"]:not([hidden])', workspace);
 
   async function sync() {
     clearTimeout(retry);
@@ -199,8 +199,8 @@ function render({ preservePhotos = true } = {}) {
     }, 'Household schedule saved.'));
   }
   if (main === 'preview') {
-    const expanded = new Set([...workspace.querySelectorAll('details[open] [data-frame-reason]')].map(summary => summary.dataset.frameReason));
-    workspace.innerHTML = renderPreview(expanded);
+    workspace.innerHTML = renderPreview();
+    bindPickHelp(workspace);
   }
   updateWakeAlerts();
 }
@@ -223,8 +223,7 @@ function link(label, href, glyph) {
 }
 
 function tools(main) {
-  if (main === 'calendar') return link('Preview next picks', '#preview', 'arrow');
-  if (main === 'frames' && data.frames.length) return button('Discover', 'discover') + button('Add frame', 'frame-add', { icon: 'plus', primary: true });
+  if (main === 'frames' && data.frames.length) return button('Add frame', 'discover', { icon: 'plus', plain: true });
   return '';
 }
 
@@ -240,12 +239,12 @@ function empty(title, description, buttons = '') {
   return `<div class="empty"><h2>${title}</h2><p>${description}</p>${buttons ? `<div class="actions">${buttons}</div>` : ''}</div>`;
 }
 
-function formatDate(raw, withTime = false) {
+function formatDate(raw, style = 'date') {
   if (!raw) return '—';
   const date = new Date(raw);
   if (Number.isNaN(date.valueOf())) return String(raw);
-  const options = { dateStyle: withTime ? 'medium' : 'long' };
-  if (withTime) options.timeStyle = 'short';
+  const options = style === 'brief' ? { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }
+    : style === 'timestamp' ? { dateStyle: 'medium', timeStyle: 'short' } : { dateStyle: 'long' };
   const dateOnly = typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw);
   try {
     return new Intl.DateTimeFormat(undefined, {
@@ -296,7 +295,7 @@ function renderFrames() {
       <div class="frame-screen portrait"><div class="mat"><img src="/static/frame-study.svg" alt="" width="480" height="640"></div></div>
       <div><p class="caption">BLOOMIN8 Canvas</p><h1>Add your first frame</h1>
         <p>Wake your Canvas and connect it to the same network as Stillroom. Keep it awake while you pair it.</p>
-        <div class="actions">${button('Discover', 'discover', { primary: true })}${button('Add by IP', 'frame-add')}</div>
+        <div class="actions">${button('Add frame', 'discover', { icon: 'plus', primary: true })}</div>
         <a href="#library">Library <span>${photoCount()}</span>${icon('arrow')}</a>
         <a href="#calendar">Calendar <span>${cadenceLabel(cadence)} · ${html(times.join(', '))}</span>${icon('arrow')}</a>
       </div></section>`;
@@ -310,17 +309,24 @@ function renderFrames() {
     const src = confirmedPhoto ? thumbUrl(last.photo_id) : snapshot;
     const panel = confirmedPhoto ? deliveryPanel(frame, last) : frame;
     const image = picture(src, confirmedPhoto ? last.crop : null, ` data-picture-unavailable="${missing}"`);
-    const battery = frame.battery != null && frame.battery <= 20 ? badge(`Low battery · ${frame.battery}%`, 'warning') : '';
-    return `<article>${frameScreen(panel, image)}<div class="stack">
-      <div><p class="caption">${html(panel.orientation || 'Canvas')} · <span data-picture-status>${label}</span></p><h2>${html(frame.name)}</h2>${battery}</div>
-      ${frameWake(frame)}${button('Open frame', 'frame-open', { id: frame.id })}</div></article>`;
+    const battery = frame.battery == null ? '' : frame.battery <= 20
+      ? ` · <span class="frame-warning">Low battery (${frame.battery}%)</span>` : ` · ${frame.battery}% battery`;
+    return `<article>${frameScreen(panel, image)}<div>
+      <p class="caption">${html(panel.orientation)} · <span data-picture-status>${label}</span></p>
+      ${frameTitle(frame)}<p class="help frame-status" role="status">${frameWake(frame)}${battery}</p></div></article>`;
   }).join('')}</div>`;
 }
 
-function frameWake(frame) {
+function frameTitle(frame) {
+  return `<h2><button class="frame-title" data-action="frame-open" data-id="${html(frame.id)}" aria-label="Open ${html(frame.name)} frame">${html(frame.name)}${icon('chevron')}</button></h2>`;
+}
+
+function frameWake(frame, full = false) {
   const due = Date.parse(frame.next_wake) + wakeGrace;
-  if (!Number.isFinite(due)) return '<p class="help">No wake scheduled</p>';
-  return `<p class="wake-time" role="status" data-wake-due="${due}">${icon('clock')} <span><span data-wake-label>Next wake</span> · ${html(formatDate(frame.next_wake, true))}</span></p>`;
+  if (!Number.isFinite(due)) return full ? '<div><dt>Next wake</dt><dd>Not scheduled</dd></div>' : 'No wake scheduled';
+  const date = formatDate(frame.next_wake, full ? 'timestamp' : 'brief');
+  if (full) return `<div data-wake-due="${due}"><dt data-wake-label>Next wake</dt><dd>${html(date)}</dd></div>`;
+  return `<span data-wake-due="${due}"><span data-wake-label>Next wake</span><span class="brief-time"> ${html(date)}</span></span>`;
 }
 
 function updateWakeAlerts() {
@@ -342,36 +348,54 @@ function updateWakeAlerts() {
 function frameFacts(frame) {
   return `<dl class="facts">
     <div><dt>Battery</dt><dd>${frame.battery != null ? `${html(frame.battery)}%` : 'Not reported'}</dd></div>
-    <div><dt>Last contact</dt><dd>${frame.last_seen ? html(formatDate(frame.last_seen, true)) : 'Not contacted yet'}</dd></div></dl>
-    <section class="stack"><div><h3>Next pick</h3>${frameWake(frame)}</div>${previewImage(frame)}${previewDetails(frame)}</section>
-    <dl class="facts">
+    <div><dt>Last contact</dt><dd>${frame.last_seen ? html(formatDate(frame.last_seen, 'timestamp')) : 'Not contacted yet'}</dd></div>
+    ${frameWake(frame, true)}</dl>
+    ${frameHistory(frame)}
+    <details><summary>Device details</summary><dl class="facts">
     <div><dt>IP address</dt><dd>${html(frame.host)}</dd></div>
     <div><dt>Resolution</dt><dd>${html(frame.width)} × ${html(frame.height)} px</dd></div>
-    <div><dt>Firmware</dt><dd>${html(frame.version || 'Not reported')}</dd></div></dl>
-    ${frameHistory(frame)}`;
+    <div><dt>Firmware</dt><dd>${html(frame.version || 'Not reported')}</dd></div></dl></details>
+    <details><summary>Next photo</summary>${previewImage(frame, 'detail')}</details>`;
 }
 
-function renderPreview(expanded) {
+function renderPreview() {
   if (!data.frames.length) return page('Preview') + empty('No frames yet', 'Add a frame to see its next scheduled photo.', link('Go to frames', '#frames', 'arrow'));
   const picks = data.frames.map(frame => frame.preview?.photo_id).filter(id => id != null);
   return `${page('Preview', `Next scheduled photos · ${data.settings.timezone}`)}<div class="frame-grid">${data.frames.map(frame => `<article>
-    ${previewImage(frame)}<div class="stack"><div class="spread"><h2>${html(frame.name)}</h2>${picks.filter(id => id === frame.preview?.photo_id).length > 1 ? badge('Shared pick') : ''}</div>
-    ${frameWake(frame)}
-    <div class="actions">${frame.preview?.photo_id != null ? button('Show now', 'frame-show', { id: frame.id, primary: true }) : ''}${button('Frame & history', 'frame-open', { id: frame.id })}</div>
-    ${previewDetails(frame, expanded.has(String(frame.id)))}</div></article>`).join('')}</div>`;
+    ${previewImage(frame)}<div>
+    <p class="caption" role="status">${frameWake(frame)}${picks.filter(id => id === frame.preview?.photo_id).length > 1 ? ' · Shared pick' : ''}</p>
+    ${frameTitle(frame)}
+    ${frame.preview?.photo_id != null ? button('Show now', 'frame-show', { id: frame.id }) : ''}</div></article>`).join('')}</div>`;
 }
 
-function previewImage(frame) {
-  return frame.preview?.photo_id == null
-    ? '<div class="frame-screen"><span class="caption">No new picture</span></div>'
-    : frameScreen(frame, picture(thumbUrl(frame.preview.photo_id), frame.preview.crop));
+function previewImage(frame, context = 'preview') {
+  const { photo_id: photo, crop, reason } = frame.preview || {};
+  if (photo == null) return `<div class="frame-screen"><p class="help">${html(reason || 'No photo is predicted yet.')}</p></div>`;
+  const id = `${context}-reason-${encodeURIComponent(frame.id)}`;
+  return `<div class="preview-image">${frameScreen(frame, picture(thumbUrl(photo), crop))}
+    <div class="pick-help"><button type="button" data-frame-reason="${html(frame.id)}" aria-label="Why this photo?" aria-describedby="${id}"><span aria-hidden="true">?</span></button>
+      <p role="tooltip" id="${id}" hidden>${html(reason)}</p></div></div>`;
 }
 
-function previewDetails(frame, expanded = false) {
-  const { photo_id: photoId, reason } = frame.preview || {};
-  const photo = photoId == null ? null : itemById(data.photos, photoId);
-  return `${photo ? `<p class="help">${html(photoTitle(photo, 'Predicted photo'))}</p>` : ''}
-    ${photoId == null ? `<p>${html(reason || 'No photo is predicted yet.')}</p>` : `<details${expanded ? ' open' : ''}><summary data-frame-reason="${html(frame.id)}">Why this photo?</summary><p class="help">${html(reason)}</p></details>`}`;
+function bindPickHelp(root) {
+  for (const help of root.querySelectorAll('.pick-help')) {
+    const trigger = $('button', help);
+    const tip = $('[role="tooltip"]', help);
+    help.onpointerenter = event => {
+      if (event.pointerType === 'mouse') tip.hidden = false;
+    };
+    help.onpointerleave = event => {
+      if (event.pointerType === 'mouse' && !trigger.matches(':focus-visible')) tip.hidden = true;
+    };
+    trigger.onfocus = () => {
+      if (trigger.matches(':focus-visible')) tip.hidden = false;
+    };
+    trigger.onblur = () => { tip.hidden = true; };
+    trigger.onclick = () => {
+      trigger.focus({ preventScroll: true });
+      tip.hidden = !tip.hidden;
+    };
+  }
 }
 
 function frameHistory(frame) {
@@ -379,16 +403,17 @@ function frameHistory(frame) {
     const confirmed = entry.confirmed === true;
     const status = confirmed ? 'Confirmed' : entry.confirmed === false ? 'Display failed' : entry.immediate ? 'Uploaded, unconfirmed' : 'Offered';
     const thumb = `<span class="history-image" style="--history-aspect:${panelAspect(deliveryPanel(frame, entry))}">${media(entry.photo_id, 'history-thumb', entry.crop)}</span>`;
-    return `<li><div class="history-entry">${thumb}<div><span>${html(formatDate(entry.offered_at, true))}</span>${entry.immediate ? '<div class="help">Show now</div>' : ''}</div></div>${badge(status, confirmed ? '' : 'quiet')}</li>`;
+    return `<li><div class="history-entry">${thumb}<div>${html(status)}<p class="help">${html(formatDate(entry.offered_at, 'timestamp'))}</p></div></div></li>`;
   }).join('');
-  return `<section class="stack"><div><h3>Display history</h3><p class="help">An offer or upload doesn’t confirm the display changed.</p></div>${list ? `<ul class="log">${list}</ul>` : '<p class="muted">No pictures have been offered yet.</p>'}</section>`;
+  return `<div><h3>Display history</h3>${list ? `<ul class="log">${list}</ul>` : '<p class="muted">No pictures have been offered yet.</p>'}</div>`;
 }
 
 function openFrame(frame) {
   dialog(frame.name, `<div class="stack">
-    <div><div class="spread frame-modal-tools"><p class="caption">${html(frame.orientation || 'Canvas')}</p><div class="actions">${button('Sync now', 'frame-sync', { id: frame.id })}${button('Edit frame', 'frame-edit', { id: frame.id })}</div></div>
+    <div><div class="spread frame-modal-tools"><p class="caption">${html(frame.orientation || 'Canvas')}</p><div class="actions">${button('Sync now', 'frame-sync', { id: frame.id, plain: true })}${button('Edit frame', 'frame-edit', { id: frame.id, plain: true })}</div></div>
     <p class="frame-action-status help" data-frame-sync-status role="status"></p></div>
     <div class="stack" data-frame-facts>${frameFacts(frame)}</div></div>`);
+  bindPickHelp(modal);
   updateWakeAlerts();
 }
 
@@ -420,7 +445,11 @@ function syncFrame(control, frame) {
     refresh() {
       const current = itemById(data.frames, frame.id);
       if (current && modal.open && body.isConnected) {
-        $('[data-frame-facts]', body).innerHTML = frameFacts(current);
+        const facts = $('[data-frame-facts]', body);
+        const sections = [...facts.querySelectorAll('details')].map(section => section.open);
+        facts.innerHTML = frameFacts(current);
+        facts.querySelectorAll('details').forEach((section, index) => { section.open = sections[index]; });
+        bindPickHelp(facts);
         updateWakeAlerts();
       }
     },
@@ -474,7 +503,7 @@ async function runFrameAction(control, op, fields, { pending, success, failure, 
 
 async function discoverFrames() {
   const manual = button('Add by IP', 'frame-add', { icon: 'plus' });
-  dialog('Discover frames', `<div class="stack"><p role="status">Looking for awake frames on your local network…</p><p class="help">A sleeping frame or blocked LAN discovery won’t show up here.</p><div class="actions">${manual}</div></div>`);
+  dialog('Add frame', `<div class="stack"><p role="status">Looking for awake frames on your network…</p><div class="actions">${manual}</div></div>`);
   const loadingBody = $('.dialog-body', modal);
   try {
     const response = await action('discover');
@@ -1467,7 +1496,7 @@ function regionData(id) {
 function replacementControl(trigger) {
   if (trigger?.href) return [...workspace.querySelectorAll('a')].find(link => link.href === trigger.href);
   if (trigger?.dataset.frameReason != null) return [...workspace.querySelectorAll('[data-frame-reason]')]
-    .find(summary => summary.dataset.frameReason === trigger.dataset.frameReason);
+    .find(button => button.dataset.frameReason === trigger.dataset.frameReason);
   return [...document.querySelectorAll('#tools [data-action], main [data-action]')]
     .find(control => control.dataset.action === trigger?.dataset.action && control.dataset.id === trigger?.dataset.id);
 }
@@ -1544,6 +1573,15 @@ function dispatch(control) {
 $('.skip-link').addEventListener('click', event => {
   event.preventDefault();
   workspace.focus();
+});
+
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape') return;
+  const tip = $('.pick-help [role="tooltip"]:not([hidden])', modal.open ? modal : workspace);
+  if (tip) {
+    event.preventDefault();
+    tip.hidden = true;
+  }
 });
 
 document.addEventListener('click', event => {

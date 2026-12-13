@@ -96,9 +96,27 @@ li:last-child { padding-bottom: 0; }
 .setup a .icon { width: 18px; }
 .setup a:hover { color: var(--accent); }
 .frame-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 3rem 2rem; }
-.frame-grid > article { display: flex; flex-direction: column; gap: 1.5rem; min-width: 0; }
+.frame-grid > article { display: flex; position: relative; flex-direction: column; gap: 1.25rem; min-width: 0; }
+.frame-title { display: flex; align-items: center; justify-content: space-between; width: 100%; text-align: left; letter-spacing: inherit; padding: 0; border: 0; background: none; }
+.frame-title::after { content: ''; position: absolute; inset: 0; }
+.frame-title:hover { color: var(--accent); }
+.frame-title .icon { width: 1.2rem; height: 1.2rem; }
+.frame-status { margin-top: .45rem; }
+.frame-warning .brief-time { display: none; }
+.facts .frame-warning dt { color: inherit; }
 .frame-grid > article:only-child { grid-column: 1 / -1; width: 100%; }
-.frame-grid .button { justify-self: start; }
+.frame-grid .button { position: relative; margin-top: 1rem; }
+.frame-screen > .help { padding: 1.25rem; text-align: center; }
+.preview-image { position: relative; }
+.pick-help { position: absolute; z-index: 1; top: .25rem; right: .5rem; width: min(18rem, 100% - 1rem); display: grid; justify-items: end; pointer-events: none; }
+.pick-help > * { pointer-events: auto; }
+.pick-help button { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; background: none; color: var(--muted); }
+.pick-help button span { display: grid; place-items: center; width: 19px; height: 19px; border: 1px solid; border-radius: 50%; font: 500 .85rem/1 var(--display); }
+.pick-help button:is(:hover, :focus-visible) { color: var(--ink); }
+.pick-help [role='tooltip'] { padding: .8rem 1rem; border-radius: 9px; color: var(--paper); background: var(--ink); box-shadow: 0 4px 18px #25201c24; }
+[data-frame-facts] .log { margin-top: .8rem; }
+[data-frame-facts] details summary { padding-block: .4rem; }
+[data-frame-facts] :is(.preview-image, details > .frame-screen) { max-width: 22rem; margin: .8rem auto; }
 .frame-screen { display: grid; place-items: center; overflow: clip; border-radius: 14px; aspect-ratio: 4 / 3; width: 100%; background: linear-gradient(120deg, #f3f0e9, #e6e1d8); }
 .setup .frame-screen { position: relative; isolation: isolate; aspect-ratio: 1; background: linear-gradient(115deg, #d6c9b9, #eee6d9 50%, #c1b19f); }
 .setup .frame-screen::before { content: ''; position: absolute; inset: -10%; z-index: -1; background: linear-gradient(126deg, #67544055 18%, transparent 18% 33%, #78695630 33% 37%, transparent 37% 76%, #684f3529 76%); filter: blur(12px); }
@@ -113,17 +131,14 @@ li:last-child { padding-bottom: 0; }
 .frame-picture, .frame-picture img { background: #f9f6ec; }
 .frame-picture img { object-fit: contain; }
 .media img.cropped-picture { inset: var(--crop-top) auto auto var(--crop-left); width: var(--crop-width); height: var(--crop-height); max-width: none; object-fit: fill; }
-dialog .frame-screen { max-width: 22rem; justify-self: center; }
+.history-thumb img { object-fit: contain; }
 .frame-warning { color: var(--danger); }
-.wake-time.frame-warning { align-items: start; }
-.frame-warning .icon { margin-top: .2em; }
 .frame-modal-tools { flex-wrap: wrap; gap: .6rem 1rem; }
 .frame-modal-tools .caption { margin: 0; }
 .frame-action-status:not(:empty) { margin-top: .55rem; }
 .frame-action-status.is-error { color: var(--danger); }
 .facts dt { color: var(--muted); }
 .facts dd { margin: 0; text-align: right; }
-.wake-time { display: flex; gap: .45rem; align-items: center; }
 .history-entry { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: .55rem; }
 .history-image { display: grid; place-items: center; width: 56px; height: 44px; border-radius: 4px; overflow: hidden; background: var(--wash); }
 .history-thumb { width: min(100%, calc(44px * var(--history-aspect, 56 / 44))); aspect-ratio: var(--history-aspect, 56 / 44); }
@@ -235,7 +250,7 @@ dialog::backdrop { background: #211d196b; }
   .photo-grid { --photo-columns: 3; }
 }
 @media (max-width: 900px) {
-  .masthead { position: static; grid-template-columns: auto 1fr; gap: .4rem; padding: .75rem 4.5% 0; }
+  .masthead { position: static; grid-template-columns: auto 1fr; grid-template-rows: 44px auto; gap: .4rem; padding: .5rem 4.5% 0; }
   .navigation { grid-row: 2; grid-column: 1 / -1; justify-content: center; gap: 5vw; }
   .setup, .frame-grid > article:only-child { gap: 5%; }
   .setup .button { padding: .75rem 1.1rem; }
