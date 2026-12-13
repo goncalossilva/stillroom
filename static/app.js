@@ -420,7 +420,8 @@ function openFrame(frame) {
 function frameEditor(frame, candidate) {
   const existing = Boolean(frame);
   dialog(existing ? 'Edit frame' : 'Add frame', `<form class="stack">
-    ${existing ? `<p class="help">LAN address: ${html(frame.host)}</p>` : `<p class="help">Keep the frame awake and on the same local network. Adding it can replace its current upstream schedule.</p><label>Frame IP address<input name="host" autocomplete="off" required placeholder="192.168.1.42" value="${html(candidate?.host)}"></label>`}
+    ${existing ? '' : '<p class="help">Keep the frame awake and on the same local network. Adding it can replace its current upstream schedule.</p>'}
+    <label>Frame IP address<input name="host" autocomplete="off" required placeholder="192.168.1.42" value="${html(frame?.host ?? candidate?.host)}"></label>
     <label>Frame label<input name="name" required maxlength="120" placeholder="Living room" value="${html(frame?.name ?? candidate?.name)}"></label>
     <label>Physical orientation<select name="orientation">${orientations.map(option => `<option value="${option}"${option === frame?.orientation ? ' selected' : ''}>${option[0].toUpperCase() + option.slice(1)}</option>`).join('')}</select></label>
     ${formEnd(existing ? 'Save frame' : 'Register frame')}
@@ -428,7 +429,7 @@ function frameEditor(frame, candidate) {
   const form = $('.dialog-body form', modal);
   bindForm(form, () => save(existing ? 'frame_update' : 'frame_add', {
     name: value(form, 'name'), orientation: value(form, 'orientation'),
-    ...(existing ? { id: frame.id } : { host: value(form, 'host') }),
+    id: frame?.id, host: value(form, 'host') === frame?.host ? undefined : value(form, 'host'),
   }, existing ? 'Frame updated.' : 'Frame registered.', { close: true }));
 }
 

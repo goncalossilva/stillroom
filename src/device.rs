@@ -202,7 +202,7 @@ fn device_agent() -> Agent {
         .into()
 }
 
-fn endpoint(host: &str) -> Result<SocketAddrV4, String> {
+pub(crate) fn endpoint(host: &str) -> Result<SocketAddrV4, String> {
     let ip = host
         .trim()
         .parse::<Ipv4Addr>()

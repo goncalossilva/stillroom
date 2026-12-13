@@ -140,10 +140,15 @@ fn save_settings(c: &Connection, input: &Value) -> Result<(), String> {
 fn update_frame(c: &Connection, input: &Value) -> Result<(), String> {
     let id = text(input, "id", ID_LIMIT)?;
     let (name, orientation) = frame_details(input)?;
+    let host = optional_text(input, "host", 128)?;
+    if let Some(host) = host {
+        // A sleeping frame can change leases. Verify the serial on the next live operation.
+        crate::device::endpoint(host)?;
+    }
     require_change(
         c.execute(
-            "UPDATE frames SET name = ?1, orientation = ?2 WHERE id = ?3",
-            params![name, orientation, id],
+            "UPDATE frames SET name = ?1, orientation = ?2, host = COALESCE(?3, host) WHERE id = ?4",
+            params![name, orientation, host, id],
         ),
         "Frame",
     )
@@ -672,7 +677,7 @@ mod tests {
     }
 
     #[test]
-    fn updates_frame_label_and_orientation_without_replacing_registration() -> TestResult {
+    fn edits_frame_address_without_replacing_registration_or_wake() -> TestResult {
         let c = db()?;
         c.execute(
             "INSERT INTO frames (id, host, name, orientation, width, height, token, next_wake)
@@ -686,20 +691,29 @@ mod tests {
         input["orientation"] = json!("square");
         assert!(mutate(&c, &input).is_err());
         input["orientation"] = json!("landscape");
+        input["host"] = json!("127.0.0.1");
+        assert!(mutate(&c, &input).is_err());
+        input["host"] = json!(" 192.168.1.55 ");
         mutate(&c, &input)?;
+        // A label edit from another open tab must not restore the old IP.
+        mutate(
+            &c,
+            &json!({"op":"frame_update", "id":"serial", "name":"Den", "orientation":"landscape"}),
+        )?;
         let frame = c.query_row(
-            "SELECT json_array(name,orientation,host,width,height,token) FROM frames WHERE id='serial'",
+            "SELECT json_array(name,orientation,host,width,height,token,next_wake) FROM frames WHERE id='serial'",
             [], |row| read_json(row, 0),
         )?;
         assert_eq!(
             frame,
             json!([
-                "Kitchen",
+                "Den",
                 "landscape",
-                "192.168.1.40",
+                "192.168.1.55",
                 480,
                 800,
-                "existing-token"
+                "existing-token",
+                "2026-06-24T08:00:00Z"
             ])
         );
         Ok(())

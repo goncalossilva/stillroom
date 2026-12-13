@@ -11,7 +11,7 @@ Use one origin for the dashboard, frame callbacks and image URLs. To use `APP_UR
 3. If frames are on a separate network, allow their reserved addresses to reach **only** `GET /eink_*` on this host: `/eink_pull`, `/eink_signal` and `/eink_images/*`. Keep the dashboard and `/api/*` restricted to trusted clients. Preserve paths and `X-Access-Token`, without redirects. The [Canvas protocol](https://github.com/ARPOBOT-BLOOMIN8/eink_canvas_home_assistant_component/blob/main/docs/Schedule_Pull_API.md#54-static-file-http-server-requirements) requires a direct `200` for images, `Content-Type: image/jpeg`, accurate `Content-Length`, no compression and no chunked transfer.
 4. Allow request bodies up to 256 MiB on `/api/photos` and enough time for the upload and image processing.
 
-Registration, **Sync now** and **Show now** also require the server to reach the awake frame on TCP port 80. If its IP changes, register it again at the new address. Stillroom identifies the frame by serial number, not by IP.
+Registration, **Sync now** and **Show now** also require the server to reach the awake frame on TCP port 80. If its IP changes, use **Edit frame** to update the address, even while the frame is asleep. This doesn’t change its token or wake schedule. Stillroom checks the serial number before syncing or uploading.
 
 Each frame receives its own token at registration. If `APP_URL` changes, recreate the web container and re-register each frame while it’s awake. Changing only the proxy’s backend address doesn’t require re-registration.
 
