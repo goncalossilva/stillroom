@@ -160,12 +160,14 @@ fn changed_serial_and_redirects_prevent_enrollment() -> TestResult {
 }
 
 #[test]
-fn landscape_file_contains_clockwise_pixels_baseline_jpeg_and_full_photo() -> TestResult {
+fn landscape_file_contains_clockwise_pixels_and_fills_panel_in_baseline_jpeg() -> TestResult {
     let dir = tempfile::tempdir()?;
     let source = dir.path().join("from-worker.png");
     let out = dir.path().join("frames/photo_L.jpg");
-    photo().save(&source)?;
-    render(&source, &out, 120, 180, "landscape")?;
+    let photo = photo();
+    photo.save(&source)?;
+    let crop = cover_crop(photo.dimensions(), (120, 180), "landscape", &[])?;
+    render(&source, &out, 120, 180, "landscape", crop)?;
     let bytes = fs::read(&out)?;
     // Baseline SOF0, 8-bit precision, 180 rows, 120 columns, 3 components.
     let sof = bytes
@@ -176,14 +178,14 @@ fn landscape_file_contains_clockwise_pixels_baseline_jpeg_and_full_photo() -> Te
     let stored = image::load_from_memory(&bytes)?.into_rgb8();
     assert_eq!(stored.dimensions(), (120, 180));
     let displayed = image::imageops::rotate270(&stored);
-    assert_color(*displayed.get_pixel(90, 2), [255, 255, 255]);
-    assert_color(*displayed.get_pixel(90, 117), [255, 255, 255]);
-    assert_color(*displayed.get_pixel(2, 60), [200, 30, 30]);
-    assert_color(*displayed.get_pixel(177, 60), [30, 185, 40]);
+    assert_color(*displayed.get_pixel(30, 2), [200, 30, 30]);
+    assert_color(*displayed.get_pixel(30, 117), [200, 30, 30]);
+    assert_color(*displayed.get_pixel(150, 2), [30, 185, 40]);
+    assert_color(*displayed.get_pixel(150, 117), [30, 185, 40]);
 
     // Repeated requests serve the completed cache entry without reading the source again.
     fs::remove_file(&source)?;
-    render(&source, &out, 120, 180, "landscape")?;
+    render(&source, &out, 120, 180, "landscape", crop)?;
     assert_eq!(fs::read(out)?, bytes);
     Ok(())
 }
@@ -193,7 +195,9 @@ fn normalized_raster_is_not_reoriented_and_metadata_is_stripped() -> TestResult 
     let dir = tempfile::tempdir()?;
     let source = dir.path().join("worker.jpg");
     let out = dir.path().join("worker_P.jpg");
-    photo().save(&source)?;
+    let photo = photo();
+    photo.save(&source)?;
+    let crop = cover_crop(photo.dimensions(), (120, 180), "portrait", &[])?;
     let mut jpeg = fs::read(&source)?;
     // Simulate normalized pixels with a stale EXIF Orientation = 6 (rotate 90° CW).
     jpeg.splice(
@@ -204,11 +208,11 @@ fn normalized_raster_is_not_reoriented_and_metadata_is_stripped() -> TestResult 
         ],
     );
     fs::write(&source, jpeg)?;
-    render(&source, &out, 120, 180, "portrait")?;
+    render(&source, &out, 120, 180, "portrait", crop)?;
     let pixels = image::open(&out)?.into_rgb8();
     assert_color(*pixels.get_pixel(15, 90), [200, 30, 30]);
     assert_color(*pixels.get_pixel(105, 90), [30, 185, 40]);
-    assert_color(*pixels.get_pixel(60, 0), [255, 255, 255]);
+    assert_color(*pixels.get_pixel(15, 0), [200, 30, 30]);
     assert!(!fs::read(out)?.windows(6).any(|p| p == b"Exif\0\0"));
     Ok(())
 }
@@ -225,16 +229,76 @@ fn transparent_png_is_composited_over_white_and_failed_output_not_cached() -> Te
             Rgba([0, 0, 0, 128])
         }
     });
+    let crop = cover_crop(photo.dimensions(), (120, 180), "portrait", &[])?;
     fs::write(&source, b"unfinished copy")?;
-    assert!(render(&source, &out, 120, 180, "portrait").is_err());
+    assert!(render(&source, &out, 120, 180, "portrait", crop).is_err());
     assert!(!out.exists());
     photo.save(&source)?;
-    assert!(render(&source, &out, 120, 180, "landscape").is_err());
-    assert!(render(&source, &out, 0, 180, "portrait").is_err());
-    render(&source, &out, 120, 180, "portrait")?;
+    assert!(render(&source, &out, 120, 180, "landscape", crop).is_err());
+    assert!(render(&source, &out, 0, 180, "portrait", crop).is_err());
+    render(&source, &out, 120, 180, "portrait", crop)?;
     let pixels = image::open(out)?.into_rgb8();
     assert_color(*pixels.get_pixel(30, 90), [255, 255, 255]);
     assert_color(*pixels.get_pixel(90, 90), [127, 127, 127]);
+    Ok(())
+}
+
+#[test]
+fn cover_keeps_the_cluster_of_faces_whole_instead_of_averaging_in_the_outlier() -> TestResult {
+    let face = |x| CropSubject {
+        rect: CropRect {
+            x,
+            y: 0.3,
+            w: 0.08,
+            h: 0.16,
+        },
+        face: true,
+        confirmed: false,
+    };
+    let crop = cover_crop(
+        (180, 90),
+        (120, 180),
+        "portrait",
+        &[face(0.02), face(0.55), face(0.77)],
+    )?;
+    assert!(crop.x <= 0.55 && crop.x + crop.w >= 0.85, "{crop:?}");
+    Ok(())
+}
+
+#[test]
+fn landscape_cover_centers_on_an_oversized_subject_and_ignores_invalid_boxes() -> TestResult {
+    let face = |y| CropSubject {
+        rect: CropRect {
+            x: 0.15,
+            y,
+            w: 0.7,
+            h: 0.55,
+        },
+        face: true,
+        confirmed: false,
+    };
+    let cat = CropSubject {
+        rect: CropRect {
+            x: 0.3,
+            y: 0.05,
+            w: 0.4,
+            h: 0.2,
+        },
+        face: false,
+        confirmed: false,
+    };
+    let crop = cover_crop(
+        (120, 240),
+        (120, 180),
+        "landscape",
+        &[face(0.42), cat, face(f64::NAN)],
+    )?;
+    assert!((crop.y + crop.h / 2.0 - 0.695).abs() < 1e-9, "{crop:?}");
+    let centered = cover_crop((120, 240), (120, 180), "landscape", &[face(f64::NAN)])?;
+    assert!(
+        (centered.y + centered.h / 2.0 - 0.5).abs() < 1e-9,
+        "{centered:?}"
+    );
     Ok(())
 }
 

@@ -9,7 +9,7 @@ mod rendition;
 #[cfg(test)]
 mod tests;
 
-pub use rendition::render;
+pub(crate) use rendition::{CropRect, CropSubject, cover_crop, render};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};

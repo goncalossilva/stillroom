@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, ErrorKind, Write};
 use std::path::Path;
@@ -5,6 +6,7 @@ use std::path::Path;
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::{self, FilterType};
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, Rgb, RgbImage};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::portrait_dimensions;
@@ -14,22 +16,60 @@ const MAX_SOURCE_PIXELS: u64 = 64_000_000;
 const MAX_DECODE_BYTES: u64 = 256 * 1024 * 1024;
 const JPEG_QUALITY: u8 = 90;
 
+/// Coordinates in the upright source image, before any firmware rotation.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+pub(crate) struct CropRect {
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) w: f64,
+    pub(crate) h: f64,
+}
+
+pub(crate) struct CropSubject {
+    pub(crate) rect: CropRect,
+    pub(crate) face: bool,
+    pub(crate) confirmed: bool,
+}
+
+pub(crate) fn cover_crop(
+    (source_width, source_height): (u32, u32),
+    (width, height): (u32, u32),
+    orientation: &str,
+    subjects: &[CropSubject],
+) -> Result<CropRect, String> {
+    let (width, height, _) = layout(width, height, orientation)?;
+    if source_width == 0 || source_height == 0 {
+        return Err("Invalid photo dimensions".into());
+    }
+    let w = f64::from(width) * f64::from(source_height);
+    let h = f64::from(height) * f64::from(source_width);
+    // Cover keeps one dimension untouched, so the crop can only slide along a single axis.
+    let mut crop = CropRect {
+        x: 0.0,
+        y: 0.0,
+        w: (w / h).min(1.0),
+        h: (h / w).min(1.0),
+    };
+    if crop.w < 1.0 {
+        crop.x = subject_offset(crop.w, subjects, |(x, _)| x);
+    } else if crop.h < 1.0 {
+        crop.y = subject_offset(crop.h, subjects, |(_, y)| y);
+    }
+    Ok(crop)
+}
+
 /// Render the indexer's already EXIF-normalized raster into a portrait-layout JPEG.
-/// `out` is a cache key chosen by the caller and must end with `_P.jpg` or `_L.jpg`.
-/// Include the source revision, panel dimensions, and orientation in that key.
-pub fn render(
+/// `out` must end with `_P.jpg` or `_L.jpg`; a completed output is never regenerated.
+pub(crate) fn render(
     source: &Path,
     out: &Path,
     width: u32,
     height: u32,
     orientation: &str,
+    crop: CropRect,
 ) -> Result<(), String> {
-    let (width, height) = portrait_dimensions(width, height)?;
-    let (suffix, landscape) = match orientation {
-        "portrait" => ("_P.jpg", false),
-        "landscape" => ("_L.jpg", true),
-        _ => return Err("Frame orientation must be portrait or landscape".into()),
-    };
+    let (width, height, landscape) = layout(width, height, orientation)?;
+    let suffix = if landscape { "_L.jpg" } else { "_P.jpg" };
     if !out
         .file_name()
         .and_then(|name| name.to_str())
@@ -47,24 +87,107 @@ pub fn render(
         Err(err) => return Err(format!("Cannot read the rendition cache: {err}")),
     }
 
-    let source = decode(source)?;
-    let (target_width, target_height) = if landscape {
-        (height, width)
-    } else {
-        (width, height)
-    };
-    let resized = DynamicImage::ImageRgb8(flatten_on_white(source))
-        .resize(target_width, target_height, FilterType::Lanczos3)
-        .into_rgb8();
-    let mut frame = RgbImage::from_pixel(target_width, target_height, Rgb([255; 3]));
-    let x = i64::from((target_width - resized.width()) / 2);
-    let y = i64::from((target_height - resized.height()) / 2);
-    imageops::replace(&mut frame, &resized, x, y);
+    let source = flatten_on_white(decode(source)?);
+    let (x, w) = pixel_span(crop.x, crop.w, source.width());
+    let (y, h) = pixel_span(crop.y, crop.h, source.height());
+    let region = imageops::crop_imm(&source, x, y, w, h);
+    let mut frame = imageops::resize(&*region, width, height, FilterType::Lanczos3);
     if landscape {
         // The firmware rotates `_L.jpg` pixels counterclockwise when displaying them.
         frame = imageops::rotate90(&frame);
     }
     save_atomic(out, &frame)
+}
+
+fn layout(width: u32, height: u32, orientation: &str) -> Result<(u32, u32, bool), String> {
+    let (width, height) = portrait_dimensions(width, height)?;
+    match orientation {
+        "portrait" => Ok((width, height, false)),
+        "landscape" => Ok((height, width, true)),
+        _ => Err("Frame orientation must be portrait or landscape".into()),
+    }
+}
+
+fn subject_offset(length: f64, subjects: &[CropSubject], axis: impl Fn((f64, f64)) -> f64) -> f64 {
+    let spans: Vec<_> = subjects
+        .iter()
+        .filter_map(|s| {
+            let CropRect { x, y, w, h } = s.rect;
+            if ![x, y, w, h].into_iter().all(f64::is_finite) {
+                return None;
+            }
+            let start = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
+            let end = ((x + w).clamp(0.0, 1.0), (y + h).clamp(0.0, 1.0));
+            if start.0 >= end.0 || start.1 >= end.1 {
+                return None;
+            }
+            // Bounded weights favor prominent and confirmed subjects without letting area
+            // outweigh the number of people we can keep whole.
+            let area = (end.0 - start.0) * (end.1 - start.1);
+            let weight = 1.0 + area.sqrt() + f64::from(u8::from(s.confirmed));
+            Some((axis(start), axis(end), s.face, weight))
+        })
+        .collect();
+    let center = (1.0 - length) / 2.0;
+    let score = |start: f64| {
+        let end = start + length;
+        let mut score = [0.0; 6];
+        for &(lo, hi, face, weight) in &spans {
+            let visible = ((hi.min(end) - lo.max(start)) / (hi - lo)).clamp(0.0, 1.0);
+            let kind = if face { 0 } else { 2 };
+            // Keep as many faces whole as possible. Compare their visible coverage
+            // next, so a face too wide to fit still takes priority over other subjects.
+            if start <= lo + f64::EPSILON && end + f64::EPSILON >= hi {
+                score[kind] += 1.0;
+            }
+            score[kind + 1] += visible * weight;
+            score[4] -= visible * weight * (lo + hi - start - end).powi(2);
+        }
+        score[5] = -(start - center).abs();
+        score
+    };
+
+    // Containment and overlap are governed by where a crop edge crosses a box edge.
+    // Also sample between those offsets to leave room around a group when it fits,
+    // and center on individual subjects even if they are too wide to fit.
+    let mut edges = vec![0.0, 1.0 - length];
+    for &(lo, hi, _, _) in &spans {
+        edges.extend([lo, hi, lo - length, hi - length].map(|x| x.clamp(0.0, 1.0 - length)));
+    }
+    edges.sort_unstable_by(f64::total_cmp);
+    edges.dedup();
+    let candidates = edges
+        .iter()
+        .copied()
+        .chain(edges.windows(2).map(|p| f64::midpoint(p[0], p[1])))
+        .chain(
+            spans
+                .iter()
+                .map(|&(lo, hi, _, _)| ((lo + hi - length) / 2.0).clamp(0.0, 1.0 - length)),
+        );
+
+    let mut best = (center, score(center));
+    for start in candidates {
+        let s = score(start);
+        let order = s
+            .iter()
+            .zip(best.1)
+            .find_map(|(&a, b)| ((a - b).abs() > 1e-9).then(|| a.total_cmp(&b)));
+        if order == Some(Ordering::Greater) {
+            best = (start, s);
+        }
+    }
+    best.0
+}
+
+// A cover rect is normalized and the decoder bounds `pixels`. Round outwards to keep
+// any partially covered source pixels, including at the edges of a face.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn pixel_span(start: f64, length: f64, pixels: u32) -> (u32, u32) {
+    let scale = f64::from(pixels);
+    let start_px = (start * scale).floor() as u32;
+    let end_px = ((start + length) * scale).ceil() as u32;
+    (start_px, end_px.min(pixels) - start_px)
 }
 
 fn decode(source: &Path) -> Result<DynamicImage, String> {

@@ -92,9 +92,15 @@ fn record_pull(
         let filename = photo
             .as_ref()
             .map(|_| format!("{}_{suffix}.jpg", Uuid::new_v4().simple()));
+        // Freeze the framing at offer time. A later subject edit must not change this
+        // delivery between the pull, the JPEG download and display history.
+        let crop = photo
+            .as_deref()
+            .map(|id| photo_crop(&tx, id, width, height, &orientation))
+            .transpose()?;
         tx.execute(
             "INSERT INTO deliveries(frame_id,slot,pull_id,photo_id,offered_at,next_wake,filename,
-             expires_at,reason,width,height,orientation) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+             expires_at,reason,width,height,orientation,crop) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
             params![
                 frame,
                 slot,
@@ -107,7 +113,8 @@ fn record_pull(
                 reason,
                 width,
                 height,
-                orientation
+                orientation,
+                crop.map(|rect| json!(rect).to_string())
             ],
         )?;
         tx.execute("DELETE FROM plans WHERE frame_id=?", [&frame])?;
@@ -157,11 +164,19 @@ pub fn image(db: &Path, filename: &str) -> Result<PathBuf> {
 
 fn render_image(db: &Path, filename: &str) -> StoreResult<PathBuf> {
     let c = connect(db)?;
-    let (source, width, height, orientation): (String, u32, u32, String) = c.query_row(
-        "SELECT p.source,d.width,d.height,d.orientation FROM deliveries d JOIN photos p ON d.photo_id=p.id
+    let mut statement = c.prepare(
+        "SELECT p.source,d.width,d.height,d.orientation,d.crop,p.id FROM deliveries d JOIN photos p ON d.photo_id=p.id
          WHERE d.filename=? AND d.expires_at>? AND p.available AND NOT p.excluded",
-        params![filename,stamp(Timestamp::now())],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
-    ).optional()?.ok_or("Unknown image")?;
+    )?;
+    let mut rows = statement.query(params![filename, stamp(Timestamp::now())])?;
+    let row = rows.next()?.ok_or("Unknown image")?;
+    let source: String = row.get(0)?;
+    let (width, height, orientation): (u32, u32, String) = (row.get(1)?, row.get(2)?, row.get(3)?);
+    let crop = match row.get::<_, Option<String>>(4)? {
+        Some(json) => serde_json::from_str(&json)?,
+        None => photo_crop(&c, &row.get::<_, String>(5)?, width, height, &orientation)?,
+    };
+    drop(rows);
     let out = db
         .parent()
         .ok_or("Invalid data path")?
@@ -173,9 +188,53 @@ fn render_image(db: &Path, filename: &str) -> StoreResult<PathBuf> {
         width,
         height,
         &orientation,
+        crop,
     )?;
     Ok(out)
 }
+
+/// The same upright cover rectangle used for the rendered JPEG, without opening the raster.
+pub(crate) fn photo_crop(
+    c: &Connection,
+    photo_id: &str,
+    width: u32,
+    height: u32,
+    orientation: &str,
+) -> StoreResult<device::CropRect> {
+    let source_size = c.query_row(
+        "SELECT width,height FROM photos WHERE id=? AND available AND NOT excluded",
+        [photo_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    // A hand-drawn person box can enclose an independently detected face.
+    // Keep its confirmed-subject weight without counting it as a second face.
+    let mut q = c.prepare_cached(
+        "SELECT r.x,r.y,r.w,r.h,r.kind='person' AND r.model GLOB 'yunet*',
+                EXISTS(SELECT 1 FROM labels l WHERE l.region_id=r.id)
+         FROM regions r WHERE r.photo_id=? ORDER BY r.id",
+    )?;
+    let subjects = q
+        .query_map([photo_id], |r| {
+            Ok(device::CropSubject {
+                rect: device::CropRect {
+                    x: r.get(0)?,
+                    y: r.get(1)?,
+                    w: r.get(2)?,
+                    h: r.get(3)?,
+                },
+                face: r.get(4)?,
+                confirmed: r.get(5)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(device::cover_crop(
+        source_size,
+        (width, height),
+        orientation,
+        &subjects,
+    )?)
+}
+
 pub(super) fn valid_file(file: &str) -> bool {
     file.len() == 38
         && (file.ends_with("_P.jpg") || file.ends_with("_L.jpg"))
@@ -200,4 +259,48 @@ fn prune(db: &Path, c: &Connection, now: Timestamp) -> StoreResult<()> {
         c.execute("UPDATE deliveries SET filename=NULL WHERE filename=?", [f])?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use image::{Rgb, RgbImage};
+
+    use super::*;
+
+    #[test]
+    fn preview_and_render_use_the_stored_face_over_the_larger_body() -> StoreResult<()> {
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join("db");
+        let sources = dir.path().join("sources");
+        let source = sources.join("photo.png");
+        let out = dir.path().join("preview_P.jpg");
+        std::fs::create_dir(&sources)?;
+        RgbImage::from_fn(180, 90, |x, _| {
+            Rgb(if x < 90 { [200, 30, 30] } else { [30, 185, 40] })
+        })
+        .save(&source)?;
+
+        let c = connect(&db)?;
+        c.execute_batch(include_str!("../schema.sql"))?;
+        c.execute(
+            "INSERT INTO photos(id,width,height,source,thumb) VALUES('photo',180,90,?,'thumb')",
+            [source.to_str().ok_or("Invalid test path")?],
+        )?;
+        c.execute_batch(
+            "INSERT INTO regions(id,photo_id,kind,x,y,w,h,model) VALUES
+             ('body','photo','person',0.10,0.10,0.30,0.80,'yolox22-person:v2'),
+             ('manual','photo','person',0.10,0.10,0.30,0.80,'manual'),
+             ('face','photo','person',0.80,0.25,0.10,0.20,'yunet23:v2');
+             INSERT INTO labels VALUES('manual','Alex');",
+        )?;
+
+        let preview = photo_crop(&c, "photo", 120, 180, "portrait")?;
+        assert!(preview.x > 0.5);
+        assert_eq!(preview.h, 1.0);
+        device::render(&source, &out, 120, 180, "portrait", preview)?;
+        let rendered = image::open(out)?.into_rgb8();
+        assert_eq!(rendered.dimensions(), (120, 180));
+        assert!(rendered.pixels().all(|pixel| pixel[1] > 170));
+        Ok(())
+    }
 }
