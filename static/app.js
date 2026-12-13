@@ -1366,7 +1366,7 @@ function setupTimes(container, times) {
     renumber();
     if (focus) $('input', row).focus();
   }
-  for (const time of times?.length ? times : ['09:00']) appendTime(time);
+  for (const time of times?.length ? times : ['05:00']) appendTime(time);
   add.addEventListener('click', () => appendTime('', true));
 }
 

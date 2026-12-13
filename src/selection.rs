@@ -824,7 +824,7 @@ mod tests {
         );
         assert_eq!(
             calendar.next("kitchen", at("2027-01-03T11:00:00Z")?)?,
-            at("2027-01-04T09:00:00Z")?
+            at("2027-01-04T05:00:00Z")?
         );
         Ok(())
     }
@@ -869,7 +869,7 @@ mod tests {
     fn single_day_occasion_inherits_cadence_but_starts_on_its_own_date() -> TestResult {
         let db = catalog()?;
         db.execute_batch(
-            "UPDATE config SET cadence=2;
+            "UPDATE config SET cadence=2, times='[\"09:00\"]';
              INSERT INTO rules (title,kind,start,frame_ids,names,themes,priority)
                 VALUES ('Ana birthday','annual','06-24','[\"hall\"]','[\"Ana\"]','[]',10);",
         )?;

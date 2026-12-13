@@ -33,6 +33,24 @@ fn import(db: &Path, id: &str) -> Test {
     )?;
     Ok(())
 }
+
+#[test]
+fn default_refresh_time_applies_only_to_new_catalogs() -> Test {
+    let dir = tempdir()?;
+    let db = dir.path().join("db");
+    init(&db)?;
+    assert_eq!(state_page(&db, 0)?["settings"]["times"], json!(["05:00"]));
+
+    connect(&db)?.execute("UPDATE config SET times='[\"09:00\"]'", [])?;
+    let wake = "2027-06-24T08:00:00Z";
+    register(&db, "hall", wake)?;
+    init(&db)?;
+    let state = state_page(&db, 0)?;
+    assert_eq!(state["settings"]["times"], json!(["09:00"]));
+    assert_eq!(state["frames"][0]["next_wake"], wake);
+    Ok(())
+}
+
 #[test]
 fn actual_pull_reuses_household_preview_and_render_then_records_feedback() -> Test {
     let dir = tempdir()?;
