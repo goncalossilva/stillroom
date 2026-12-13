@@ -81,7 +81,7 @@ fn actual_pull_reuses_household_preview_and_render_then_records_feedback() -> Te
     );
     let file = offer["data"]["image_url"]
         .as_str()
-        .and_then(|s| s.strip_prefix(&format!("{ORIGIN}/images/")))
+        .and_then(|s| s.strip_prefix(&format!("{ORIGIN}/eink_images/")))
         .ok_or("no image")?;
     assert!(file.ends_with("_L.jpg"));
     let rendered = image(&db, file)?;

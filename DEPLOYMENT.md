@@ -8,7 +8,7 @@ Use one origin for the dashboard, frame callbacks and image URLs. To use `APP_UR
 
 1. Point your own hostname at the internal proxy. From the frames’ network, verify DNS and the **full certificate chain from a public CA**.
 2. Forward requests to `http://<docker-host>:13536` and preserve the original `Host` header. Restrict the backend port to the proxy and loopback. Restrict the proxy route to trusted clients too: Stillroom sees the proxy as its peer and has no login.
-3. Pass `/eink_pull`, `/eink_signal` and `/images/` through without redirects. Forward `X-Access-Token` on frame requests. The [Canvas protocol](https://github.com/ARPOBOT-BLOOMIN8/eink_canvas_home_assistant_component/blob/main/docs/Schedule_Pull_API.md#54-static-file-http-server-requirements) requires a direct `200` for images, `Content-Type: image/jpeg`, accurate `Content-Length`, no compression and no chunked transfer.
+3. If frames are on a separate network, allow their reserved addresses to reach **only** `GET /eink_*` on this host: `/eink_pull`, `/eink_signal` and `/eink_images/*`. Keep the dashboard and `/api/*` restricted to trusted clients. Preserve paths and `X-Access-Token`, without redirects. The [Canvas protocol](https://github.com/ARPOBOT-BLOOMIN8/eink_canvas_home_assistant_component/blob/main/docs/Schedule_Pull_API.md#54-static-file-http-server-requirements) requires a direct `200` for images, `Content-Type: image/jpeg`, accurate `Content-Length`, no compression and no chunked transfer.
 4. Allow request bodies up to 256 MiB on `/api/photos` and enough time for the upload and image processing.
 
 Each frame receives its own token at registration. If `APP_URL` changes, recreate the web container and re-register each frame while it’s awake. Changing only the proxy’s backend address doesn’t require re-registration.
@@ -23,7 +23,7 @@ The Library sends each file as the raw body of `POST /api/photos` with `Content-
 
 The supplied Compose file pulls `ghcr.io/goncalossilva/stillroom:latest` for `linux/amd64` or `linux/arm64`. To control upgrades, pin the shared `image` to `:latest@sha256:<index-digest>` using the top-level digest from `docker buildx imagetools inspect ghcr.io/goncalossilva/stillroom:latest`.
 
-Back up before updating. Keep the same Compose project to reuse the data volume. If upgrading from a version that used a photo mount, replace the old Compose file with the supplied one and remove the old library settings, keeping your `APP_URL` and updating any image pin. Active photos with cached JPEGs carry over. If a copy is missing, re-upload the same original to repair it.
+Back up before updating. Keep the same Compose project to reuse the data volume. Upgrade between wakes: the JPEG path changes from `/images/*` to `/eink_images/*`. Update any proxy path filters at the same time. A frame holding an old URL needs to repeat its pull to get the new URL. If upgrading from a version that used a photo mount, replace the old Compose file with the supplied one and remove the old library settings, keeping your `APP_URL` and updating any image pin. Active photos with cached JPEGs carry over. If a copy is missing, re-upload the same original to repair it.
 
 To update, run:
 

@@ -26,7 +26,7 @@ pub fn pull(
         record_pull(db, token, device_id, pull_id, cron_time, battery).map_err(message)?;
     Ok(match filename {
         Some(file) => {
-            json!({"status":200,"type":"SHOW","message":"Household selection","data":{"next_cron_time":next,"image_url":format!("{origin}/images/{file}")}})
+            json!({"status":200,"type":"SHOW","message":"Household selection","data":{"next_cron_time":next,"image_url":format!("{origin}/eink_images/{file}")}})
         }
         None => {
             json!({"status":204,"message":"Keep the current picture","data":{"next_cron_time":next}})

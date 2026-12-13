@@ -280,7 +280,7 @@ fn verify_image_origin(agent: &ureq::Agent, backend: &str, db: &Connection) -> T
             .ok_or("no image offer")?,
     )?;
     assert_eq!(url.origin().ascii_serialization(), ORIGIN);
-    assert!(url.path().starts_with("/images/"));
+    assert!(url.path().starts_with("/eink_images/"));
     Ok(())
 }
 

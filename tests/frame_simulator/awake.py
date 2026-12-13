@@ -118,7 +118,7 @@ def jpeg_sof(data):
 def check_rendition(url):
     parsed = urlsplit(url)
     assert f"{parsed.scheme}://{parsed.netloc}" == ORIGIN, url
-    assert parsed.path.startswith("/images/") and parsed.path.endswith("_L.jpg"), url
+    assert parsed.path.startswith("/eink_images/") and parsed.path.endswith("_L.jpg"), url
     assert not parsed.query and not parsed.fragment, url
     headers, data = request(parsed.path)
     assert headers.get_all("Content-Type") == ["image/jpeg"], headers

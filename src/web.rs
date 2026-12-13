@@ -25,7 +25,7 @@ pub fn public_routes(router: &mut Router) {
     router.get("/static/{asset}", asset);
     router.get("/eink_pull", pull);
     router.get("/eink_signal", signal);
-    router.get("/images/{filename}", image);
+    router.get("/eink_images/{filename}", image);
 }
 
 pub fn dashboard_routes(api: &mut Router) {
