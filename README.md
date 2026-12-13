@@ -28,9 +28,13 @@ curl -fsSL https://raw.githubusercontent.com/goncalossilva/stillroom/main/.env.e
 
 1. Open **Calendar** and set your timezone and refresh times.
 2. Wake the frame. In **Frames**, choose **Discover** or enter its private IPv4 address. Confirm the device and orientation. Registration replaces its upstream schedule.
-3. Check **Preview**. After the frame wakes, look for a confirmed display in its history. A download alone doesn’t count, and retries for the same wake reuse the same offer.
+3. Check **Preview**. Stillroom fills the screen, keeping faces and other subjects in view where possible. If the frame is awake, **Show now** sends that crop immediately without changing the wake schedule.
 4. In **Library → Subjects**, check the groups and name people or cats. You can also open a photo to label someone Stillroom missed.
 5. Open **Library → Themes** to edit the six starter themes or describe your own.
+
+**Frames** shows low battery at 20% or less and flags a wake that’s over five minutes late. Open a frame for its last contact, battery, firmware and display history. **Sync now** reads an awake frame without changing its settings. Until the first confirmed display, Stillroom can show a thumbnail of the frame’s previous gallery picture if the device makes it available.
+
+Only a display acknowledgement confirms a scheduled picture. A download or an accepted **Show now** upload isn’t confirmation. Retries for the same wake reuse the same offer.
 
 The highest-priority rule for the frame and local date wins. When a rule specifies both names and themes, a photo needs at least one match from **each** list. Stillroom ranks only eligible photos and uses capture dates for variety, not to infer age.
 
@@ -38,7 +42,7 @@ The highest-priority rule for the frame and local date wins. When a rule specifi
 
 Photos load as you scroll. Choose **Select** to pick photos, then **Delete** to remove them together. To select a range, pick the first photo and Shift-click the last, even if the first is no longer on screen. Deletion removes Stillroom’s copies, names, annotations and scores for those photos, but keeps delivery history. To keep a photo and its reviews without showing it on frames, use **Exclude from frames** instead.
 
-In **Subjects**, review possible matches between unnamed groups. **Merge** keeps the two groups together without naming them. **Keep separate** remembers they’re different, while **Skip** leaves the decision for later. You can also merge groups yourself or **Split** out appearances that don’t belong.
+In **Subjects**, review possible matches between unnamed groups. When available, each portrait in the merge dialog shows the camera’s original date and time. **Merge** keeps the two groups together without naming them. **Keep separate** remembers they’re different, while **Skip** leaves the decision for later. You can also merge groups yourself or **Split** out appearances that don’t belong.
 
 Naming a group confirms all its appearances. Renaming a subject also updates calendar rules.
 

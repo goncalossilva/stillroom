@@ -7,6 +7,7 @@ const pageSize = 48;
 const photoDeleteBatchSize = 800;
 const routes = new Set(['frames', 'library', 'calendar', 'preview']);
 const orientations = ['landscape', 'portrait'];
+const wakeGrace = 5 * 60 * 1000;
 const dateKinds = { once: 'One-off', annual: 'Every year', easter: 'Western Easter', carnival: 'Carnival Tuesday' };
 let data;
 let photoCatalog;
@@ -14,6 +15,7 @@ let photoGrid;
 let activePhoto;
 let updating;
 let noticeTimer;
+let wakeTimer;
 let dialogTrigger;
 let photoUpload;
 let photoSelection;
@@ -119,13 +121,13 @@ function watchUpdates() {
       else data = snapshot;
       const focused = document.activeElement;
       const { main } = route();
-      if (main === 'frames' || main === 'preview') render();
+      refreshFrameWorkspace();
       if (library && main === 'library') {
         updateLibraryDetail();
         photoGrid?.schedule();
         if (root) showSubjects(root, subjects);
       }
-      if (focused && !focused.isConnected) (replacementControl(focused) || workspace).focus({ preventScroll: true });
+      if (main === 'library' && focused && !focused.isConnected) (replacementControl(focused) || workspace).focus({ preventScroll: true });
     } catch (error) {
       if (error.status === 404 && location.hash === hash && !busy() && $('.subjects', workspace)) {
         location.hash = '#library/subjects';
@@ -196,7 +198,19 @@ function render({ preservePhotos = true } = {}) {
       timezone: value(form, 'timezone'), cadence: Number(value(form, 'cadence')), times: readTimes(form),
     }, 'Household schedule saved.'));
   }
-  if (main === 'preview') workspace.innerHTML = renderPreview();
+  if (main === 'preview') {
+    const expanded = new Set([...workspace.querySelectorAll('details[open] [data-frame-reason]')].map(summary => summary.dataset.frameReason));
+    workspace.innerHTML = renderPreview(expanded);
+  }
+  updateWakeAlerts();
+}
+
+function refreshFrameWorkspace() {
+  const { main } = route();
+  if (main !== 'frames' && main !== 'preview') return;
+  const focused = document.activeElement;
+  render();
+  if (focused && !focused.isConnected) (replacementControl(focused) || workspace).focus({ preventScroll: true });
 }
 
 function button(label, event, { icon: glyph, primary, compact, danger, id, extra = '' } = {}) {
@@ -242,12 +256,37 @@ function formatDate(raw, withTime = false) {
   }
 }
 
-function media(id, className = '') {
-  return `<span class="media ${className}">${icon('image')}${id != null ? `<img src="${thumbUrl(id)}" alt="" loading="lazy">` : ''}</span>`;
+function media(id, className = '', crop) {
+  return imageMedia(id == null ? '' : picture(thumbUrl(id), crop), className);
 }
 
-function frameScreen(frame, photoId) {
-  return `<div class="frame-screen${frame.orientation === 'portrait' ? ' portrait' : ''}">${media(photoId, 'mat')}</div>`;
+function imageMedia(image, className) {
+  return `<span class="media ${className}">${icon('image')}${image}</span>`;
+}
+
+function picture(src, crop, attributes = '') {
+  if (!src) return '';
+  const { x, y, w, h } = crop || {};
+  const cropped = [x, y, w, h].every(Number.isFinite) && x >= 0 && y >= 0 && w > 0 && h > 0
+    && x + w <= 1.000001 && y + h <= 1.000001;
+  // Scale the upright thumbnail so the normalized rectangle fills its clipping box.
+  const clip = cropped ? ` class="cropped-picture" style="--crop-left:${-100 * x / w}%;--crop-top:${-100 * y / h}%;--crop-width:${100 / w}%;--crop-height:${100 / h}%"` : '';
+  return `<img src="${html(src)}" alt="" loading="lazy"${clip}${attributes}>`;
+}
+
+function frameScreen(panel, image) {
+  return `<div class="frame-screen${panel.orientation === 'portrait' ? ' portrait' : ''}" style="--panel-aspect:${panelAspect(panel)}"><span class="mat">${imageMedia(image, 'frame-picture')}</span></div>`;
+}
+
+function panelAspect({ width, height, orientation }) {
+  const portrait = orientation === 'portrait';
+  const short = Math.min(width, height), long = Math.max(width, height);
+  if (short > 0 && Number.isFinite(long)) return portrait ? short / long : long / short;
+  return portrait ? 3 / 4 : 4 / 3;
+}
+
+function deliveryPanel(frame, entry) {
+  return { width: entry.width ?? frame.width, height: entry.height ?? frame.height, orientation: entry.orientation ?? frame.orientation };
 }
 
 function renderFrames() {
@@ -263,55 +302,100 @@ function renderFrames() {
       </div></section>`;
   }
   return `${page('Frames', 'BLOOMIN8 Canvas')}<div class="frame-grid">${data.frames.map(frame => {
-    const last = frame.history?.find(item => item.confirmed);
-    return `<article>${frameScreen(frame, last?.photo_id)}<div class="stack">
-      <div><p class="caption">${html(frame.orientation || 'Canvas')} · ${last ? 'Display confirmed' : 'No confirmed display'}</p><h2>${html(frame.name)}</h2></div>
-      ${frameFacts(frame)}${button('Open frame', 'frame-open', { id: frame.id })}</div></article>`;
+    const last = frame.history?.find(item => item.confirmed === true);
+    const confirmedPhoto = last?.photo_id != null;
+    const snapshot = frame.snapshot === true ? `/api/frames/${encodeURIComponent(frame.id)}/snapshot` : '';
+    const missing = last ? 'Confirmed picture unavailable' : 'No confirmed display';
+    const label = confirmedPhoto ? 'Display confirmed' : snapshot ? 'Last known picture' : missing;
+    const src = confirmedPhoto ? thumbUrl(last.photo_id) : snapshot;
+    const panel = confirmedPhoto ? deliveryPanel(frame, last) : frame;
+    const image = picture(src, confirmedPhoto ? last.crop : null, ` data-picture-unavailable="${missing}"`);
+    const battery = frame.battery != null && frame.battery <= 20 ? badge(`Low battery · ${frame.battery}%`, 'warning') : '';
+    return `<article>${frameScreen(panel, image)}<div class="stack">
+      <div><p class="caption">${html(panel.orientation || 'Canvas')} · <span data-picture-status>${label}</span></p><h2>${html(frame.name)}</h2>${battery}</div>
+      ${frameWake(frame)}${button('Open frame', 'frame-open', { id: frame.id })}</div></article>`;
   }).join('')}</div>`;
 }
 
-function frameFacts(frame, showContact = false) {
-  return `<dl class="facts">
-    ${showContact ? `<div><dt>Last contact</dt><dd>${frame.last_seen ? html(formatDate(frame.last_seen, true)) : 'Not contacted yet'}</dd></div>` : ''}
-    <div><dt>Next expected wake</dt><dd>${frame.next_wake ? html(formatDate(frame.next_wake, true)) : 'Not scheduled'}</dd></div>
-    ${frame.battery != null ? `<div><dt>Battery</dt><dd>${html(frame.battery)}%</dd></div>` : ''}</dl>`;
+function frameWake(frame) {
+  const due = Date.parse(frame.next_wake) + wakeGrace;
+  if (!Number.isFinite(due)) return '<p class="help">No wake scheduled</p>';
+  return `<p class="wake-time" role="status" data-wake-due="${due}">${icon('clock')} <span><span data-wake-label>Next wake</span> · ${html(formatDate(frame.next_wake, true))}</span></p>`;
 }
 
-function renderPreview() {
+function updateWakeAlerts() {
+  clearTimeout(wakeTimer);
+  const now = Date.now();
+  let next = Infinity;
+  for (const wake of document.querySelectorAll('#workspace [data-wake-due], #modal[open] [data-wake-due]')) {
+    const due = Number(wake.dataset.wakeDue);
+    const overdue = now >= due;
+    if (wake.classList.contains('frame-warning') !== overdue) {
+      wake.classList.toggle('frame-warning', overdue);
+      $('[data-wake-label]', wake).textContent = overdue ? 'Wake overdue' : 'Next wake';
+    }
+    if (!overdue) next = Math.min(next, due);
+  }
+  if (!document.hidden && Number.isFinite(next)) wakeTimer = setTimeout(updateWakeAlerts, Math.min(next - now, 60_000));
+}
+
+function frameFacts(frame) {
+  return `<dl class="facts">
+    <div><dt>Battery</dt><dd>${frame.battery != null ? `${html(frame.battery)}%` : 'Not reported'}</dd></div>
+    <div><dt>Last contact</dt><dd>${frame.last_seen ? html(formatDate(frame.last_seen, true)) : 'Not contacted yet'}</dd></div></dl>
+    <section class="stack"><div><h3>Next pick</h3>${frameWake(frame)}</div>${previewImage(frame)}${previewDetails(frame)}</section>
+    <dl class="facts">
+    <div><dt>IP address</dt><dd>${html(frame.host)}</dd></div>
+    <div><dt>Resolution</dt><dd>${html(frame.width)} × ${html(frame.height)} px</dd></div>
+    <div><dt>Firmware</dt><dd>${html(frame.version || 'Not reported')}</dd></div></dl>
+    ${frameHistory(frame)}`;
+}
+
+function renderPreview(expanded) {
   if (!data.frames.length) return page('Preview') + empty('No frames yet', 'Add a frame to see its next scheduled photo.', link('Go to frames', '#frames', 'arrow'));
   const picks = data.frames.map(frame => frame.preview?.photo_id).filter(id => id != null);
-  return `${page('Preview', 'Next scheduled photos')}<div class="frame-grid">${data.frames.map(frame => `<article>
+  return `${page('Preview', `Next scheduled photos · ${data.settings.timezone}`)}<div class="frame-grid">${data.frames.map(frame => `<article>
     ${previewImage(frame)}<div class="stack"><div class="spread"><h2>${html(frame.name)}</h2>${picks.filter(id => id === frame.preview?.photo_id).length > 1 ? badge('Shared pick') : ''}</div>
-    ${previewDetails(frame)}${button('Frame & history', 'frame-open', { id: frame.id })}</div></article>`).join('')}</div>`;
+    ${frameWake(frame)}
+    <div class="actions">${frame.preview?.photo_id != null ? button('Show now', 'frame-show', { id: frame.id, primary: true }) : ''}${button('Frame & history', 'frame-open', { id: frame.id })}</div>
+    ${previewDetails(frame, expanded.has(String(frame.id)))}</div></article>`).join('')}</div>`;
 }
 
 function previewImage(frame) {
   return frame.preview?.photo_id == null
     ? '<div class="frame-screen"><span class="caption">No new picture</span></div>'
-    : frameScreen(frame, frame.preview.photo_id);
+    : frameScreen(frame, picture(thumbUrl(frame.preview.photo_id), frame.preview.crop));
 }
 
-function previewDetails(frame) {
+function previewDetails(frame, expanded = false) {
   const { photo_id: photoId, reason } = frame.preview || {};
   const photo = photoId == null ? null : itemById(data.photos, photoId);
-  return `<p class="wake-time">${frame.next_wake ? `${icon('clock')} <span>${html(formatDate(frame.next_wake, true))} · ${html(data.settings.timezone)}</span>` : 'No wake time reported yet'}</p>
-    ${photo ? `<p class="help">${html(photoTitle(photo, 'Predicted photo'))}</p>` : ''}
-    ${photoId == null ? `<p>${html(reason || 'No photo is predicted yet.')}</p>` : `<details><summary>Why this photo?</summary><p class="help">${html(reason)}</p></details>`}`;
+  return `${photo ? `<p class="help">${html(photoTitle(photo, 'Predicted photo'))}</p>` : ''}
+    ${photoId == null ? `<p>${html(reason || 'No photo is predicted yet.')}</p>` : `<details${expanded ? ' open' : ''}><summary data-frame-reason="${html(frame.id)}">Why this photo?</summary><p class="help">${html(reason)}</p></details>`}`;
+}
+
+function frameHistory(frame) {
+  const list = (frame.history || []).map(entry => {
+    const confirmed = entry.confirmed === true;
+    const status = confirmed ? 'Confirmed' : entry.confirmed === false ? 'Display failed' : entry.immediate ? 'Uploaded, unconfirmed' : 'Offered';
+    const thumb = `<span class="history-image" style="--history-aspect:${panelAspect(deliveryPanel(frame, entry))}">${media(entry.photo_id, 'history-thumb', entry.crop)}</span>`;
+    return `<li><div class="history-entry">${thumb}<div><span>${html(formatDate(entry.offered_at, true))}</span>${entry.immediate ? '<div class="help">Show now</div>' : ''}</div></div>${badge(status, confirmed ? '' : 'quiet')}</li>`;
+  }).join('');
+  return `<section class="stack"><div><h3>Display history</h3><p class="help">An offer or upload doesn’t confirm the display changed.</p></div>${list ? `<ul class="log">${list}</ul>` : '<p class="muted">No pictures have been offered yet.</p>'}</section>`;
 }
 
 function openFrame(frame) {
-  const list = (frame.history || []).map(entry => `<li><div class="cluster">${media(entry.photo_id, 'history-image')}<span>${html(formatDate(entry.offered_at, true))}</span></div>${badge(entry.confirmed ? 'Confirmed' : 'Offered', entry.confirmed ? '' : 'quiet')}</li>`).join('');
   dialog(frame.name, `<div class="stack">
-    <div class="spread"><div><p class="caption">${html(frame.orientation || 'Canvas')}</p><p class="help">${html(frame.host)}${frame.width && frame.height ? ` · ${html(frame.width)} × ${html(frame.height)} px` : ''}</p></div>${button('Edit frame', 'frame-edit', { id: frame.id })}</div>
-    ${frameFacts(frame, true)}
-    <section class="stack"><h3>Next pick</h3>${previewImage(frame)}${previewDetails(frame)}</section>
-    <section class="stack"><div><h3>Display history</h3><p class="help">An offer is not proof the display changed.</p></div>${list ? `<ul class="log">${list}</ul>` : '<p class="muted">No pictures have been offered yet.</p>'}</section></div>`);
+    <div><div class="spread frame-modal-tools"><p class="caption">${html(frame.orientation || 'Canvas')}</p><div class="actions">${button('Sync now', 'frame-sync', { id: frame.id })}${button('Edit frame', 'frame-edit', { id: frame.id })}</div></div>
+    <p class="frame-action-status help" data-frame-sync-status role="status"></p></div>
+    <div class="stack" data-frame-facts>${frameFacts(frame)}</div></div>`);
+  updateWakeAlerts();
 }
 
 function frameEditor(frame, candidate) {
   const existing = Boolean(frame);
   dialog(existing ? 'Edit frame' : 'Add frame', `<form class="stack">
-    ${existing ? `<p class="help">LAN address: ${html(frame.host)}</p>` : '<p class="help">Keep the frame awake and on the same local network. Adding it can replace its current upstream schedule.</p><label>Frame IP address<input name="host" autocomplete="off" required placeholder="192.168.1.42" value="' + html(candidate?.host) + '"></label>'}
+    ${existing ? `<p class="help">LAN address: ${html(frame.host)}</p>` : `<p class="help">Keep the frame awake and on the same local network. Adding it can replace its current upstream schedule.</p><label>Frame IP address<input name="host" autocomplete="off" required placeholder="192.168.1.42" value="${html(candidate?.host)}"></label>`}
     <label>Frame label<input name="name" required maxlength="120" placeholder="Living room" value="${html(frame?.name ?? candidate?.name)}"></label>
     <label>Physical orientation<select name="orientation">${orientations.map(option => `<option value="${option}"${option === frame?.orientation ? ' selected' : ''}>${option[0].toUpperCase() + option.slice(1)}</option>`).join('')}</select></label>
     ${formEnd(existing ? 'Save frame' : 'Register frame')}
@@ -321,6 +405,71 @@ function frameEditor(frame, candidate) {
     name: value(form, 'name'), orientation: value(form, 'orientation'),
     ...(existing ? { id: frame.id } : { host: value(form, 'host') }),
   }, existing ? 'Frame updated.' : 'Frame registered.', { close: true }));
+}
+
+function syncFrame(control, frame) {
+  const body = control.closest('.dialog-body');
+  return runFrameAction(control, 'frame_sync', { id: frame.id }, {
+    pending: 'Contacting the frame…', success: 'Frame status synced.', failure: 'Could not sync the frame',
+    report(text, failed) {
+      if (!modal.open || !body.isConnected) return flash(text, failed);
+      const status = $('[data-frame-sync-status]', body);
+      status.classList.toggle('is-error', Boolean(failed));
+      status.textContent = text;
+    },
+    refresh() {
+      const current = itemById(data.frames, frame.id);
+      if (current && modal.open && body.isConnected) {
+        $('[data-frame-facts]', body).innerHTML = frameFacts(current);
+        updateWakeAlerts();
+      }
+    },
+  });
+}
+
+function showFrameNow(control, frame) {
+  if (frame.preview?.photo_id == null) return;
+  return runFrameAction(control, 'frame_show', {
+    id: frame.id, photo_id: frame.preview.photo_id, next_wake: frame.next_wake,
+    orientation: frame.orientation, crop: frame.preview.crop,
+  }, {
+    pending: 'Uploading to the frame…',
+    success: 'Photo uploaded. Display isn’t confirmed. The wake schedule hasn’t changed.',
+    failure: 'Could not show the photo now',
+  });
+}
+
+async function runFrameAction(control, op, fields, { pending, success, failure, refresh, report = flash }) {
+  if (updating) return report('Please wait for the current update to finish.', true);
+  control.setAttribute('aria-disabled', 'true');
+  control.setAttribute('aria-busy', 'true');
+  report(pending);
+  let status = { text: success };
+  try {
+    await updateWorkspace(async () => {
+      try {
+        await action(op, fields);
+      } catch (error) {
+        if (error.status !== 409) throw error;
+        status = { text: error.message, failed: true };
+      }
+      try {
+        // Refresh frame telemetry without replacing the editor or advancing the library's SSE revision.
+        const { frames, frame_revision } = await fetchState();
+        data = { ...data, frames, frame_revision };
+        refreshFrameWorkspace();
+        refresh?.();
+      } catch (error) {
+        status = { text: `${status.text} Could not reload frame status: ${error.message}`, failed: true };
+      }
+    });
+  } catch (error) {
+    status = { text: `${failure}: ${error.message}`, failed: true };
+  } finally {
+    control.removeAttribute('aria-disabled');
+    control.removeAttribute('aria-busy');
+  }
+  report(status.text, status.failed);
 }
 
 async function discoverFrames() {
@@ -1314,6 +1463,8 @@ function regionData(id) {
 
 function replacementControl(trigger) {
   if (trigger?.href) return [...workspace.querySelectorAll('a')].find(link => link.href === trigger.href);
+  if (trigger?.dataset.frameReason != null) return [...workspace.querySelectorAll('[data-frame-reason]')]
+    .find(summary => summary.dataset.frameReason === trigger.dataset.frameReason);
   return [...document.querySelectorAll('#tools [data-action], main [data-action]')]
     .find(control => control.dataset.action === trigger?.dataset.action && control.dataset.id === trigger?.dataset.id);
 }
@@ -1332,6 +1483,8 @@ function dispatch(control) {
     case 'frame-select': return frameEditor(null, { host: id, name: control.dataset.name });
     case 'frame-edit': return frame && frameEditor(frame);
     case 'frame-open': return frame && openFrame(frame);
+    case 'frame-sync': return frame && syncFrame(control, frame);
+    case 'frame-show': return frame && showFrameNow(control, frame);
     case 'discover': return discoverFrames();
     case 'photo-upload': return canUploadPhotos() && $('#photo-files').click();
     case 'photo-select': return run(control, async () => {
@@ -1429,8 +1582,11 @@ document.addEventListener('drop', event => {
 });
 document.addEventListener('error', event => {
   const img = event.target;
-  if (img instanceof HTMLImageElement && img.closest('.media')) img.hidden = true;
+  if (!(img instanceof HTMLImageElement) || !img.closest('.media')) return;
+  if (img.dataset.pictureUnavailable) $('[data-picture-status]', img.closest('article')).textContent = img.dataset.pictureUnavailable;
+  img.hidden = true;
 }, true);
+document.addEventListener('visibilitychange', updateWakeAlerts);
 modal.addEventListener('cancel', event => {
   if (deletingPhotos && $('#photo-delete-progress', modal)) event.preventDefault();
 });
@@ -1443,6 +1599,7 @@ modal.addEventListener('close', () => {
     (trigger || workspace).focus({ preventScroll: true });
   }
   dialogTrigger = activePhoto = undefined;
+  updateWakeAlerts();
 });
 window.addEventListener('scroll', () => photoGrid?.schedule(), { passive: true });
 window.addEventListener('resize', () => photoGrid?.schedule());
