@@ -34,7 +34,7 @@ RUN uv sync --project worker --locked --no-dev --no-build
 FROM python-deps AS python-check
 RUN uv sync --project worker --locked --no-build
 COPY worker/ ./worker/
-COPY src/schema.sql ./src/
+COPY src/schema.sql src/classified_regions.sql ./src/
 RUN --network=none ruff check --config worker/pyproject.toml worker && \
     ruff format --check --config worker/pyproject.toml worker && \
     mypy --config-file worker/pyproject.toml worker && \

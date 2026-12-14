@@ -1,21 +1,22 @@
 WITH appearances AS (
     SELECT r.id, r.kind, r.photo_id, r.x, r.y, r.w, r.h, r.cluster_id,
-           r.embedding IS NOT NULL AS recognizable, r.model='manual' AS manual,
+           r.background, NOT r.background AND r.embedding IS NOT NULL AS recognizable,
+           r.model='manual' AS manual,
            r.model GLOB 'yolox22-person:*' AS body_only,
            p.excluded, p.captured_at,
            l.name AS label,
            -- A confirmation may have changed since the last worker pass.
-           CASE WHEN r.suggested_name IS NOT NULL AND l.name IS NULL AND NOT p.excluded
+           CASE WHEN r.suggested_name IS NOT NULL AND NOT r.background AND l.name IS NULL AND NOT p.excluded
                 -- Count support once per name, not once per suggestion. The conflict
                 -- check below rejects any confirmation in the query photo.
                 AND j.region_id IS NULL AND (r.suggested_name COLLATE NOCASE,r.kind,r.model) IN (
                     SELECT n.name,a.kind,a.model FROM labels n
-                    JOIN regions a ON a.id=n.region_id JOIN photos q ON q.id=a.photo_id
-                    WHERE q.available AND NOT q.excluded AND a.embedding IS NOT NULL
+                    JOIN classified_regions a ON a.id=n.region_id JOIN photos q ON q.id=a.photo_id
+                    WHERE q.available AND NOT q.excluded AND NOT a.background AND a.embedding IS NOT NULL
                     GROUP BY n.name,a.kind,a.model HAVING count(DISTINCT a.photo_id)>=2
                 ) AND NOT EXISTS (
-                    SELECT 1 FROM regions other LEFT JOIN labels n ON n.region_id=other.id
-                    WHERE other.kind=r.kind AND other.id<>r.id
+                    SELECT 1 FROM classified_regions other LEFT JOIN labels n ON n.region_id=other.id
+                    WHERE NOT other.background AND other.kind=r.kind AND other.id<>r.id
                       AND coalesce(n.name,other.suggested_name)=r.suggested_name COLLATE NOCASE
                       AND other.id IN (
                           SELECT id FROM regions WHERE photo_id=r.photo_id
@@ -25,12 +26,12 @@ WITH appearances AS (
                           WHERE a.region_id=r.id
                       )
                 ) THEN r.suggested_name END AS suggestion
-    FROM regions r JOIN photos p ON p.id=r.photo_id
+    FROM classified_regions r JOIN photos p ON p.id=r.photo_id
     LEFT JOIN labels l ON l.region_id=r.id
     LEFT JOIN rejections j ON j.region_id=r.id AND j.name=r.suggested_name
     WHERE p.available
 ), members AS (
     SELECT *, kind || ':' || coalesce('name:' || lower(coalesce(label,suggestion)),
                                       cluster_id, 'single:' || id) AS subject
-    FROM appearances
+    FROM appearances WHERE NOT background
 )

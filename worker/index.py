@@ -211,6 +211,7 @@ def retry_photo_faces(db: sqlite3.Connection, analysis: Analyzer, pid: str, sour
             return
         db.executemany("UPDATE regions SET model=? WHERE id=?", misses)
         db.executemany("UPDATE regions SET x=?,y=?,w=?,h=?,model=?,embedding=? WHERE id=?", hits)
+        clear_background_names(db, pid)
 
 
 def replace_regions(db: sqlite3.Connection, photo: str, regions: list[Region]) -> None:
@@ -226,8 +227,26 @@ def replace_regions(db: sqlite3.Connection, photo: str, regions: list[Region]) -
     db.executemany(
         """DELETE FROM regions WHERE id=? AND id NOT IN (SELECT region_id FROM labels)
            AND id NOT IN (SELECT region_id FROM rejections)
+           AND id NOT IN (SELECT region_id FROM subject_separations)
            AND COALESCE(cluster_id,'') NOT GLOB 'manual:*'""",
         ((rid,) for rid in old),
+    )
+    clear_background_names(db, photo)
+
+
+def clear_background_names(db: sqlite3.Connection, photo: str) -> None:
+    # Detect and recover normally: a new face can reclassify an unchanged neighbor.
+    # Clear its names in the same transaction, before it drops out of name_inputs.
+    db.execute(
+        """DELETE FROM labels WHERE region_id IN
+               (SELECT r.id FROM classified_regions r WHERE r.photo_id=? AND r.background)""",
+        (photo,),
+    )
+    db.execute(
+        """UPDATE regions SET suggested_name=NULL WHERE id IN
+               (SELECT r.id FROM classified_regions r
+                WHERE r.photo_id=? AND r.suggested_name IS NOT NULL AND r.background)""",
+        (photo,),
     )
 
 
@@ -370,9 +389,10 @@ def name_inputs(db: sqlite3.Connection) -> tuple[list[NameRow], set[tuple[str, s
     rows = db.execute(
         """SELECT r.id,r.kind,r.model,r.photo_id,
                   CASE WHEN NOT p.excluded AND r.model IN (?,?) THEN r.embedding END,
-                  l.name,r.suggested_name FROM regions r
+                  l.name,r.suggested_name FROM classified_regions r
            JOIN photos p ON p.id=r.photo_id LEFT JOIN labels l ON l.region_id=r.id
-           WHERE p.available AND (l.name IS NOT NULL OR (r.embedding IS NOT NULL
+           WHERE NOT r.background AND p.available
+               AND (l.name IS NOT NULL OR (r.embedding IS NOT NULL
                AND COALESCE(r.cluster_id,'') NOT GLOB 'manual:*')) ORDER BY r.id""",
         (PERSON_MODEL, CAT_MODEL),
     ).fetchall()
@@ -496,8 +516,8 @@ def subject_inputs(
     # merging them back. New pins can be compared but never regrouped automatically.
     sql = """SELECT r.id,r.photo_id,r.embedding,
                     CASE WHEN r.cluster_id GLOB 'manual:*' THEN r.cluster_id END
-             FROM regions r JOIN photos p ON p.id=r.photo_id
-             WHERE p.available AND NOT p.excluded AND r.kind=? AND r.model=?
+             FROM classified_regions r JOIN photos p ON p.id=r.photo_id
+             WHERE NOT r.background AND p.available AND NOT p.excluded AND r.kind=? AND r.model=?
                AND typeof(r.embedding)='blob' AND length(r.embedding)=?
                AND (r.cluster_id IS NULL OR r.cluster_id GLOB 'auto:*'
                     OR r.cluster_id GLOB 'manual:merge:*' OR r.cluster_id GLOB 'manual:split:*')

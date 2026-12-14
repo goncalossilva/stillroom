@@ -28,7 +28,7 @@ fn init_catalog(path: &Path) -> rusqlite::Result<()> {
     let mut c = connect(path)?;
     c.pragma_update(None, "journal_mode", "WAL")?;
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute_batch(include_str!("schema.sql"))?;
+    tx.execute_batch(catalog::SCHEMA)?;
     // Any change to eligibility invalidates future *previews*, not an already offered slot.
     for (table, events) in [
         (

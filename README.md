@@ -48,6 +48,8 @@ Photos load as you scroll. Choose **Select** to pick photos, then **Delete** to 
 
 In **Subjects**, review possible matches between unnamed groups. When available, each portrait shows the camera’s original date and time. **Merge** keeps the two groups together without naming them. **Separate** remembers they’re different, while **Skip** leaves the decision for later. When there’s more than one pair, choose **Review all** to mark pairs individually and save your decisions together. Unmarked pairs stay undecided. You can also merge groups yourself or **Split** out appearances that don’t belong.
 
+Small, distant people stay visible under **Background** in the photo. They can’t be named there and don’t affect matches, calendar rules, cropping or variety. On upgrade, Stillroom removes existing labels from [detections classified as background](worker/README.md#what-the-models-do). Cats and boxes you draw yourself are unaffected.
+
 When you open an unnamed person and choose **Merge**, **Likely matches** shows up to three candidates first, including named people when there’s enough evidence. You can still pick someone else. Naming a group confirms all its appearances. Renaming a subject also updates calendar rules.
 
 To name several **Single appearances** at once, choose **Select** beside the heading. Pick the same person or cat in different photos, choose **Assign name**, then review the crops and confirm an existing name. To add a new name, open one appearance first.

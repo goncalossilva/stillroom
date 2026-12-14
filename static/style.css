@@ -205,12 +205,16 @@ li:last-child { padding-bottom: 0; }
 .region-board.drawing { cursor: crosshair; touch-action: none; }
 .region-box { position: absolute; border: 2px solid white; box-shadow: 0 0 0 1px var(--ink), 0 0 0 1px var(--ink) inset; pointer-events: none; }
 .region-box.pending { border-style: dashed; }
+.region-box.background { border: 1px dashed #ffe6ae; box-shadow: 0 0 0 1px var(--ink); }
+.photo-detail:not(:has(.background-regions[open])) .region-box.background { display: none; }
+.region-box.background.linked { border-style: solid; border-width: 2px; }
 .region-box.draft { background: #fff9d044; }
 .region-number { position: absolute; top: 0; left: 0; background: var(--ink); color: white; font: .7rem/1 var(--mono); padding: .15rem .25rem; }
 .region-index { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .5rem; }
 .photo-detail .section-head { flex-wrap: wrap; margin-bottom: .6rem; }
 .photo-detail .spread { gap: .25rem .55rem; }
 .photo-detail li { gap: 0 1rem; }
+.background-regions summary { width: fit-content; padding-block: .6rem; }
 
 /* Calendar and forms */
 .calendar section + section { margin-top: 2.5rem; }

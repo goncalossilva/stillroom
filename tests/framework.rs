@@ -52,6 +52,7 @@ fn catalog_upgrade_preserves_photos_and_reviews_without_mount_state() -> Test {
     // Reproduce a populated pre-upgrade catalog with an old plan, not just an empty schema.
     db.execute_batch("
         DELETE FROM migrations WHERE migration LIKE '2026_%';
+        DROP VIEW classified_regions;
         ALTER TABLE photos DROP COLUMN filename;
         ALTER TABLE regions DROP COLUMN cluster_id;
         ALTER TABLE frames DROP COLUMN version;
@@ -112,6 +113,43 @@ fn catalog_upgrade_preserves_photos_and_reviews_without_mount_state() -> Test {
         db.query_row("SELECT score FROM theme_scores", [], |r| r.get::<_, f64>(0))?,
         0.75
     );
+    Ok(())
+}
+
+#[test]
+fn background_upgrade_removes_only_ineligible_labels_and_their_dependent_plans() -> Test {
+    let data = tempfile::tempdir()?;
+    migrate(data.path())?;
+    let db = Connection::open(data.path().join("stillroom.sqlite3"))?;
+    db.execute_batch(
+        "DELETE FROM migrations WHERE migration LIKE '%background_people';
+         DROP VIEW classified_regions;
+         INSERT INTO photos(id,width,height,source,thumb) VALUES ('a',100,100,'',''),('b',100,100,'','');
+         INSERT INTO regions(id,photo_id,kind,x,y,w,h,model) VALUES
+             ('lead','a','person',0,0,.4,.4,'yunet23:v3'),
+             ('far','a','person',.8,.1,.05,.05,'yunet23-sface21:v1'),
+             ('body','a','person',.5,.1,.05,.2,'yolox22-person:v3'),
+             ('solo','b','person',.8,.1,.05,.05,'yunet23-sface21:v1');
+         INSERT INTO labels VALUES('lead','Rose'),('far','Alex'),('body','Fern'),('solo','Alex');
+         INSERT INTO frames(id,name,host,orientation,width,height,token,next_wake)
+             SELECT id,id,'host','portrait',10,20,id,'next' FROM photos;
+         INSERT INTO plans(frame_id,slot,photo_id,reason) SELECT id,'next',id,'Alex' FROM photos;",
+    )?;
+    migrate(data.path())?;
+    let labels: String = db.query_row(
+        "SELECT json_group_object(region_id,name) FROM labels",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&labels)?,
+        json!({"lead":"Rose","solo":"Alex"})
+    );
+    let remaining: String =
+        db.query_row("SELECT group_concat(photo_id) FROM plans", [], |row| {
+            row.get(0)
+        })?;
+    assert_eq!(remaining, "b");
     Ok(())
 }
 

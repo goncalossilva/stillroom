@@ -6,6 +6,11 @@ use crate::calendar::{RuleDates, parse_cadence, parse_times, parse_timezone};
 
 pub mod subjects;
 
+pub(crate) const SCHEMA: &str = concat!(
+    include_str!("schema.sql"),
+    include_str!("classified_regions.sql")
+);
+
 const PAGE_SIZE: i64 = 48;
 const NAME_LIMIT: usize = 120;
 const ID_LIMIT: usize = 255;
@@ -452,8 +457,8 @@ fn read_photo(c: &Connection, row: &Row<'_>) -> rusqlite::Result<Value> {
 
 fn read_regions(c: &Connection, photo_id: &str) -> rusqlite::Result<Vec<Value>> {
     let mut statement = c.prepare_cached(&format!(
-        "{} SELECT id,kind,x,y,w,h,label,suggestion,manual,recognizable,body_only
-         FROM members WHERE photo_id=? ORDER BY y,x,id",
+        "{} SELECT id,kind,x,y,w,h,label,suggestion,manual,recognizable,body_only,background
+         FROM appearances WHERE photo_id=? ORDER BY y,x,id",
         subjects::MEMBERS
     ))?;
     statement
@@ -468,6 +473,7 @@ fn read_regions(c: &Connection, photo_id: &str) -> rusqlite::Result<Vec<Value>> 
                 "manual": row.get::<_, bool>(8)?,
                 "recognizable": row.get::<_, bool>(9)?,
                 "body_only": row.get::<_, bool>(10)?,
+                "background": row.get::<_, bool>(11)?,
             }))
         })?
         .collect()
@@ -606,8 +612,12 @@ fn coordinate(input: &Value, key: &str) -> Result<f64, String> {
 
 fn region_id<'a>(c: &Connection, input: &'a Value) -> Result<&'a str, String> {
     let id = text(input, "region_id", ID_LIMIT)?;
-    if !exists(c, "SELECT EXISTS(SELECT 1 FROM regions WHERE id = ?1)", id)? {
-        return Err("Region not found".into());
+    if !exists(
+        c,
+        "SELECT EXISTS(SELECT 1 FROM classified_regions WHERE id=?1 AND NOT background)",
+        id,
+    )? {
+        return Err("This region is no longer available for labeling.".into());
     }
     Ok(id)
 }
@@ -771,6 +781,38 @@ mod tests {
         mutate(&c, &delete)?;
         assert_eq!(library(&c, 0)?["rules"], json!([]));
         assert!(mutate(&c, &delete).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn background_detections_are_visible_only_on_the_photo_and_cannot_be_named() -> TestResult {
+        let c = db()?;
+        insert_photo(&c, "group", true)?;
+        c.execute_batch(
+            "INSERT INTO regions(id,photo_id,kind,x,y,w,h,model) VALUES
+             ('far','group','person',0,0,.03125,.0625,'yunet23-sface21:v1'),
+             ('friend','group','person',.2,0,.04,.06,'yunet23:v3'),
+             ('body','group','person',.4,0,.09,.2,'yolox22-person:v3'),
+             ('drawn','group','person',.6,0,.01,.01,'manual'),
+             ('cat','group','cat',.8,0,.01,.01,'yolox22-pet-small-9dd4c91:v1');",
+        )?;
+        // Both similarly small faces count, even with a larger body in the photo.
+        assert_eq!(subjects::detail(&c, "far")?["members"][0]["id"], "far");
+        c.execute_batch(
+            "INSERT INTO regions(id,photo_id,kind,x,y,w,h,model)
+             VALUES('near','group','person',.1,.4,.0625,.125,'yunet23:v3');",
+        )?;
+        let group = photo(&c, "group")?;
+        let regions = group["regions"].as_array().ok_or("expected regions")?;
+        assert_eq!(regions.len(), 6);
+        for region in regions {
+            let id = region["id"].as_str().ok_or("expected id")?;
+            let background = matches!(id, "far" | "body");
+            assert_eq!(region["background"], background);
+            assert_eq!(subjects::detail(&c, id).is_err(), background);
+            let label = json!({"op":"label", "region_id":id, "name":id});
+            assert_eq!(mutate(&c, &label).is_err(), background);
+        }
         Ok(())
     }
 
@@ -1248,7 +1290,7 @@ mod tests {
 
     fn db() -> rusqlite::Result<Connection> {
         let c = Connection::open_in_memory()?;
-        c.execute_batch(include_str!("schema.sql"))?;
+        c.execute_batch(SCHEMA)?;
         Ok(c)
     }
 

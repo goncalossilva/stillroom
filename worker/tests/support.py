@@ -11,3 +11,4 @@ def test_catalog(db: sqlite3.Connection) -> None:
     db.execute("PRAGMA foreign_keys=ON")
     db.execute("PRAGMA journal_mode=WAL")
     db.executescript(SCHEMA.read_text())
+    db.executescript(SCHEMA.with_name("classified_regions.sql").read_text())

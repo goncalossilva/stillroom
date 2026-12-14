@@ -267,7 +267,7 @@ mod tests {
     #[test]
     fn show_now_accepts_legacy_previews_only_with_enhancement_off() -> StoreResult<()> {
         let c = Connection::open_in_memory()?;
-        c.execute_batch(include_str!("../schema.sql"))?;
+        c.execute_batch(crate::catalog::SCHEMA)?;
         let wake = stamp(Timestamp::now());
         c.execute(
             "INSERT INTO frames(id,name,host,orientation,width,height,token,next_wake)

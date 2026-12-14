@@ -799,7 +799,8 @@ fn load_regions(db: &Connection, photos: &mut BTreeMap<String, Photo>) -> rusqli
     // Keep face classification and subject order in sync with protocol::photo_crop.
     let mut statement = db.prepare(
         "SELECT r.photo_id,l.name,r.x,r.y,r.w,r.h,r.kind='cat',r.kind='person' AND r.model GLOB 'yunet*'
-         FROM regions r LEFT JOIN labels l ON r.id=l.region_id ORDER BY r.photo_id,r.id",
+         FROM classified_regions r LEFT JOIN labels l ON r.id=l.region_id
+         WHERE NOT r.background ORDER BY r.photo_id,r.id",
     )?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
@@ -1549,7 +1550,7 @@ mod tests {
 
     fn catalog() -> rusqlite::Result<Connection> {
         let db = Connection::open_in_memory()?;
-        db.execute_batch(include_str!("schema.sql"))?;
+        db.execute_batch(crate::catalog::SCHEMA)?;
         Ok(db)
     }
 

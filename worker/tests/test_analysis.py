@@ -55,6 +55,49 @@ class ReviewTest(unittest.TestCase):
             candidate([("a", "Ána", vector), ("b", "ána", vector)], CAT_MODEL, "c", vector)
         )
 
+    def test_background_faces_are_not_identity_evidence(self) -> None:
+        db = self.enterContext(closing(sqlite3.connect(":memory:")))
+        test_catalog(db)
+        # A and B have equally small faces but no larger neighbor. C would join
+        # their group; D would get a merge recommendation (cosine ~0.57).
+        vectors = np.zeros((4, 128), dtype="<f4")
+        vectors[:, 0] = 1
+        vectors[3, :2] = np.cos(np.deg2rad(55)), np.sin(np.deg2rad(55))
+        with db:
+            db.executemany(
+                "INSERT INTO photos(id,width,height,source,thumb) VALUES(?,200,100,'','')",
+                [(pid,) for pid in "abcd"],
+            )
+            db.executemany(
+                """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,embedding)
+                   VALUES(?,?,'person',0,0,.04,.04,?,?)""",
+                [
+                    (pid, pid, PERSON_MODEL, v.tobytes())
+                    for pid, v in zip("abcd", vectors, strict=True)
+                ],
+            )
+            db.execute(
+                """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model)
+                   SELECT id||'-neighbor',id,'person',.4,.4,.2,.2,?
+                   FROM photos WHERE id IN ('c','d')""",
+                (FACE_ONLY_MODEL,),
+            )
+        cluster_subjects(db)
+        groups = dict(db.execute("SELECT id,cluster_id FROM regions WHERE cluster_id IS NOT NULL"))
+        self.assertEqual(set(groups), {"a", "b"})
+        self.assertEqual(groups["a"], groups["b"])
+        self.assertIsNone(db.execute("SELECT 1 FROM subject_matches").fetchone())
+
+        with db:
+            db.execute("INSERT INTO labels VALUES('a','Rose'),('c','Rose')")
+        pending = "SELECT id FROM regions WHERE suggested_name IS NOT NULL"
+        suggestions(db)
+        self.assertEqual(db.execute(pending).fetchall(), [])  # C cannot serve as second anchor.
+        with db:
+            db.execute("UPDATE labels SET region_id='b' WHERE region_id='c'")
+        suggestions(db)
+        self.assertEqual(db.execute(pending).fetchall(), [])  # C and D cannot be suggested.
+
     def test_cat_pair_is_review_only_and_never_uses_a_same_photo_neighbor(self) -> None:
         db = self.enterContext(closing(sqlite3.connect(":memory:")))
         test_catalog(db)
@@ -429,6 +472,37 @@ class ConcurrentEditsTest(unittest.TestCase):
         self.assertEqual(
             dict(self.db.execute("SELECT region_id,name FROM labels")),
             {"confirmed": "Rose", "manual": "Fern"},
+        )
+
+    def test_face_retry_drops_a_neighbor_label_but_preserves_manual_review(self) -> None:
+        blob = self.vector.tobytes()
+        with self.db:
+            self.db.executemany(
+                """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,embedding)
+                   VALUES(?,'a','person',?,.2,?,?,?,?)""",
+                [
+                    ("body", 0.3, 0.1, 0.15, "yolox22-person:v2", None),
+                    ("tiny", 0.1, 0.04, 0.04, PERSON_MODEL, blob),
+                    ("manual", 0.6, 0.04, 0.04, "manual", None),
+                ],
+            )
+            self.db.execute("INSERT INTO labels VALUES('tiny','Rose'),('manual','Fern')")
+            self.db.execute("INSERT INTO subject_separations VALUES('tiny','apart',0)")
+        hit = Region("person", (0.32, 0.2, 0.08, 0.1), PERSON_MODEL, self.vector)
+        self.analysis.recover_faces.side_effect = lambda image, people, *, skip: [
+            p if i in skip else hit for i, p in enumerate(people)
+        ]
+        recover_faces(self.db, self.analysis)
+        self.assertEqual(
+            dict(self.writer.execute("SELECT id,model FROM regions")),
+            {"body": PERSON_MODEL, "tiny": PERSON_MODEL, "manual": "manual"},
+        )
+        self.assertEqual(
+            self.writer.execute("SELECT * FROM labels").fetchall(), [("manual", "Fern")]
+        )
+        self.assertEqual(
+            self.writer.execute("SELECT * FROM subject_separations").fetchall(),
+            [("tiny", "apart", 0)],
         )
 
     def test_face_retry_reaches_later_batches_and_leaves_missing_sources_pending(self) -> None:

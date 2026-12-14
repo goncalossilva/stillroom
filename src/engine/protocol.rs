@@ -233,7 +233,7 @@ pub(crate) fn photo_crop(
     let mut q = c.prepare_cached(
         "SELECT r.x,r.y,r.w,r.h,r.kind='person' AND r.model GLOB 'yunet*',
                 EXISTS(SELECT 1 FROM labels l WHERE l.region_id=r.id)
-         FROM regions r WHERE r.photo_id=? ORDER BY r.id",
+         FROM classified_regions r WHERE r.photo_id=? AND NOT r.background ORDER BY r.id",
     )?;
     let subjects = q
         .query_map([photo_id], |r| {
@@ -303,7 +303,7 @@ mod tests {
         .save(&source)?;
 
         let c = connect(&db)?;
-        c.execute_batch(include_str!("../schema.sql"))?;
+        c.execute_batch(crate::catalog::SCHEMA)?;
         c.execute(
             "INSERT INTO photos(id,width,height,source,thumb) VALUES('photo',180,90,?,'thumb')",
             [source.to_str().ok_or("Invalid test path")?],
@@ -312,7 +312,9 @@ mod tests {
             "INSERT INTO regions(id,photo_id,kind,x,y,w,h,model) VALUES
              ('body','photo','person',0.10,0.10,0.30,0.80,'yolox22-person:v2'),
              ('manual','photo','person',0.10,0.10,0.30,0.80,'manual'),
-             ('face','photo','person',0.80,0.25,0.10,0.20,'yunet23:v2');
+             ('face','photo','person',0.80,0.25,0.10,0.20,'yunet23:v2'),
+             ('distant1','photo','person',0.15,0.10,0.04,0.05,'yunet23:v3'),
+             ('distant2','photo','person',0.23,0.10,0.04,0.05,'yunet23:v3');
              INSERT INTO labels VALUES('manual','Alex');",
         )?;
 
