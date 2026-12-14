@@ -22,7 +22,16 @@ from worker.index import (
     suggestions,
     worker_tables,
 )
-from worker.inference import CAT_MODEL, PERSON_MODEL, Analyzer, Region, Vector, theme_score
+from worker.inference import (
+    BODY_MODEL,
+    CAT_MODEL,
+    FACE_ONLY_MODEL,
+    PERSON_MODEL,
+    Analyzer,
+    Region,
+    Vector,
+    theme_score,
+)
 from worker.library import import_upload
 from worker.subjects import Group, identity_groups
 from worker.tests.support import FIXTURES, test_catalog
@@ -311,30 +320,117 @@ class ConcurrentEditsTest(unittest.TestCase):
         )
         self.assertEqual(self.db.execute("SELECT photo_id FROM regions").fetchall(), [("c",)])
 
-    def test_face_recovery_is_in_place_and_only_retries_old_misses_once(self) -> None:
+    def test_worker_retries_only_old_unreviewed_misses_in_place(self) -> None:
+        blob = self.vector.tobytes()
         with self.db:
-            self.db.execute(
-                """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,cluster_id)
-                VALUES('body','a','person',0,0,1,1,'yolox22-person:v1','manual:old'),
-                      ('face','a','person',0,0,.1,.1,?,NULL),
-                      ('manual','a','person',.8,.8,.2,.2,'manual',NULL)""",
-                (PERSON_MODEL,),
+            self.db.execute("UPDATE photos SET model=?,embedding=?", (self.analysis.version, blob))
+            self.db.execute("DELETE FROM themes")
+            self.db.executemany(
+                """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,embedding)
+                   VALUES(?,'a','person',?,.1,.15,.4,?,?)""",
+                [
+                    ("body", 0.1, "yolox22-person:v2", None),
+                    ("weak", 0.2, PERSON_MODEL, None),
+                    ("confirmed", 0.3, "yunet23:v1", None),
+                    ("manual", 0.4, "manual", None),
+                    ("current", 0.5, BODY_MODEL, None),
+                    ("embedded", 0.6, PERSON_MODEL, blob),
+                ],
             )
-            self.db.execute("INSERT INTO labels VALUES('body','Rose')")
-        self.analysis.recover_faces.return_value = [
-            Region("person", (0.2, 0.1, 0.2, 0.3), PERSON_MODEL, self.vector),
-            Region("person", (0, 0, 0.1, 0.1), "yunet23:v2"),
-            Region("person", (0.8, 0.8, 0.2, 0.2), "manual"),
-        ]
-        recover_faces(self.db, self.analysis)
-        recover_faces(self.db, self.analysis)
+            self.db.execute("INSERT INTO labels VALUES('confirmed','Rose'),('manual','Fern')")
+        query = "SELECT id,model,x,y,w,h,embedding FROM regions"
+        before = {rid: fields for rid, *fields in self.db.execute(query)}
+        hit = Region("person", (0.13, 0.1, 0.08, 0.09), PERSON_MODEL, self.vector)
+
+        def retry(image: Image.Image, people: list[Region], *, skip: set[int]) -> list[Region]:
+            self.assertEqual(
+                {p.box[0]: p.model for i, p in enumerate(people) if i not in skip},
+                {0.1: BODY_MODEL, 0.2: FACE_ONLY_MODEL},
+            )
+            self.assertEqual(
+                {p.box[0]: p.model for i, p in enumerate(people) if i in skip},
+                {0.3: FACE_ONLY_MODEL, 0.4: "manual", 0.5: BODY_MODEL, 0.6: PERSON_MODEL},
+            )
+            return [hit if p.box[0] == 0.1 else p for p in people]
+
+        self.analysis.recover_faces.side_effect = retry
+        with patch("worker.index.Analyzer", return_value=self.analysis), patch("builtins.print"):
+            run(self.data)
+            run(self.data)
         self.analysis.recover_faces.assert_called_once()
-        self.assertEqual(len(self.analysis.recover_faces.call_args.args[1]), 3)
+        self.analysis.image_vector.assert_not_called()
+        self.analysis.regions.assert_not_called()
         self.assertEqual(
-            self.db.execute("""SELECT name,x,model,embedding,cluster_id
-            FROM regions JOIN labels ON region_id=id""").fetchone(),
-            ("Rose", 0.2, PERSON_MODEL, self.vector.tobytes(), "manual:old"),
+            {rid: fields for rid, *fields in self.db.execute(query)},
+            before
+            | {
+                "body": [PERSON_MODEL, *hit.box, blob],
+                "weak": [FACE_ONLY_MODEL, *before["weak"][1:]],
+            },
         )
+        self.assertEqual(
+            dict(self.db.execute("SELECT region_id,name FROM labels")),
+            {"confirmed": "Rose", "manual": "Fern"},
+        )
+
+    def test_face_retry_reaches_later_batches_and_leaves_missing_sources_pending(self) -> None:
+        source = str(FIXTURES / "astronaut.jpg")
+        photos = [(f"batch-{i:02}", source) for i in range(34)]
+        photos[0] = (photos[0][0], str(self.data / "missing.jpg"))
+        with self.db:
+            self.db.executemany(
+                "INSERT INTO photos(id,width,height,source,thumb) VALUES(?,200,100,?,'')", photos
+            )
+            self.db.execute("""INSERT INTO regions(id,photo_id,kind,x,y,w,h,model)
+                SELECT id,id,'person',0,0,1,1,'yunet23:v2' FROM photos WHERE id GLOB 'batch-*'""")
+        self.analysis.recover_faces.side_effect = lambda image, people, *, skip: people
+        recover_faces(self.db, self.analysis)
+        self.assertEqual(self.analysis.recover_faces.call_count, 33)
+        self.assertEqual(
+            dict(self.db.execute("SELECT id,model FROM regions")),
+            {pid: FACE_ONLY_MODEL if path == source else "yunet23:v2" for pid, path in photos},
+        )
+        changes = self.db.total_changes
+        recover_faces(self.db, self.analysis)
+        self.assertEqual(self.analysis.recover_faces.call_count, 33)
+        self.assertEqual(self.db.total_changes, changes)
+
+    def test_face_retry_discards_a_snapshot_changed_during_inference(self) -> None:
+        edits = [
+            "INSERT INTO labels VALUES(?, 'Rose')",
+            "INSERT INTO rejections VALUES(?, 'Rose')",
+            "INSERT INTO subject_separations VALUES(?, 'apart', 1)",
+            "UPDATE regions SET cluster_id='manual:split:pinned' WHERE id=?",
+            "UPDATE regions SET x=.25 WHERE id=?",
+            "INSERT INTO regions(id,photo_id,kind,x,y,w,h,model) VALUES"
+            "('manual',?,'person',.1,.1,.3,.3,'manual')",
+            "UPDATE photos SET source='replacement.jpg' WHERE id=?",
+            "UPDATE photos SET available=0 WHERE id=?",
+        ]
+        ids = [f"edit-{i}" for i in range(len(edits))]
+        with self.db:
+            self.db.executemany(
+                "INSERT INTO photos(id,width,height,source,thumb) VALUES(?,200,100,?,'')",
+                [(pid, str(FIXTURES / "astronaut.jpg")) for pid in ids],
+            )
+            self.db.executemany(
+                """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model)
+                   VALUES(?,?,'person',0,0,1,1,'yolox22-person:v2')""",
+                [(pid, pid) for pid in ids],
+            )
+
+        def retry(image: Image.Image, people: list[Region], *, skip: set[int]) -> list[Region]:
+            i = self.analysis.recover_faces.call_count - 1
+            self.assertFalse(skip)
+            with self.writer:
+                self.writer.execute(edits[i], (ids[i],))
+            return [Region("person", (0.2, 0.1, 0.2, 0.3), PERSON_MODEL, self.vector)]
+
+        self.analysis.recover_faces.side_effect = retry
+        changes = self.db.total_changes
+        recover_faces(self.db, self.analysis)
+        self.assertEqual(self.analysis.recover_faces.call_count, len(edits))
+        self.assertEqual(self.db.total_changes, changes)
 
     def test_theme_scores_do_not_return_for_photos_deleted_after_batch_read(self) -> None:
         with self.db:

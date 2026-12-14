@@ -1,7 +1,9 @@
 import os
 import unittest
 from dataclasses import replace
+from itertools import cycle
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 from PIL import Image, ImageEnhance
@@ -22,6 +24,8 @@ class FaceRecoveryTest(unittest.TestCase):
             analysis.recover_faces(photo, [weak, body]),
             [Region("person", box, FACE_ONLY_MODEL), body],
         )
+        unchanged, _ = analysis.recover_faces(photo, [weak, body], skip={0})
+        self.assertIs(unchanged, weak)
 
 
 @unittest.skipUnless(os.environ.get("STILLROOM_MODEL_SMOKE") == "1", "requires the pinned models")
@@ -47,6 +51,35 @@ class RealFaceRecoveryTest(unittest.TestCase):
         (unchanged,) = self.analysis.recover_faces(self.portrait, [self.reference])
         self.assertIs(unchanged, self.reference)
 
+    def test_dim_face_needs_agreeing_alignments(self) -> None:
+        missing = replace(self.reference, model=FACE_ONLY_MODEL, embedding=None)
+        dim = ImageEnhance.Brightness(self.portrait).enhance(0.05)
+        (face,) = self.analysis.recover_faces(dim, [missing])
+        self.assert_matches_reference(face)
+        disagreement = cycle(np.eye(3, dtype=np.float32))
+        with patch.object(self.analysis, "_face_vector", side_effect=disagreement):
+            self.assertEqual(self.analysis.recover_faces(dim, [missing]), [missing])
+
+    def test_upscaling_does_not_make_a_tiny_face_usable(self) -> None:
+        missing = replace(self.reference, model=FACE_ONLY_MODEL, embedding=None)
+        tiny = self.portrait.resize((80, 80))
+        self.assertEqual(self.analysis.recover_faces(tiny, [missing]), [missing])
+
+    def test_sideways_face_maps_back_to_original_body_and_respects_claims(self) -> None:
+        photo = Image.new("RGB", (640, 768), "#303030")
+        photo.paste(self.portrait.transpose(Image.Transpose.ROTATE_270), (0, 0))
+        body = Region("person", (0.0, 0.0, 1.0, 1.0), BODY_MODEL)
+        (face,) = self.analysis.recover_faces(photo, [body])
+        self.assert_matches_reference(face)
+        x, y, w, h = self.reference.box
+        expected_x = (1 - y - h / 2) * self.portrait.height / photo.width
+        expected_y = (x + w / 2) * self.portrait.width / photo.height
+        fx, fy, fw, fh = face.box
+        self.assertAlmostEqual(fx + fw / 2, expected_x, delta=0.03)
+        self.assertAlmostEqual(fy + fh / 2, expected_y, delta=0.03)
+        manual = Region("person", face.box, "manual")
+        self.assertEqual(self.analysis.recover_faces(photo, [body, manual]), [body, manual])
+
     def test_body_only_yolox_detection_recovers_a_face_on_upload(self) -> None:
         photo = Image.new("RGB", (640, 480), "#303030")
         dim = ImageEnhance.Brightness(self.portrait.resize((128, 128))).enhance(0.12)
@@ -55,6 +88,25 @@ class RealFaceRecoveryTest(unittest.TestCase):
         (face,) = self.analysis.regions(photo)
         self.assert_matches_reference(face)
         self.assertLess(face.box[2] * photo.width, 30)  # Return the face, not the body box.
+
+    def test_a_later_view_of_a_tiny_rival_vetoes_body_recovery(self) -> None:
+        body = Region("person", (0.0, 0.0, 1.0, 1.0), BODY_MODEL)
+        primary = self.portrait.resize((320, 320))
+        tiny = self.portrait.resize((102, 102))
+        for lead, rival, position in (
+            # The fast upright win must still check a mirror-only detection in a later turn.
+            (primary, Image.Transpose.ROTATE_90, (448, 288)),
+            # A stable sideways win must still check the final half-turn.
+            (primary.transpose(Image.Transpose.ROTATE_270), Image.Transpose.ROTATE_180, (480, 96)),
+        ):
+            with self.subTest(rival=rival):
+                photo = Image.new("RGB", (640, 480), "#303030")
+                photo.paste(lead, (12, 12))
+                (face,) = self.analysis.recover_faces(photo, [body])
+                self.assert_matches_reference(face)
+                photo.paste(tiny.transpose(rival), position)
+                (unchanged,) = self.analysis.recover_faces(photo, [body])
+                self.assertIs(unchanged, body)
 
     def test_ambiguous_body_or_already_claimed_face_is_not_recovered(self) -> None:
         group = Image.new("RGB", (1024, 512))
@@ -65,10 +117,15 @@ class RealFaceRecoveryTest(unittest.TestCase):
 
         body = Region("person", (0.02, 0.02, 0.9, 0.96), BODY_MODEL)
         manual = Region("person", self.reference.box, "manual")
-        for claimed in (manual, self.reference):
-            unchanged, missed = self.analysis.recover_faces(self.portrait, [claimed, body])
-            self.assertIs(unchanged, claimed)
-            self.assertIs(missed, body)
+        face_only = replace(self.reference, model=FACE_ONLY_MODEL, embedding=None)
+        other_body = replace(body, box=(0.1, 0.1, 0.6, 0.8))
+        for claimed in (manual, self.reference, face_only, other_body):
+            with self.subTest(model=claimed.model):
+                unchanged, missed = self.analysis.recover_faces(
+                    self.portrait, [claimed, body], skip={0}
+                )
+                self.assertIs(unchanged, claimed)
+                self.assertIs(missed, body)
 
     def assert_matches_reference(self, face: Region) -> None:
         self.assertEqual(face.model, PERSON_MODEL)

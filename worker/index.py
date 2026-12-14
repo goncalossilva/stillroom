@@ -17,13 +17,36 @@ from string import ascii_lowercase, ascii_uppercase
 import numpy as np
 from PIL import Image
 
-from .inference import BODY_MODEL, CAT_MODEL, PERSON_MODEL, Analyzer, Region, Vector, theme_score
+from .inference import (
+    BODY_MODEL,
+    CAT_MODEL,
+    FACE_ONLY_MODEL,
+    PERSON_MODEL,
+    Analyzer,
+    Region,
+    Vector,
+    theme_score,
+)
 from .library import connect
 from .models import MODEL_DIR
 from .subjects import Group, identity_groups, possible_merges
 
 ASCII_LOWER = str.maketrans(ascii_uppercase, ascii_lowercase)
 NAME_FLOORS = {PERSON_MODEL: 0.52, CAT_MODEL: 0.80}
+
+LEGACY_FACE_MISSES = {
+    "yolox22-person:v1": BODY_MODEL,
+    "yolox22-person:v2": BODY_MODEL,
+    "yunet23:v1": FACE_ONLY_MODEL,
+    "yunet23:v2": FACE_ONLY_MODEL,
+    PERSON_MODEL: FACE_ONLY_MODEL,
+}
+FACE_RETRYABLE = f"""r.embedding IS NULL
+    AND r.model IN ({",".join("?" for _ in LEGACY_FACE_MISSES)})
+    AND r.suggested_name IS NULL AND COALESCE(r.cluster_id,'') NOT GLOB 'manual:*'
+    AND NOT EXISTS(SELECT 1 FROM labels WHERE region_id=r.id)
+    AND NOT EXISTS(SELECT 1 FROM rejections WHERE region_id=r.id)
+    AND NOT EXISTS(SELECT 1 FROM subject_separations WHERE region_id=r.id)"""
 
 
 def run(data: Path, *, model_dir: Path = MODEL_DIR) -> None:
@@ -91,54 +114,61 @@ def analyze_photos(db: sqlite3.Connection, analysis: Analyzer) -> int:
 
 
 def recover_faces(db: sqlite3.Connection, analysis: Analyzer) -> None:
-    # Old misses have no vector. Retry just those crops once, using the other
-    # detections for context. A miss gets the new detector version too.
-    old_body = "yolox22-person:v1"
-    photos = db.execute(
-        """SELECT p.id,p.source FROM photos p WHERE p.available AND EXISTS(
-               SELECT 1 FROM regions WHERE photo_id=p.id AND kind='person'
-               AND embedding IS NULL AND model IN (?,?))""",
-        (PERSON_MODEL, old_body),
-    ).fetchall()
-    context = """SELECT id,model,x,y,w,h,embedding FROM regions WHERE photo_id=?
-                 AND kind='person' ORDER BY id"""
-    for pid, source in photos:
-        rows = db.execute(context, (pid,)).fetchall()
-        people = [
-            Region(
-                "person",
-                (x, y, w, h),
-                BODY_MODEL if model == old_body else model,
-                np.frombuffer(blob, "<f4") if blob else None,
-            )
-            for _, model, x, y, w, h, blob in rows
-        ]
-        try:
-            jpeg = Path(source).read_bytes()
-        except FileNotFoundError:
+    last = ""
+    while True:
+        batch = db.execute(
+            f"""SELECT p.id,p.source FROM photos p WHERE p.id>? AND p.available AND EXISTS(
+                    SELECT 1 FROM regions r WHERE r.photo_id=p.id AND r.kind='person'
+                    AND {FACE_RETRYABLE}) ORDER BY p.id LIMIT 32""",
+            (last, *LEGACY_FACE_MISSES),
+        ).fetchall()
+        if not batch:
+            return
+        last = batch[-1][0]
+        for pid, source in batch:
+            retry_photo_faces(db, analysis, pid, source)
+
+
+def retry_photo_faces(db: sqlite3.Connection, analysis: Analyzer, pid: str, source: str) -> None:
+    context = f"""SELECT r.id,r.model,r.x,r.y,r.w,r.h,r.embedding,({FACE_RETRYABLE})
+                  FROM regions r JOIN photos p ON p.id=r.photo_id
+                  WHERE p.id=? AND p.available AND p.source=? AND r.kind='person' ORDER BY r.id"""
+    key = (*LEGACY_FACE_MISSES, pid, source)
+    rows = db.execute(context, key).fetchall()
+    skip = {i for i, row in enumerate(rows) if not row[-1]}
+    if len(skip) == len(rows):
+        return
+
+    # Normalize old tags even on context-only rows so they still claim faces.
+    people = []
+    for _, model, x, y, w, h, blob, _ in rows:
+        if blob is None or model != PERSON_MODEL:
+            model = LEGACY_FACE_MISSES.get(model, model)
+        vector = np.frombuffer(blob, "<f4") if blob is not None else None
+        people.append(Region("person", (x, y, w, h), model, vector))
+    try:
+        jpeg = Path(source).read_bytes()
+    except FileNotFoundError:
+        return
+    with Image.open(BytesIO(jpeg)) as image:
+        recovered = analysis.recover_faces(image, people, skip=skip)
+
+    hits, misses = [], []
+    for i, (row, face) in enumerate(zip(rows, recovered, strict=True)):
+        if i in skip:
             continue
-        with Image.open(BytesIO(jpeg)) as image:
-            recovered = analysis.recover_faces(image, people)
-        # A newly drawn box may claim a recovered face. Keep all existing ids and reviews.
-        with write_snapshot(db):
-            if db.execute(context, (pid,)).fetchall() != rows:
-                continue
-            db.executemany(
-                """UPDATE regions SET x=?,y=?,w=?,h=?,model=?,embedding=?
-                   WHERE id=? AND photo_id=? AND model=? AND embedding IS NULL""",
-                [
-                    (
-                        *face.box,
-                        face.model,
-                        face.embedding.tobytes() if face.embedding is not None else None,
-                        row[0],
-                        pid,
-                        row[1],
-                    )
-                    for row, face in zip(rows, recovered, strict=True)
-                    if row[-1] is None and row[1] in (PERSON_MODEL, old_body)
-                ],
-            )
+        if face.embedding is None:
+            # Stamp misses too, without changing their boxes.
+            misses.append((people[i].model, row[0]))
+        else:
+            hits.append((*face.box, face.model, face.embedding.tobytes(), row[0]))
+    with write_snapshot(db):
+        # An edit may protect a target or change who owns a face. Discard the whole photo's
+        # retry if its source, ownership context, or eligibility changed during inference.
+        if db.execute(context, key).fetchall() != rows:
+            return
+        db.executemany("UPDATE regions SET model=? WHERE id=?", misses)
+        db.executemany("UPDATE regions SET x=?,y=?,w=?,h=?,model=?,embedding=? WHERE id=?", hits)
 
 
 def replace_regions(db: sqlite3.Connection, photo: str, regions: list[Region]) -> None:

@@ -1,6 +1,7 @@
 """CPU encoders and detectors for normalized photo derivatives and theme queries."""
 
 import math
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
@@ -20,10 +21,11 @@ Box = tuple[float, float, float, float]
 EMBEDDING_SIZE = 768
 CPU_THREADS = 2
 PERSON_MODEL = "yunet23-sface21:v1"
-FACE_ONLY_MODEL = "yunet23:v2"
+FACE_ONLY_MODEL = "yunet23:v3"
 CAT_MODEL = "yolox22-pet-small-9dd4c91:v1"
-BODY_MODEL = "yolox22-person:v2"
+BODY_MODEL = "yolox22-person:v3"
 FACE_SCORE = 0.9
+DETECTION_SCORE = 0.8
 
 
 @dataclass(frozen=True)
@@ -32,6 +34,13 @@ class Region:
     box: Box
     model: str
     embedding: Vector | None = None
+
+
+@dataclass(frozen=True)
+class _FaceHit:
+    box: Box
+    face: np.ndarray
+    mirrored: bool
 
 
 def normalized(value: np.ndarray) -> Vector:
@@ -67,9 +76,44 @@ def _position_in_body(face: Box, body: Box) -> tuple[float, float]:
     return (fx + fw / 2 - x) / w, (fy + fh / 2 - y) / h
 
 
+def _recovery_box(
+    face: np.ndarray, turns: int, crop: tuple[int, int, int, int], size: tuple[int, int]
+) -> Box:
+    # Undo quarter turns for ownership, but align in the detected orientation.
+    left, top, right, bottom = crop
+    x, y, w, h = map(float, face[:4])
+    cw, ch = right - left, bottom - top
+    if turns == 1:
+        x, y, w, h = cw - y - h, x, h, w
+    elif turns == 2:
+        x, y = cw - x - w, ch - y - h
+    elif turns == 3:
+        x, y, w, h = y, ch - x - w, h, w
+    return bounded_box(x + left, y + top, w, h, *size)
+
+
+def _owns_face(person: Region, box: Box, others: list[Region]) -> bool:
+    is_body = person.model == BODY_MODEL
+    if is_body:
+        px, py = _position_in_body(box, person.box)
+        if not (0.15 <= px <= 0.85 and 0 <= py <= 0.45):
+            return False
+    for other in others:
+        if other.model in (PERSON_MODEL, FACE_ONLY_MODEL) and _same_face(box, other.box):
+            return False
+        if min(other.box[2:]) <= 0:
+            continue
+        px, py = _position_in_body(box, other.box)
+        if other.model == "manual" and 0 <= px <= 1 and 0 <= py <= 1:
+            return False  # The user already marked this face.
+        if is_body and other.model == BODY_MODEL and 0 <= px <= 1 and -0.1 <= py <= 0.45:
+            return False  # The head could belong to either body.
+    return True
+
+
 def _usable_recovered_face(face: np.ndarray, width: int, height: int) -> bool:
     # Upscaling helps YuNet place the landmarks; it does not add detail for SFace.
-    if face[-1] < FACE_SCORE or min(face[2:4]) < 20:
+    if face[-1] < DETECTION_SCORE or min(face[2:4]) < 20:
         return False
     x, y, w, h = face[:4]
     landmarks = face[4:14].reshape(5, 2)
@@ -152,12 +196,18 @@ class Analyzer:
                 cats.append(Region("cat", box, CAT_MODEL, vector))
         return self.recover_faces(image, people) + cats
 
-    def recover_faces(self, image: Image.Image, people: list[Region]) -> list[Region]:
-        """Retry missing vectors, keeping input order. Include all machine people for matching."""
+    def recover_faces(
+        self, image: Image.Image, people: list[Region], *, skip: set[int] | None = None
+    ) -> list[Region]:
+        """Retry missing vectors in order; skipped positions only inform ownership checks."""
         result = list(people)
         recovered: dict[int, Region] = {}
         for i, person in enumerate(people):
-            if person.kind != "person" or person.embedding is not None:
+            if (
+                (skip is not None and i in skip)
+                or person.kind != "person"
+                or person.embedding is not None
+            ):
                 continue
             if person.model == PERSON_MODEL:
                 result[i] = replace(person, model=FACE_ONLY_MODEL)
@@ -188,47 +238,99 @@ class Analyzer:
         top = max(0, math.floor((y - pad * h) * height))
         right = min(width, math.ceil((x + (1 + pad) * w) * width))
         bottom = min(height, math.ceil((y + (1 + pad) * h) * height))
-        cw, ch = right - left, bottom - top
-        if min(cw, ch) < 20:
+        bounds = left, top, right, bottom
+        if min(right - left, bottom - top) < 20:
             return None
-        bgr = cv2.cvtColor(np.asarray(image.crop((left, top, right, bottom))), cv2.COLOR_RGB2BGR)
-        scale = min(3.0, 384 / max(cw, ch))
-        interpolation = cv2.INTER_CUBIC if scale > 1 else cv2.INTER_AREA
-        matches = []
-        for face in self._face_detections(bgr, scale, interpolation):
-            fx, fy, fw, fh = map(float, face[:4])
-            box = bounded_box(fx + left, fy + top, fw, fh, width, height)
-            if min(box[2:]) <= 0:
-                continue
+        bgr = cv2.cvtColor(np.asarray(image.crop(bounds)), cv2.COLOR_RGB2BGR)
+        observed: Box | None = None
+        upright: _FaceHit | None = None
+        alignments: list[tuple[np.ndarray, list[_FaceHit]]] = []
+        for turns in (0, 1, 3, 2):
+            crop = np.ascontiguousarray(np.rot90(bgr, turns)) if turns else bgr
+            rh, rw = crop.shape[:2]
+            hits: list[_FaceHit] = []
+            for i, (mirrored, faces) in enumerate(self._face_views(crop, scan_all=is_body)):
+                matched = False
+                for face in faces:
+                    box = _recovery_box(face, turns, bounds, image.size)
+                    if min(box[2:]) <= 0:
+                        continue
+                    if is_body:
+                        px, py = _position_in_body(box, person.box)
+                        if not (0 <= px <= 1 and -0.1 <= py <= 1):
+                            continue
+                    elif not _same_face(box, person.box):
+                        continue
+                    # Veto competing detections before filtering by embedding quality.
+                    if matched or (observed is not None and not _same_face(observed, box)):
+                        return None
+                    if not _owns_face(person, box, others):
+                        return None
+                    matched = True
+                    observed = observed or box
+                    if upright is None and _usable_recovered_face(face, rw, rh):
+                        hits.append(_FaceHit(box, face, mirrored))
+                if turns == 0 and i == 0 and hits and hits[0].face[-1] >= FACE_SCORE:
+                    upright = hits[0]
+                    if not is_body:
+                        vector = self._face_vector(bgr, upright.face)
+                        return Region("person", upright.box, PERSON_MODEL, vector)
             if is_body:
-                px, py = _position_in_body(box, person.box)
-                # Count a second face anywhere in the body, even if too weak to embed.
-                if not (0 <= px <= 1 and -0.1 <= py <= 1):
-                    continue
-            elif not _same_face(box, person.box):
-                continue
-            matches.append((box, face))
-        if len(matches) != 1:
+                if upright is None and len(hits) >= 3:
+                    alignments.append((crop, hits))
+            else:
+                result = self._consistent_face(crop, hits)
+                if result is not None:
+                    return result
+
+        # All body detections, even the fast upright win, are provisional until every view
+        # has been checked for a second face. Don't embed candidates that may still be vetoed.
+        if upright is not None:
+            return Region("person", upright.box, PERSON_MODEL, self._face_vector(bgr, upright.face))
+        for crop, hits in alignments:
+            result = self._consistent_face(crop, hits)
+            if result is not None:
+                return result
+        return None
+
+    def _face_views(self, crop: np.ndarray, *, scan_all: bool) -> Iterator[tuple[bool, np.ndarray]]:
+        height, width = crop.shape[:2]
+        length = max(width, height)
+        found = False
+        for mirrored in (False, True):
+            if mirrored and not (found or scan_all):
+                break  # Only bodies need to detect rivals in mirror-only views.
+            view = cv2.flip(crop, 1) if mirrored else crop
+            for scale in (min(3.0, 384 / length), min(1.7, 224 / length), min(5.0, 576 / length)):
+                interpolation = cv2.INTER_CUBIC if scale > 1 else cv2.INTER_AREA
+                faces = self._face_detections(view, scale, interpolation)
+                if len(faces):
+                    found = True
+                    if mirrored:
+                        # Undo reflection and restore the eye and mouth order expected by SFace.
+                        faces[:, 0] = width - faces[:, 0] - faces[:, 2]
+                        points = faces[:, 4:14].reshape(-1, 5, 2)
+                        points[:, :, 0] = width - 1 - points[:, :, 0]
+                        points[:] = points[:, [1, 0, 2, 4, 3]]
+                yield mirrored, faces
+
+    def _consistent_face(self, crop: np.ndarray, hits: list[_FaceHit]) -> Region | None:
+        # One vote per view: three hits necessarily cover at least two scales.
+        if len(hits) < 3:
             return None
-        box, face = matches[0]
-        if is_body:
-            px, py = _position_in_body(box, person.box)
-            if not (0.15 <= px <= 0.85 and 0 <= py <= 0.45):
-                return None
-        for other in others:
-            if other.model == "manual" and min(other.box[2:]) > 0:
-                px, py = _position_in_body(box, other.box)
-                if 0 <= px <= 1 and 0 <= py <= 1:
-                    return None  # The user already marked this face.
-            if other.model in (PERSON_MODEL, FACE_ONLY_MODEL) and _same_face(box, other.box):
-                return None
-            if is_body and other.model == BODY_MODEL and min(other.box[2:]) > 0:
-                px, py = _position_in_body(box, other.box)
-                if 0 <= px <= 1 and -0.1 <= py <= 0.45:
-                    return None  # The head could belong to either body.
-        if not _usable_recovered_face(face, cw, ch):
+        hits.sort(key=lambda hit: -hit.face[-1])
+        best = hits[0]
+        opposite = next((h for h in hits if h.mirrored != best.mirrored), None)
+        if best.face[-1] < 0.85 or opposite is None:
             return None
-        return Region("person", box, PERSON_MODEL, self._face_vector(bgr, face))
+        third = next(h for h in hits[1:] if h is not opposite)
+        votes = (best, opposite, third)
+        if not all(_same_face(best.box, h.box) for h in votes):
+            return None
+        vectors = np.stack([self._face_vector(crop, h.face) for h in votes])
+        if np.min(vectors @ vectors.T) < 0.70:
+            return None
+        return Region("person", best.box, PERSON_MODEL, normalized(vectors.mean(axis=0)))
 
     def _objects(self, rgb: np.ndarray) -> list[tuple[int, Box]]:
         height, width = rgb.shape[:2]
@@ -325,7 +427,7 @@ class Analyzer:
     @cached_property
     def yunet(self) -> cv2.FaceDetectorYN:
         return cv2.FaceDetectorYN.create(
-            str(models.require_file(self.root, "yunet")), "", (320, 320), 0.8
+            str(models.require_file(self.root, "yunet")), "", (320, 320), DETECTION_SCORE
         )
 
     @cached_property
