@@ -723,7 +723,7 @@ fn load_history(db: &Connection) -> rusqlite::Result<BTreeMap<String, History>> 
     Ok(history)
 }
 
-fn embedding(bytes: &[u8]) -> Vec<f32> {
+pub(crate) fn embedding(bytes: &[u8]) -> Vec<f32> {
     let chunks = bytes.as_chunks::<4>();
     if !chunks.1.is_empty() {
         return Vec::new();

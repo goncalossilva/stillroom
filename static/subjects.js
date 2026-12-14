@@ -148,13 +148,16 @@ async function reviewRecommendation(card, [group, target], op) {
   }
 }
 
-function subjectGallery(groups, picking = false) {
+function subjectGallery(groups, picking = false, matches = []) {
+  const likely = matches.map(key => groups.find(g => g.key === key)).filter(Boolean);
+  const rest = groups.filter(g => !likely.includes(g));
   const sections = [
-    ['Named', groups.filter(g => g.name)],
-    ['Unidentified', groups.filter(g => !g.name && g.count > 1)],
-    ['Single appearances', groups.filter(g => !g.name && g.count === 1)],
+    ['Likely matches', likely],
+    ['Named', rest.filter(g => g.name)],
+    ['Unidentified', rest.filter(g => !g.name && g.count > 1)],
+    ['Single appearances', rest.filter(g => !g.name && g.count === 1), true],
   ];
-  return sections.map(([title, items], index) => {
+  return sections.map(([title, items, collapsible]) => {
     if (!items.length) return '';
     const grid = `<div class="subject-grid">${items.map(group => {
       const portrait = `${portraitImage(group.cover)}<span>${html(group.name || kindLabel(group.kind))}</span>
@@ -163,7 +166,7 @@ function subjectGallery(groups, picking = false) {
         ? `<button type="button" class="subject" data-merge="${html(group.cover.id)}">${portrait}</button>`
         : `<a class="subject" href="${subjectUrl(group.cover.id)}">${portrait}</a>`;
     }).join('')}</div>`;
-    return index === 2
+    return collapsible
       ? `<details ${items.length === groups.length ? 'open' : ''}><summary>${title} (${items.length})</summary>${grid}</details>`
       : `<section><h2>${title}</h2>${grid}</section>`;
   }).join('');
@@ -226,7 +229,7 @@ function showSubject(root, groups, group, detail) {
   const edit = (op, fields, message, follow) => saveSubject(group, op, { ids: appearanceIds(members), ...fields }, message, follow);
   $('[data-action="subject-name"]', root).onclick = () => nameSubject(group, others, edit);
   const merge = $('[data-action="subject-merge"]', root);
-  if (merge) merge.onclick = () => mergeSubject(group, others, edit);
+  if (merge) merge.onclick = () => mergeSubject(group, others, edit, detail.likely_matches);
   const split = $('[data-action="subject-split"]', root);
   if (split) split.onclick = () => splitSubject(members, edit);
   const toggle = $('[data-action="subject-toggle"]', root);
@@ -284,8 +287,8 @@ function nameSubject(group, others, edit) {
   });
 }
 
-function mergeSubject(group, others, edit) {
-  dialog(`Merge ${group.name || 'subject'} with…`, `<div class="subjects merge-picker">${subjectGallery(others, true)}</div>`, true);
+function mergeSubject(group, others, edit, matches) {
+  dialog(`Merge ${group.name || 'subject'} with…`, `<div class="subjects merge-picker">${subjectGallery(others, true, matches)}</div>`, true);
   const picker = $('.merge-picker', modal);
   picker.onclick = event => {
     const control = event.target.closest('[data-merge]');

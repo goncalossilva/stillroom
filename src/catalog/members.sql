@@ -6,12 +6,13 @@ WITH appearances AS (
            l.name AS label,
            -- A confirmation may have changed since the last worker pass.
            CASE WHEN r.suggested_name IS NOT NULL AND l.name IS NULL AND NOT p.excluded
-                AND j.region_id IS NULL AND 2 <= (
-                    SELECT count(DISTINCT a.photo_id) FROM labels n
+                -- Count support once per name, not once per suggestion. The conflict
+                -- check below rejects any confirmation in the query photo.
+                AND j.region_id IS NULL AND (r.suggested_name COLLATE NOCASE,r.kind,r.model) IN (
+                    SELECT n.name,a.kind,a.model FROM labels n
                     JOIN regions a ON a.id=n.region_id JOIN photos q ON q.id=a.photo_id
-                    WHERE n.name=r.suggested_name AND a.kind=r.kind AND a.model=r.model
-                      AND q.available AND NOT q.excluded AND a.embedding IS NOT NULL
-                      AND a.photo_id<>r.photo_id
+                    WHERE q.available AND NOT q.excluded AND a.embedding IS NOT NULL
+                    GROUP BY n.name,a.kind,a.model HAVING count(DISTINCT a.photo_id)>=2
                 ) AND NOT EXISTS (
                     SELECT 1 FROM regions other LEFT JOIN labels n ON n.region_id=other.id
                     WHERE other.kind=r.kind AND other.id<>r.id

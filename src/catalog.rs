@@ -781,6 +781,13 @@ mod tests {
             save_label(&c, id, "Mittens")?;
         }
         let reject = json!({"op":"reject", "region_id":"detected", "name":"Mittens"});
+        let same_photo = c.unchecked_transaction()?;
+        same_photo.execute(
+            "UPDATE regions SET photo_id='example1' WHERE id='detected'",
+            [],
+        )?;
+        assert!(mutate(&same_photo, &reject).is_err());
+        same_photo.rollback()?;
         mutate(&c, &reject)?;
         c.execute("DELETE FROM labels WHERE name='Mittens'", [])?;
         mutate(
@@ -979,6 +986,104 @@ mod tests {
     }
 
     #[test]
+    fn likely_matches_rank_groups_and_names_beyond_the_cached_review_pair() -> TestResult {
+        let c = db()?;
+        insert_faces(
+            &c,
+            &[("a", -20.), ("b", 20.), ("rose1", 50.), ("rose2", -55.)],
+        )?;
+        insert_faces(&c, &[("c", -45.), ("z", 45.), ("d", 54.), ("far", 70.)])?;
+        c.execute_batch(
+            "UPDATE regions SET cluster_id='auto:ab' WHERE id IN ('a','b');
+             INSERT INTO labels VALUES('rose1','Rose'),('rose2','ROSE');
+             INSERT INTO subject_matches VALUES('a',1,2),('b',1,2),('z',1,1);",
+        )?;
+        // Neither face alone matches both confirmations. Together they have
+        // independent support (~0.64 and ~0.57), enough for the manual picker.
+        let detail = subjects::detail(&c, "a")?;
+        assert_eq!(
+            detail["likely_matches"],
+            json!(["person:single:c", "person:single:z", "person:name:rose"])
+        );
+        assert_eq!(detail["suggestions"], json!([]));
+        assert_eq!(subjects::detail(&c, "rose1")?["likely_matches"], json!([]));
+
+        // A stale pair must not hide a new group or retain the former singleton.
+        c.execute(
+            "UPDATE regions SET cluster_id='manual:merge:cz' WHERE id IN ('c','z')",
+            [],
+        )?;
+        assert_eq!(
+            subjects::detail(&c, "b")?["likely_matches"],
+            json!([
+                "person:manual:merge:cz",
+                "person:name:rose",
+                "person:single:d"
+            ])
+        );
+        // A conflict or missing evidence on just one member rules out the group.
+        for change in [
+            "UPDATE regions SET photo_id='b' WHERE id='z'",
+            "INSERT INTO subject_separations VALUES('b','apart',0),('z','apart',1)",
+            "UPDATE photos SET excluded=1 WHERE id='z'",
+            "UPDATE regions SET model='other' WHERE id='z'",
+            "UPDATE regions SET cluster_id='manual:old' WHERE id IN ('c','z')",
+            "UPDATE regions SET kind='cat' WHERE id IN ('c','z')",
+        ] {
+            let tx = c.unchecked_transaction()?;
+            tx.execute(change, [])?;
+            let detail = subjects::detail(&tx, "a")?;
+            assert_eq!(
+                detail["likely_matches"],
+                json!(["person:name:rose", "person:single:d"]),
+                "{change}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn likely_matches_require_independent_unambiguous_confirmations() -> TestResult {
+        let c = db()?;
+        insert_faces(
+            &c,
+            &[("q", 0.), ("a", 30.), ("b", 35.), ("w", 80.), ("p", 0.)],
+        )?;
+        c.execute_batch(
+            "INSERT INTO labels VALUES('a','Ana'),('b','ANA'),('w','Ana');
+             UPDATE regions SET suggested_name='ana' WHERE id='p';",
+        )?;
+        assert_eq!(
+            subjects::detail(&c, "q")?["likely_matches"],
+            json!(["person:name:ana"])
+        );
+        // A pending suggestion cannot stand in for a missing second confirmation.
+        for change in [
+            "UPDATE regions SET photo_id='a' WHERE id='b'",
+            "UPDATE photos SET excluded=1 WHERE id='b'",
+            "UPDATE photos SET available=0 WHERE id='b'",
+            "UPDATE regions SET model='other' WHERE id='b'",
+            "UPDATE regions SET embedding=NULL WHERE id='q'",
+            "UPDATE regions SET embedding=NULL WHERE id='b'",
+            "UPDATE regions SET embedding=x'01' WHERE id='b'",
+            "UPDATE regions SET embedding=zeroblob(512) WHERE id='b'",
+            "INSERT INTO rejections VALUES('q','ANA')",
+            "UPDATE regions SET photo_id='q',model='manual',embedding=NULL WHERE id='w'",
+            "INSERT INTO subject_separations VALUES('q','split',0),('w','split',1)",
+        ] {
+            let tx = c.unchecked_transaction()?;
+            tx.execute(change, [])?;
+            let detail = subjects::detail(&tx, "q")?;
+            assert_eq!(detail["likely_matches"], json!([]), "{change}");
+        }
+        // A single close confirmation for a competing name is enough to veto Ana.
+        insert_faces(&c, &[("rival", 40.)])?;
+        save_label(&c, "rival", "Anna")?;
+        assert_eq!(subjects::detail(&c, "q")?["likely_matches"], json!([]));
+        Ok(())
+    }
+
+    #[test]
     fn photo_overrides_supersede_scores_and_survive_theme_renames() -> TestResult {
         let c = db()?;
         insert_photo(&c, "party", true)?;
@@ -1087,6 +1192,21 @@ mod tests {
         let c = Connection::open_in_memory()?;
         c.execute_batch(include_str!("schema.sql"))?;
         Ok(c)
+    }
+
+    fn insert_faces(c: &Connection, faces: &[(&str, f32)]) -> rusqlite::Result<()> {
+        for &(id, degrees) in faces {
+            insert_photo(c, id, true)?;
+            let mut face = [0_f32; 128];
+            (face[1], face[0]) = degrees.to_radians().sin_cos();
+            let bytes: Vec<_> = face.into_iter().flat_map(f32::to_le_bytes).collect();
+            c.execute(
+                "INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,embedding)
+                 VALUES(?1,?1,'person',0,0,.2,.3,'yunet23-sface21:v1',?2)",
+                params![id, bytes],
+            )?;
+        }
+        Ok(())
     }
 
     fn insert_photo(c: &Connection, id: &str, available: bool) -> rusqlite::Result<usize> {

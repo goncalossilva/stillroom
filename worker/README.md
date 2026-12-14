@@ -10,6 +10,7 @@ The Rust queue invokes `python -m worker.index` in the network-isolated worker. 
 - **Unnamed groups** start with pairs that all match (cosine ≥ `0.70` for faces, `0.90` for cats). To join, an appearance must score at least `0.58` for faces or `0.80` for cats against two original members and on average across the original group. New arrivals can’t recruit others. The worker never automatically combines appearances from the same photo or across a split or **Keep separate** decision.
 - **Suggested merges** compare the average recognition vectors of unnamed groups, including single appearances (cosine ≥ `0.56` for faces, `0.80` for cats). The dashboard shows one pair at a time for review. Manual groups stay together; a suggested merge doesn’t label anyone.
 - Names are suggestions, never confirmations. They need two confirmed examples from different photos, excluding the query photo, with cosine at least `0.60` for people or `0.80` for cats and a margin of `0.08` over a competing name. The crop checks cannot catch every face-only cat shot; use manual review for close-ups and lookalikes.
+- **Likely matches** in the **Merge** picker for unnamed people are highlights, not worker suggestions. The server compares the group’s mean face vector with other unnamed groups using the same `0.56` review floor. For a name, the best matches from two different confirmed photos must each clear `0.56`, average at least `0.60`, and beat the strongest competing name by at least `0.08`. The picker shows up to three matches and never changes a group on its own.
 
 ## Indexing
 

@@ -44,7 +44,7 @@ Photos load as you scroll. Choose **Select** to pick photos, then **Delete** to 
 
 In **Subjects**, review possible matches between unnamed groups. When available, each portrait in the merge dialog shows the camera’s original date and time. **Merge** keeps the two groups together without naming them. **Separate** remembers they’re different, while **Skip** leaves the decision for later. You can also merge groups yourself or **Split** out appearances that don’t belong.
 
-Naming a group confirms all its appearances. Renaming a subject also updates calendar rules.
+When you open an unnamed person and choose **Merge**, **Likely matches** shows up to three candidates first, including named people when there’s enough evidence. You can still pick someone else. Naming a group confirms all its appearances. Renaming a subject also updates calendar rules.
 
 Stillroom can suggest a name after you confirm it in at least two different photos with a clear face or usable cat crop. Drawn boxes and excluded photos don’t count toward those examples. Open the subject to confirm or reject suggested matches together.
 

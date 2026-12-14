@@ -7,6 +7,8 @@ use uuid::Uuid;
 use super::{ID_LIMIT, NAME_LIMIT, reject_name, rows, save_label, text};
 use crate::engine::StoreResult;
 
+mod matches;
+
 // A named subject is still defined by confirmed labels. Unnamed groups and suggestions
 // are a review aid only; neither is an input to the frame planner.
 pub(super) const MEMBERS: &str = include_str!("members.sql");
@@ -46,19 +48,22 @@ pub fn detail(c: &Connection, id: &str) -> Result<Value, String> {
     // Address a group by a region in it, keeping people's names out of request URLs.
     let sql = format!(
         "{MEMBERS}
-        SELECT id,photo_id,x,y,w,h,recognizable,excluded,subject,suggestion IS NOT NULL,captured_at
+        SELECT id,photo_id,x,y,w,h,recognizable,excluded,subject,suggestion IS NOT NULL,captured_at,
+               kind='person' AND label IS NULL AND suggestion IS NULL AND recognizable AND NOT excluded
         FROM members WHERE subject=(SELECT subject FROM members WHERE id=?1)
         ORDER BY captured_at DESC,photo_id,id"
     );
     let mut key = None;
     let mut suggestions = Vec::new();
     let mut members = Vec::new();
+    let mut can_match = true;
     let mut stmt = c.prepare(&sql).map_err(super::db_error)?;
     let mut rows = stmt.query([id]).map_err(super::db_error)?;
     while let Some(row) = rows.next().map_err(super::db_error)? {
         if key.is_none() {
             key = row.get::<_, Option<String>>(8).map_err(super::db_error)?;
         }
+        can_match &= row.get::<_, bool>(11).map_err(super::db_error)?;
         let collection = if row.get::<_, bool>(9).map_err(super::db_error)? {
             &mut suggestions
         } else {
@@ -67,7 +72,14 @@ pub fn detail(c: &Connection, id: &str) -> Result<Value, String> {
         collection.push(appearance(row).map_err(super::db_error)?);
     }
     let key = key.ok_or("Subject not found")?;
-    Ok(json!({"key":key, "members":members, "suggestions":suggestions}))
+    let likely_matches = if can_match {
+        matches::likely(c, &key)?
+    } else {
+        Vec::new()
+    };
+    Ok(json!({
+        "key":key, "members":members, "suggestions":suggestions, "likely_matches":likely_matches
+    }))
 }
 
 fn appearance(row: &Row<'_>) -> rusqlite::Result<Value> {
