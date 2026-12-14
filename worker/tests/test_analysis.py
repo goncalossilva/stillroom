@@ -278,7 +278,6 @@ class ConcurrentEditsTest(unittest.TestCase):
         self.writer = self.enterContext(closing(sqlite3.connect(catalog)))
         self.writer.execute("PRAGMA foreign_keys=ON")
         test_catalog(self.db)
-        worker_tables(self.db)
         self.vector = np.array([1.0, 0.0], dtype="<f4")
         self.analysis = Mock(spec=Analyzer, version="test-model")
         for pid in ("a", "b", "c"):
@@ -320,7 +319,66 @@ class ConcurrentEditsTest(unittest.TestCase):
         )
         self.assertEqual(self.db.execute("SELECT photo_id FROM regions").fetchall(), [("c",)])
 
+    def test_cat_recovery_resumes_without_replacing_people_or_repeating_misses(self) -> None:
+        with self.db:
+            self.db.execute("DELETE FROM themes")
+            self.db.execute(
+                "UPDATE photos SET model=?,embedding=?",
+                (self.analysis.version, self.vector.tobytes()),
+            )
+            self.db.execute("""INSERT INTO regions(id,photo_id,kind,x,y,w,h,model) VALUES
+                ('worker:face','b','person',0,0,.2,.3,'yunet23:v3'),
+                ('known','c','cat',.1,.2,.4,.5,'manual')""")
+            self.db.execute("INSERT INTO subject_separations VALUES('worker:face','apart',1)")
+            self.db.execute("INSERT INTO labels VALUES('known','Fern')")
+        cats = [Region("cat", (x, 0.1, 0.3, 0.4), CAT_MODEL) for x in (0.1, 0.6)]
+        self.analysis.regions.side_effect = [[], InterruptedError, cats]
+        with patch("worker.index.Analyzer", return_value=self.analysis), patch("builtins.print"):
+            with self.assertRaises(InterruptedError):
+                run(self.data)
+            run(self.data)
+            run(self.data)
+        self.assertEqual(self.analysis.regions.call_count, 3)
+        self.assertTrue(
+            all(call.kwargs["cats_only"] for call in self.analysis.regions.call_args_list)
+        )
+        self.analysis.image_vector.assert_not_called()
+        self.assertEqual(
+            self.db.execute(
+                "SELECT photo_id,x FROM regions WHERE kind='cat' ORDER BY photo_id,x"
+            ).fetchall(),
+            [("b", 0.1), ("b", 0.6), ("c", 0.1)],
+        )
+        self.assertEqual(self.db.execute("SELECT * FROM labels").fetchall(), [("known", "Fern")])
+        self.assertEqual(
+            self.db.execute("SELECT * FROM subject_separations").fetchall(),
+            [("worker:face", "apart", 1)],
+        )
+
+    def test_cat_recovery_yields_to_deletion_and_a_hand_drawn_cat(self) -> None:
+        with self.db:
+            self.db.execute("DELETE FROM themes")
+            self.db.execute(
+                "UPDATE photos SET model=?,embedding=?",
+                (self.analysis.version, self.vector.tobytes()),
+            )
+
+        def detect(image: Image.Image, *, cats_only: bool) -> list[Region]:
+            if self.analysis.regions.call_count == 1:
+                self.delete_two_photos()
+            else:
+                with self.writer:
+                    self.writer.execute("""INSERT INTO regions(id,photo_id,kind,x,y,w,h,model)
+                        VALUES('drawn','c','cat',0,0,.3,.4,'manual')""")
+            return [Region("cat", (0.1, 0.2, 0.3, 0.4), CAT_MODEL)]
+
+        self.analysis.regions.side_effect = detect
+        with patch("worker.index.Analyzer", return_value=self.analysis), patch("builtins.print"):
+            run(self.data)
+        self.assertEqual(self.db.execute("SELECT id FROM regions").fetchall(), [("drawn",)])
+
     def test_worker_retries_only_old_unreviewed_misses_in_place(self) -> None:
+        worker_tables(self.db)
         blob = self.vector.tobytes()
         with self.db:
             self.db.execute("UPDATE photos SET model=?,embedding=?", (self.analysis.version, blob))
@@ -433,6 +491,7 @@ class ConcurrentEditsTest(unittest.TestCase):
         self.assertEqual(self.db.total_changes, changes)
 
     def test_theme_scores_do_not_return_for_photos_deleted_after_batch_read(self) -> None:
+        worker_tables(self.db)
         with self.db:
             self.db.execute("DELETE FROM themes")
             self.db.execute("INSERT INTO themes(name) VALUES ('Test')")

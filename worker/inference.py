@@ -165,8 +165,14 @@ class Analyzer:
         # Themes retrieve images: only the text query gets the model's SearchQuery prefix.
         return self._embed(f"task: search result | query: {prompt.strip()}")
 
-    def regions(self, image: Image.Image) -> list[Region]:
+    def regions(self, image: Image.Image, *, cats_only: bool = False) -> list[Region]:
         rgb = np.asarray(image)
+        cats = [
+            Region("cat", box, CAT_MODEL, self._cat_vector(image, box)) for box in self._cats(rgb)
+        ]
+        if cats_only:
+            return cats
+
         faces = self._faces(rgb)
         people = list(faces)
         for box in self._bodies(rgb):
@@ -176,9 +182,6 @@ class Analyzer:
                 for fx, fy in (_position_in_body(face.box, box) for face in faces)
             ):
                 people.append(Region("person", box, BODY_MODEL))
-        cats = [
-            Region("cat", box, CAT_MODEL, self._cat_vector(image, box)) for box in self._cats(rgb)
-        ]
         return self.recover_faces(image, people) + cats
 
     def recover_faces(

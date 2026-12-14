@@ -34,6 +34,9 @@ from .subjects import Group, identity_groups, possible_merges
 ASCII_LOWER = str.maketrans(ascii_uppercase, ascii_lowercase)
 NAME_FLOORS = {PERSON_MODEL: 0.52, CAT_MODEL: 0.80}
 
+CAT_RETRYABLE = """p.available AND NOT p.excluded AND p.model!=''
+    AND NOT EXISTS(SELECT 1 FROM regions WHERE photo_id=p.id AND kind='cat')"""
+
 LEGACY_FACE_MISSES = {
     "yolox22-person:v1": BODY_MODEL,
     "yolox22-person:v2": BODY_MODEL,
@@ -57,6 +60,7 @@ def run(data: Path, *, model_dir: Path = MODEL_DIR) -> None:
         if not db.execute("SELECT 1 FROM photos WHERE available LIMIT 1").fetchone():
             return
         analysis = Analyzer(model_dir)
+        recover_cats(db, analysis)
         analyzed = analyze_photos(db, analysis)
         recover_faces(db, analysis)
         analysis.release_image_models()
@@ -72,6 +76,44 @@ def worker_tables(db: sqlite3.Connection) -> None:
           id INTEGER PRIMARY KEY REFERENCES themes(id) ON DELETE CASCADE,
           prompt TEXT NOT NULL, model TEXT NOT NULL, embedding BLOB NOT NULL)
     """)
+    # Snapshot old misses before first analysis of any new uploads. The empty table
+    # records completion, so a negative result never needs another detector pass.
+    if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='worker_cat_recovery'").fetchone():
+        with write_snapshot(db):
+            db.execute("""CREATE TABLE worker_cat_recovery(
+                photo_id TEXT PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE)""")
+            db.execute(
+                f"INSERT INTO worker_cat_recovery SELECT p.id FROM photos p WHERE {CAT_RETRYABLE}"
+            )
+
+
+def recover_cats(db: sqlite3.Connection, analysis: Analyzer) -> None:
+    pending = f"""SELECT q.photo_id,p.source FROM worker_cat_recovery q
+                  JOIN photos p ON p.id=q.photo_id WHERE {CAT_RETRYABLE}"""
+    last = ""
+    while True:
+        batch = db.execute(
+            f"{pending} AND q.photo_id>? ORDER BY q.photo_id LIMIT 32", (last,)
+        ).fetchall()
+        if not batch:
+            return
+        last = batch[-1][0]
+        for pid, source in batch:
+            try:
+                jpeg = Path(source).read_bytes()
+            except FileNotFoundError:
+                continue
+            with Image.open(BytesIO(jpeg)) as image:
+                cats = analysis.regions(image, cats_only=True)
+            with write_snapshot(db):
+                # A delete, exclusion or hand-drawn cat during inference takes precedence.
+                if not db.execute(
+                    f"{pending} AND q.photo_id=? AND p.source=?", (pid, source)
+                ).fetchone():
+                    continue
+                for cat in cats:
+                    save_region(db, pid, cat)
+                db.execute("DELETE FROM worker_cat_recovery WHERE photo_id=?", (pid,))
 
 
 def analyze_photos(db: sqlite3.Connection, analysis: Analyzer) -> int:
@@ -180,22 +222,26 @@ def replace_regions(db: sqlite3.Connection, photo: str, regions: list[Region]) -
         )
     }
     for r in regions:
-        key = f"{photo}|{r.kind}|{r.model}|" + "/".join(f"{v:.5f}" for v in r.box)
-        rid = "worker:" + hashlib.sha256(key.encode()).hexdigest()
-        blob = r.embedding.tobytes() if r.embedding is not None else None
-        db.execute(
-            """INSERT INTO regions(id,photo_id,kind,x,y,w,h,embedding,model)
-               VALUES (?,?,?,?,?,?,?,?,?)
-               ON CONFLICT(id) DO UPDATE SET embedding=excluded.embedding""",
-            (rid, photo, r.kind, *r.box, blob, r.model),
-        )
-        old.discard(rid)
+        old.discard(save_region(db, photo, r))
     db.executemany(
         """DELETE FROM regions WHERE id=? AND id NOT IN (SELECT region_id FROM labels)
            AND id NOT IN (SELECT region_id FROM rejections)
            AND COALESCE(cluster_id,'') NOT GLOB 'manual:*'""",
         ((rid,) for rid in old),
     )
+
+
+def save_region(db: sqlite3.Connection, photo: str, r: Region) -> str:
+    key = f"{photo}|{r.kind}|{r.model}|" + "/".join(f"{v:.5f}" for v in r.box)
+    rid = "worker:" + hashlib.sha256(key.encode()).hexdigest()
+    blob = r.embedding.tobytes() if r.embedding is not None else None
+    db.execute(
+        """INSERT INTO regions(id,photo_id,kind,x,y,w,h,embedding,model)
+           VALUES (?,?,?,?,?,?,?,?,?)
+           ON CONFLICT(id) DO UPDATE SET embedding=excluded.embedding""",
+        (rid, photo, r.kind, *r.box, blob, r.model),
+    )
+    return rid
 
 
 @contextmanager
