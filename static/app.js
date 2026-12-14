@@ -1671,6 +1671,19 @@ document.addEventListener('error', event => {
   img.hidden = true;
 }, true);
 document.addEventListener('visibilitychange', updateWakeAlerts);
+// Only dismiss clicks that both start and end on the backdrop, not drags
+// out of a field or the region drawing canvas.
+function onBackdrop(event) {
+  if (event.target !== modal) return false;
+  const rect = modal.getBoundingClientRect();
+  return event.clientX < rect.left || event.clientX >= rect.right || event.clientY < rect.top || event.clientY >= rect.bottom;
+}
+let pressedBackdrop = false;
+modal.addEventListener('pointerdown', event => { pressedBackdrop = onBackdrop(event); });
+modal.addEventListener('click', event => {
+  if (pressedBackdrop && onBackdrop(event) && !deletingPhotos) modal.close();
+  pressedBackdrop = false;
+});
 modal.addEventListener('cancel', event => {
   if (deletingPhotos && $('#photo-delete-progress', modal)) event.preventDefault();
 });
