@@ -4,7 +4,7 @@ Stillroom is a self-hosted photo scheduler for one or more BLOOMIN8 Canvas frame
 
 For a birthday, you can show only photos of someone you’ve named. For a holiday, describe a theme in your own words. Stillroom varies the scenes, companions and years across frames. If nothing fits, the frame keeps its current picture.
 
-- **Local by design.** Stillroom keeps a resized JPEG and thumbnail, not the original. The offline worker analyzes photos on the CPU. No GPU, cloud photo service or Home Assistant is required.
+- **Local by design.** Stillroom keeps a resized JPEG and thumbnail, not the original. It crops review portraits from the larger copy as needed. The offline worker analyzes photos on the CPU. No GPU, cloud photo service or Home Assistant is required.
 - **You decide who’s who.** Stillroom groups similar faces and cats. Only names you confirm count toward calendar rules. Your theme choices override the model.
 - **The frame sets the pace.** Stillroom uses [Schedule Pull](https://github.com/ARPOBOT-BLOOMIN8/eink_canvas_home_assistant_component/blob/main/docs/Schedule_Pull_API.md). A sleeping frame gets changes on its next wake, not immediately.
 

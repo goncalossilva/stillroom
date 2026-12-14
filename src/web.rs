@@ -13,12 +13,15 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tokio::process::Command;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 use crate::{catalog, database_path, engine, jobs};
 
-// Serialize decodes; a delete must not race a re-upload or a frame rendition.
-static PHOTO_FILES: RwLock<()> = RwLock::const_new(());
+// Keep photo file writes/deletion from racing readers, including frame renditions.
+static PHOTO_FILES: RwLock<Mutex<engine::PortraitCache>> =
+    RwLock::const_new(Mutex::const_new(engine::PortraitCache::new()));
+// Allow one portrait decode at a time without blocking more threads for a grid.
+static PORTRAIT_RENDER: Mutex<()> = Mutex::const_new(());
 
 pub fn public_routes(router: &mut Router) {
     router.get("/", index);
@@ -32,6 +35,7 @@ pub fn dashboard_routes(api: &mut Router) {
     api.get("/state", state);
     api.get("/updates", updates);
     api.get("/thumb/{id}", thumb);
+    api.get("/portrait/{id}", portrait);
     api.get("/frames/{id}/snapshot", snapshot);
     api.get("/photo-ids", photo_ids);
     api.get("/photos", photos);
@@ -286,8 +290,13 @@ async fn action(axum::Json(command): axum::Json<Value>) -> laravel::Result<Respo
     let origin = laravel::config().app.url.clone();
     let result = laravel::task::spawn_blocking(move || {
         let _show = show;
-        let _delete = (command["op"] == "photo_delete").then(|| PHOTO_FILES.blocking_write());
-        engine::action(&database_path(), &origin, &command)
+        let delete = (command["op"] == "photo_delete").then(|| PHOTO_FILES.blocking_write());
+        let result = engine::action(&database_path(), &origin, &command);
+        if let Some(mut files) = delete {
+            // File cleanup can report an error even after SQLite committed the deletion.
+            files.get_mut().clear();
+        }
+        result
     })
     .await?;
     Ok(match result {
@@ -411,6 +420,19 @@ async fn thumb(
         }
     })
     .await?)
+}
+
+async fn portrait(Params(id): Params<String>) -> laravel::Result<Response> {
+    // Queue outside the file lock so a pending delete/import does not need to
+    // wait for a whole grid. Keep both guards through any cancelled request.
+    let render = PORTRAIT_RENDER.lock().await;
+    let files = PHOTO_FILES.read().await;
+    let image = laravel::task::spawn_blocking(move || {
+        let _render = render;
+        files.blocking_lock().get(&database_path(), &id)
+    })
+    .await?;
+    Ok(jpeg_bytes(image))
 }
 
 fn jpeg_bytes(image: Result<Vec<u8>, String>) -> Response {

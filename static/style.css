@@ -198,7 +198,7 @@ li:last-child { padding-bottom: 0; }
 :is(.themes, .rule-card) .icon-button { flex: none; }
 :is(.themes, .rule-card) .icon-button::after { content: ''; position: absolute; inset: 0; }
 .themes li:hover h2, .rule-card:hover h3 { color: var(--accent); }
-.label-crop { max-width: 100%; background: var(--wash); border-radius: 8px; justify-self: center; }
+.label-crop { width: min(100%, 180px); justify-self: center; }
 .region-stage { background: var(--wash); border-radius: 8px; display: grid; place-items: center; min-height: 55px; overflow: hidden; }
 .region-board { position: relative; width: fit-content; max-width: 100%; user-select: none; }
 .region-board img { max-height: min(48dvh, 500px); max-width: 100%; width: auto; height: auto; }

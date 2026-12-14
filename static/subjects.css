@@ -24,7 +24,9 @@
 .assign-name .conflict { outline: 3px solid var(--danger); outline-offset: 1px; }
 .portrait-crop { display: block; position: relative; width: 100%; aspect-ratio: 1; background: var(--wash); overflow: hidden; border-radius: 9px; }
 .portrait-crop img { position: absolute; top: 0; left: 0; width: 100%; max-width: none; opacity: 0; }
+.portrait-crop img:not(.thumb-fallback) { height: 100%; object-fit: cover; }
 .portrait-crop img.loaded { opacity: 1; }
+.portrait-unavailable { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); }
 .subject .portrait-crop { width: 82%; max-width: 134px; border-radius: 50%; margin-bottom: .7rem; }
 .subject:hover .portrait-crop { outline: 1px solid var(--accent); outline-offset: 3px; }
 .recommended-merge, .recommended-pair { display: flex; flex-wrap: wrap; align-items: center; gap: .85rem 1.5rem; }

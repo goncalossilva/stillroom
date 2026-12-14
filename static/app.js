@@ -1037,23 +1037,6 @@ function renderThemes() {
     <ul class="item-list">${data.themes.map(theme => `<li><div><h2>${html(theme.name)}</h2><p class="help">${html(theme.description || 'No description')}</p></div><button type="button" class="icon-button" data-action="theme-edit" data-id="${html(theme.id)}" aria-label="Edit ${html(theme.name)}">${icon('chevron')}</button></li>`).join('')}</ul></section>`;
 }
 
-function showCrop(canvas, photoId, region) {
-  const img = new Image();
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-  img.addEventListener('load', () => {
-    const coords = normalizedRegion(region);
-    if (!coords) return;
-    const [x, y, w, h] = coords;
-    const sw = w * img.naturalWidth;
-    const sh = h * img.naturalHeight;
-    const scale = Math.min(canvas.width / sw, canvas.height / sh);
-    ctx.drawImage(img, x * img.naturalWidth, y * img.naturalHeight, sw, sh,
-      (canvas.width - sw * scale) / 2, (canvas.height - sh * scale) / 2, sw * scale, sh * scale);
-  });
-  img.src = thumbUrl(photoId);
-}
-
 function themeEditor(theme) {
   linkDialog({ theme: theme?.id ?? 'new' });
   dialog(theme ? 'Edit theme' : 'New theme', `<form class="stack">
@@ -1197,8 +1180,8 @@ function regionEditor(photo, region) {
   activePhoto = photo;
   if (region) {
     const hint = recognitionHint(region, photo.excluded);
-    dialog('Label this region', `<form class="stack"><p class="help">${hint ? `${hint} The name will apply to this photo only.` : 'Confirm the same name in two different photos to get suggestions in Subjects.'}</p><canvas class="label-crop" width="240" height="180" role="img" aria-label="Region being labeled"></canvas>${nameInput(region.label || region.suggested_name)}${formEnd('Save label', photo.id)}</form>`);
-    showCrop($('canvas', modal), photo.id, region);
+    const portrait = portraitImage({ ...region, photo_id: photo.id }, '', 'Region being labeled');
+    dialog('Label this region', `<form class="stack"><p class="help">${hint ? `${hint} The name will apply to this photo only.` : 'Confirm the same name in two different photos to get suggestions in Subjects.'}</p><div class="label-crop">${portrait}</div>${nameInput(region.label || region.suggested_name)}${formEnd('Save label', photo.id)}</form>`);
     const form = $('.dialog-body form', modal);
     bindForm(form, () => save('label', { region_id: region.id, name: value(form, 'name') }, 'Label saved.', { photoId: photo.id }));
     return;

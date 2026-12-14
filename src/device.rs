@@ -9,7 +9,9 @@ mod rendition;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use rendition::{CropRect, CropSubject, cover_crop, enhanced_thumbnail, render};
+pub(crate) use rendition::{
+    CropRect, CropSubject, cover_crop, enhanced_thumbnail, render, render_portrait,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;

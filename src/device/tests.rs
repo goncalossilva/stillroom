@@ -299,6 +299,67 @@ fn transparent_png_is_composited_over_white_and_failed_output_not_cached() -> Te
 }
 
 #[test]
+fn review_portrait_has_context_and_slides_inside_the_source_edges() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("source.jpg");
+    RgbImage::from_fn(640, 480, |x, y| {
+        if x >= 624 && y >= 464 {
+            Rgb([30, 60, 200])
+        } else if x >= 511 && y >= 351 {
+            Rgb([30, 185, 40])
+        } else {
+            Rgb([200, 30, 30])
+        }
+    })
+    .save(&source)?;
+    let load = |rect| -> Result<RgbImage, Box<dyn std::error::Error>> {
+        let jpeg = render_portrait(File::open(&source)?, rect)?;
+        Ok(image::load_from_memory_with_format(&jpeg, ImageFormat::Jpeg)?.into_rgb8())
+    };
+    let edge = load(CropRect {
+        x: 0.85,
+        y: 0.88,
+        w: 0.14,
+        h: 0.12,
+    })?;
+    assert_eq!(edge.dimensions(), (129, 129));
+    assert_color(*edge.get_pixel(10, 10), [30, 185, 40]);
+    assert_color(*edge.get_pixel(120, 120), [30, 60, 200]);
+    let large = load(CropRect {
+        x: 0.0,
+        y: 0.0,
+        w: 1.0,
+        h: 1.0,
+    })?;
+    assert_eq!(large.dimensions(), (320, 320));
+    let tiny = load(CropRect {
+        x: 0.2,
+        y: 0.2,
+        w: 0.02,
+        h: 0.02,
+    })?;
+    assert_eq!(tiny.dimensions(), (18, 18));
+    Ok(())
+}
+
+#[test]
+fn review_portrait_rejects_non_jpeg_or_oversized_sources() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("source.jpg");
+    let rect = CropRect {
+        x: 0.2,
+        y: 0.2,
+        w: 0.2,
+        h: 0.2,
+    };
+    image::GrayImage::new(8, 8).save_with_format(&source, ImageFormat::Png)?;
+    assert!(render_portrait(File::open(&source)?, rect).is_err());
+    image::GrayImage::new(2561, 8).save(&source)?;
+    assert!(render_portrait(File::open(&source)?, rect).is_err());
+    Ok(())
+}
+
+#[test]
 fn smart_enhance_lifts_shadows_without_rewriting_bright_photos_or_the_library() -> TestResult {
     let dir = tempfile::tempdir()?;
     let source = dir.path().join("thumb.jpg");

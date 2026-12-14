@@ -409,21 +409,39 @@ function reviewPortrait(region) {
   return portraitImage(region, `<time class="photo-caption capture-stamp" datetime="${html(region.captured_at)}">${date}${clock ? `<span> ${clock}</span>` : ''}</time>`);
 }
 
-function portraitImage(r, caption = '') {
-  return `<span class="portrait-crop"><img loading="lazy" src="${thumbUrl(r.photo_id)}" alt="" data-crop="${[r.x,r.y,r.w,r.h].join(',')}">${caption}</span>`;
+function portraitImage(r, caption = '', alt = '') {
+  const box = normalizedRegion(r);
+  const fallback = box && r.photo_id != null ? ` data-thumb="${thumbUrl(r.photo_id)}" data-crop="${box.join(',')}"` : '';
+  return `<span class="portrait-crop"><img loading="lazy" decoding="async" src="/api/portrait/${encodeURIComponent(r.id)}" alt="${html(alt)}"${fallback}>${caption}</span>`;
 }
 
-// Crop the lazy-loaded thumbnail, allowing a little context around the detector's box.
+// Only download the whole thumbnail if the source portrait could not load.
+document.addEventListener('error', event => {
+  const img = event.target;
+  if (!img.matches?.('.portrait-crop img') || img.hidden) return;
+  const thumb = img.dataset.thumb;
+  if (thumb) {
+    delete img.dataset.thumb;
+    img.classList.add('thumb-fallback');
+    img.src = thumb;
+  } else {
+    img.hidden = true;
+    img.insertAdjacentHTML('beforebegin', `<span class="portrait-unavailable" role="img" aria-label="Portrait unavailable">${icon('image')}</span>`);
+  }
+}, true);
+
 document.addEventListener('load', event => {
   const img = event.target;
-  if (!img.dataset?.crop) return;
-  const [x,y,w,h] = img.dataset.crop.split(',').map(Number);
-  const { naturalWidth: width, naturalHeight: height } = img;
-  const side = Math.min(width, height, Math.max(w * width, h * height) * 1.45);
-  const start = (center, size) => Math.min(size - side, Math.max(0, center * size - side / 2));
-  img.style.width = `${100 * width / side}%`;
-  img.style.left = `${-100 * start(x + w / 2, width) / side}%`;
-  img.style.top = `${-100 * start(y + h / 2, height) / side}%`;
+  if (!img.matches?.('.portrait-crop img')) return;
+  if (img.classList.contains('thumb-fallback')) {
+    const [x, y, w, h] = img.dataset.crop.split(',').map(Number);
+    const { naturalWidth: width, naturalHeight: height } = img;
+    const side = Math.min(width, height, Math.max(w * width, h * height) * 1.45);
+    const start = (center, size) => Math.min(size - side, Math.max(0, center * size - side / 2));
+    img.style.width = `${100 * width / side}%`;
+    img.style.left = `${-100 * start(x + w / 2, width) / side}%`;
+    img.style.top = `${-100 * start(y + h / 2, height) / side}%`;
+  }
   img.classList.add('loaded');
 }, true);
 

@@ -1,9 +1,9 @@
 use std::cmp::Ordering;
-use std::fs::{self, OpenOptions};
-use std::io::{BufWriter, ErrorKind, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufReader, BufWriter, ErrorKind, Write};
 use std::path::Path;
 
-use image::codecs::jpeg::JpegEncoder;
+use image::codecs::jpeg::{JpegDecoder, JpegEncoder};
 use image::imageops::{self, FilterType};
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, Pixel, Rgb, RgbImage};
 use serde::{Deserialize, Serialize};
@@ -15,9 +15,13 @@ const MAX_SOURCE_DIMENSION: u32 = 12_000;
 const MAX_SOURCE_PIXELS: u64 = 64_000_000;
 const MAX_DECODE_BYTES: u64 = 256 * 1024 * 1024;
 const JPEG_QUALITY: u8 = 90;
+const PORTRAIT_SIZE: u32 = 320;
+// The importer writes upright RGB JPEGs with a longest edge of at most 2560px.
+const PORTRAIT_SOURCE_SIZE: u32 = 2560;
+const PORTRAIT_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Coordinates in the upright source image, before any firmware rotation.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) struct CropRect {
     pub(crate) x: f64,
     pub(crate) y: f64,
@@ -101,6 +105,52 @@ pub(crate) fn render(
         frame = imageops::rotate90(&frame);
     }
     save_atomic(out, &frame)
+}
+
+/// Render only the review crop from the importer's upright source JPEG.
+pub(crate) fn render_portrait(source: File, rect: CropRect) -> Result<Vec<u8>, String> {
+    if source.metadata().map_err(|err| err.to_string())?.len() > PORTRAIT_SOURCE_BYTES {
+        return Err("Portrait source is too large".into());
+    }
+    let decoder = JpegDecoder::new(BufReader::new(source)).map_err(decode_error)?;
+    let (width, height) = decoder.dimensions();
+    if !(1..=PORTRAIT_SOURCE_SIZE).contains(&width) || !(1..=PORTRAIT_SOURCE_SIZE).contains(&height)
+    {
+        return Err("Invalid portrait source dimensions".into());
+    }
+    let (x, y, side) = portrait_crop(rect, width, height)?;
+    let source = DynamicImage::from_decoder(decoder)
+        .map_err(decode_error)?
+        .into_rgb8();
+    let region = imageops::crop_imm(&source, x, y, side, side);
+    let size = side.min(PORTRAIT_SIZE);
+    let portrait = imageops::resize(&*region, size, size, FilterType::CatmullRom);
+    drop(source);
+    let mut bytes = Vec::new();
+    encode_jpeg(&mut bytes, &portrait)?;
+    Ok(bytes)
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn portrait_crop(rect: CropRect, width: u32, height: u32) -> Result<(u32, u32, u32), String> {
+    let CropRect { x, y, w, h } = rect;
+    if ![x, y, w, h].into_iter().all(|v| (0.0..=1.0).contains(&v))
+        || w == 0.0
+        || h == 0.0
+        || x + w > 1.0 + f64::EPSILON
+        || y + h > 1.0 + f64::EPSILON
+    {
+        return Err("Invalid portrait region".into());
+    }
+    // Match the thumbnail fallback: 45% context, then center the square and slide
+    // it inside the raster at the edges. Quantize to whole source pixels.
+    let side = ((w * f64::from(width)).max(h * f64::from(height)) * 1.45)
+        .clamp(1.0, f64::from(width.min(height))) as u32;
+    let start = |center, size| {
+        let offset: f64 = center * f64::from(size) - f64::from(side) / 2.0;
+        offset.round().clamp(0.0, f64::from(size - side)) as u32
+    };
+    Ok((start(x + w / 2.0, width), start(y + h / 2.0, height), side))
 }
 
 /// Use the same treatment before cropping the preview. Never alter the library thumbnail.
