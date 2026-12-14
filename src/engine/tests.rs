@@ -6,7 +6,8 @@ use rusqlite::params;
 use serde_json::{Value, json};
 use tempfile::tempdir;
 
-use super::{action, connect, image, init, pull, signal, state_page, thumb};
+use super::{action, connect, edit_subject, image, init, pull, signal, state_page, thumb};
+use crate::catalog::subjects;
 use crate::selection::Planner;
 use crate::timestamps::{parse, stamp};
 
@@ -31,6 +32,91 @@ fn import(db: &Path, id: &str) -> Test {
         "INSERT INTO photos(id,width,height,thumb,source) VALUES(?,100,100,?,?)",
         params![id, files[0].to_str(), files[1].to_str()],
     )?;
+    Ok(())
+}
+
+#[test]
+fn subject_review_batch_saves_independent_decisions_or_changes_nothing() -> Test {
+    let dir = tempdir()?;
+    let db = dir.path().join("db");
+    init(&db)?;
+    let c = connect(&db)?;
+    c.execute_batch(
+        "INSERT INTO photos(id,width,height,thumb,source)
+         SELECT value,100,100,'','' FROM json_each('[\"a\",\"b\",\"c\",\"d\",\"e\",\"f\"]');
+         INSERT INTO regions(id,photo_id,kind,x,y,w,h,embedding)
+         SELECT id,CASE WHEN id='c' THEN 'a' ELSE id END,'person',0,0,.2,.3,x'01' FROM photos;
+         INSERT INTO subject_matches VALUES ('a',1,1),('b',1,1),('c',2,1),('d',2,1),('e',3,1),('f',3,1);
+         INSERT INTO subject_separations VALUES ('a','existing',0),('c','existing',1);",
+    )?;
+    let review = json!({"op":"review", "pairs":[
+        {"op":"merge", "key":"person:single:a", "ids":["a"],
+         "target":"person:single:b", "target_ids":["b"], "recommended":false, "name":"Ignored"},
+        {"op":"separate", "key":"person:single:c", "ids":["c"],
+         "target":"person:single:d", "target_ids":["d"]}
+    ]});
+    let initial = subjects::recommendations(&c)?;
+    let mut stale = review.clone();
+    stale["pairs"][1]["target_ids"] = json!(["e"]);
+    assert_eq!(edit_subject(&db, &stale), Err(subjects::CHANGED.into()));
+
+    let mut overlap = review.clone();
+    overlap["pairs"][1]["target"] = json!("person:single:a");
+    overlap["pairs"][1]["target_ids"] = json!(["a"]);
+    assert_eq!(edit_subject(&db, &overlap), Err(subjects::CHANGED.into()));
+
+    let mut unknown = review.clone();
+    unknown["pairs"][1]["op"] = json!("name");
+    assert_eq!(
+        edit_subject(&db, &unknown),
+        Err("Unknown pair operation".into())
+    );
+
+    // A same-photo conflict in the second pair vetoes the first merge as well.
+    c.execute("UPDATE regions SET photo_id='a' WHERE id='d'", [])?;
+    assert_eq!(edit_subject(&db, &review), Err(subjects::CHANGED.into()));
+    c.execute("UPDATE regions SET photo_id='d' WHERE id='d'", [])?;
+
+    // The batch merge cannot opt out of recommended guards.
+    c.execute("UPDATE photos SET excluded=1 WHERE id='b'", [])?;
+    assert_eq!(edit_subject(&db, &review), Err(subjects::CHANGED.into()));
+    c.execute("UPDATE photos SET excluded=0 WHERE id='b'", [])?;
+    assert_eq!(subjects::recommendations(&c)?, initial);
+
+    // A changed rank (or missing cached partner) alone isn't stale. The two
+    // separate decisions can involve appearances from the same photo as long
+    // as neither pair itself conflicts.
+    c.execute("DELETE FROM subject_matches WHERE region_id='b'", [])?;
+    register(&db, "hall", "2026-06-24T05:00:00Z")?;
+    Planner::new(&c)?.ensure_plans(Timestamp::MIN)?;
+    let planned = || c.query_row("SELECT count(*) FROM plans", [], |r| r.get::<_, i64>(0));
+    edit_subject(&db, &review)?;
+    assert_eq!(planned()?, 1);
+    assert_eq!(
+        subjects::detail(&c, "a")?["key"],
+        subjects::detail(&c, "b")?["key"]
+    );
+    assert_ne!(
+        subjects::detail(&c, "c")?["key"],
+        subjects::detail(&c, "d")?["key"]
+    );
+    assert_eq!(subjects::recommendations(&c)?, json!([initial[2]]));
+    assert_eq!(
+        c.query_row("SELECT count(*) FROM labels", [], |r| r.get::<_, i64>(0))?,
+        0
+    );
+    assert!(c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM subject_separations l JOIN subject_separations r USING(decision)
+         WHERE l.region_id='c' AND r.region_id='d' AND l.side<>r.side)",
+        [],
+        |r| r.get::<_, bool>(0)
+    )?);
+    assert_eq!(edit_subject(&db, &review), Err(subjects::CHANGED.into()));
+    edit_subject(
+        &db,
+        &json!({"op":"name", "key":subjects::detail(&c, "a")?["key"], "ids":["a","b"], "name":"Ana"}),
+    )?;
+    assert_eq!(planned()?, 0);
     Ok(())
 }
 

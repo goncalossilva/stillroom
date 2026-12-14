@@ -998,6 +998,52 @@ mod tests {
     }
 
     #[test]
+    fn subject_review_returns_complete_valid_pairs_in_worker_order() -> TestResult {
+        let c = db()?;
+        for id in ["a", "a2", "b", "c", "d", "e"] {
+            insert_photo(&c, id, true)?;
+        }
+        c.execute_batch(
+            "INSERT INTO regions(id,photo_id,kind,x,y,w,h,embedding,cluster_id)
+             SELECT id,id,CASE WHEN id IN ('c','d') THEN 'cat' ELSE 'person' END,
+                    0,0,.2,.3,x'01',CASE WHEN id IN ('a','a2') THEN 'auto:a' END FROM photos;
+             UPDATE photos SET captured_at='2026-07-14T19:31:00' WHERE id='a2';
+             INSERT INTO subject_matches VALUES ('a',9,2),('a2',9,2),('b',9,1),('c',2,1),('d',2,1);",
+        )?;
+        let people = subjects::detail(&c, "a")?;
+        assert_eq!(people["members"][0]["id"], "a2");
+        assert_eq!(people["members"][0]["captured_at"], "2026-07-14T19:31:00");
+        let cats = json!([
+            {"key":"cat:single:c", "kind":"cat", "members":subjects::detail(&c, "c")?["members"]},
+            {"key":"cat:single:d", "kind":"cat", "members":subjects::detail(&c, "d")?["members"]}
+        ]);
+        assert_eq!(
+            subjects::recommendations(&c)?,
+            json!([cats, [
+                {"key":"person:auto:a", "kind":"person", "members":people["members"]},
+                {"key":"person:single:b", "kind":"person", "members":subjects::detail(&c, "b")?["members"]}
+            ]])
+        );
+        for change in [
+            "UPDATE photos SET excluded=1 WHERE id='b'",
+            "UPDATE photos SET available=0 WHERE id='a2'",
+            "UPDATE regions SET embedding=NULL WHERE id='b'",
+            "INSERT INTO labels VALUES('a2','Ana')",
+            "UPDATE regions SET kind='cat' WHERE id='b'",
+            "UPDATE regions SET photo_id='a2' WHERE id='b'",
+            "UPDATE subject_matches SET group_size=1 WHERE region_id='a'",
+            "DELETE FROM subject_matches WHERE region_id='a2'",
+            "INSERT INTO subject_matches VALUES('e',9,1)",
+            "INSERT INTO subject_separations VALUES('a2','apart',0),('b','apart',1)",
+        ] {
+            let tx = c.unchecked_transaction()?;
+            tx.execute(change, [])?;
+            assert_eq!(subjects::recommendations(&tx)?, json!([cats]), "{change}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn likely_matches_rank_groups_and_names_beyond_the_cached_review_pair() -> TestResult {
         let c = db()?;
         insert_faces(

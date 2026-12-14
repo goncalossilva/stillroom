@@ -8,6 +8,8 @@ use super::{ID_LIMIT, NAME_LIMIT, reject_name, rows, save_label, text};
 use crate::engine::StoreResult;
 
 mod matches;
+mod review;
+pub use review::recommendations;
 
 // A named subject is still defined by confirmed labels. Unnamed groups and suggestions
 // are a review aid only; neither is an input to the frame planner.
@@ -93,9 +95,12 @@ fn appearance(row: &Row<'_>) -> rusqlite::Result<Value> {
 }
 
 pub fn edit(c: &Connection, input: &Value) -> StoreResult<()> {
+    let op = text(input, "op", 16)?;
+    if op == "review" {
+        return review::edit(c, input);
+    }
     let key = text(input, "key", ID_LIMIT)?;
     let group = Group::load(c, key)?;
-    let op = text(input, "op", 16)?;
     let ids = selection(input, "ids")?;
     match op {
         "confirm" | "reject" => {
@@ -146,22 +151,15 @@ pub fn edit(c: &Connection, input: &Value) -> StoreResult<()> {
                 {
                     return Err(CHANGED.into());
                 }
-                if (op == "separate" || input["recommended"] == true)
-                    && !compatible_pair(c, key, target_key)?
-                {
-                    return Err(CHANGED.into());
+                if op == "separate" || input["recommended"] == true {
+                    review::validate(c, &[(key, &group.members), (target_key, &target.members)])?;
                 }
-                let members = group.members.iter().chain(&target.members);
-                if op == "separate" {
-                    record_separation(c, &group.members, &target.members)?;
-                } else {
-                    match (&group.name, &target.name) {
-                        (_, Some(name)) => group.name_as(c, name)?,
-                        (Some(name), None) => target.name_as(c, name)?,
-                        (None, None) => pin(c, members.clone(), None, op)?,
-                    }
+                match (op, &group.name, &target.name) {
+                    ("merge", _, Some(name)) => group.name_as(c, name)?,
+                    ("merge", Some(name), None) => target.name_as(c, name)?,
+                    _ => decide_unnamed(c, op == "separate", &group.members, &target.members)?,
                 }
-                invalidate_matches(c, members)?;
+                invalidate_matches(c, group.members.iter().chain(&target.members))?;
             }
         }
         _ => return Err("Unknown subject operation".into()),
@@ -256,7 +254,8 @@ fn pin<'a>(
     op: &str,
 ) -> StoreResult<()> {
     let cluster = format!("manual:{op}:{}", Uuid::new_v4().simple());
-    let mut update = c.prepare("UPDATE regions SET cluster_id=?,suggested_name=NULL WHERE id=?")?;
+    let mut update =
+        c.prepare_cached("UPDATE regions SET cluster_id=?,suggested_name=NULL WHERE id=?")?;
     for id in ids {
         if let Some(name) = old {
             c.execute("DELETE FROM labels WHERE region_id=?", [id])?;
@@ -267,28 +266,17 @@ fn pin<'a>(
     Ok(())
 }
 
-// The worker can recommend a different partner while the dialog is open. The
-// exact members were checked above; only a real conflict invalidates the review.
-fn compatible_pair(c: &Connection, key: &str, target: &str) -> rusqlite::Result<bool> {
-    c.query_row(
-        &format!(
-            "{MEMBERS}, reviewed AS (
-            SELECT *, count(*) OVER (PARTITION BY subject) AS size
-            FROM members LEFT JOIN subject_matches ON region_id=id WHERE subject IN (?1,?2)
-        ) SELECT NOT EXISTS (
-            SELECT 1 FROM reviewed WHERE label IS NOT NULL OR suggestion IS NOT NULL
-                OR excluded OR NOT recognizable OR size<>group_size
-        ) AND NOT EXISTS (
-            SELECT 1 FROM reviewed GROUP BY photo_id HAVING count(DISTINCT subject)>1
-        ) AND NOT EXISTS (
-            SELECT 1 FROM reviewed a JOIN subject_separations l ON l.region_id=a.id
-            JOIN subject_separations r ON l.decision=r.decision AND l.side<>r.side
-            JOIN reviewed b ON b.id=r.region_id WHERE a.subject<>b.subject
-        )"
-        ),
-        [key, target],
-        |row| row.get(0),
-    )
+fn decide_unnamed(
+    c: &Connection,
+    separate: bool,
+    left: &HashSet<String>,
+    right: &HashSet<String>,
+) -> StoreResult<()> {
+    if separate {
+        record_separation(c, left, right)
+    } else {
+        pin(c, left.iter().chain(right), None, "merge")
+    }
 }
 
 fn record_separation<'a>(
@@ -297,7 +285,7 @@ fn record_separation<'a>(
     right: impl IntoIterator<Item = &'a String>,
 ) -> StoreResult<()> {
     let decision = Uuid::new_v4().simple().to_string();
-    let mut insert = c.prepare("INSERT INTO subject_separations VALUES (?,?,?)")?;
+    let mut insert = c.prepare_cached("INSERT INTO subject_separations VALUES (?,?,?)")?;
     let sides = left
         .into_iter()
         .map(|id| (id, 0))

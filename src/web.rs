@@ -38,6 +38,7 @@ pub fn dashboard_routes(api: &mut Router) {
     api.get("/photos/{id}", photo);
     api.get("/subjects", subjects);
     api.get("/subjects/{id}", subject);
+    api.get("/subject-matches", subject_matches);
     api.post("/subjects", edit_subject)
         .middleware(dashboard_origin)
         .middleware(LimitBody::megabytes(2));
@@ -168,6 +169,10 @@ async fn subjects() -> laravel::Result<Response> {
 
 async fn subject(Params(id): Params<String>) -> laravel::Result<Response> {
     library(move |c| catalog::subjects::detail(c, &id)).await
+}
+
+async fn subject_matches() -> laravel::Result<Response> {
+    library(catalog::subjects::recommendations).await
 }
 
 async fn edit_subject(axum::Json(command): axum::Json<Value>) -> laravel::Result<Response> {

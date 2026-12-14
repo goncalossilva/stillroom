@@ -18,6 +18,7 @@
 .recommended-merge h2 { font-size: 1.35rem; }
 .recommended-merge .caption { margin-bottom: .35rem; }
 .recommended-merge [data-action='recommended-skip'] { border-color: transparent; }
+.recommended-merge > .text-button { text-decoration: underline; text-underline-offset: .2em; }
 .recommended-portraits { display: flex; gap: .85rem; }
 .recommended-portraits > div { display: grid; justify-items: center; gap: .25rem; text-align: center; font-size: .8rem; }
 .recommended-portraits .portrait-crop { width: 6rem; border-radius: 50%; }
@@ -45,6 +46,25 @@ dialog:has(.recommended-review) .dialog-head { position: static; }
 .dialog-body:has(.recommended-review) .section-head { position: sticky; top: 0; z-index: 1; background: var(--paper); padding-block: .5rem; margin-top: -.5rem; }
 .recommended-review { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(.75rem, 3vw, 1.5rem); }
 .recommended-review .merge-review { padding: .5rem 0 0; max-height: none; overflow: visible; }
+dialog[open]:has(.pair-review) { display: flex; flex-direction: column; }
+.dialog-body:has(.pair-review) { padding-block: 0; overflow-y: auto; scroll-padding-block: 6rem; }
+.pair-review { --inset: 1.5rem; --decision-height: 4rem; padding-top: var(--inset); }
+.review-pair { padding-block: 1.15rem 1.5rem; }
+.review-pair + .review-pair { border-top: 1px solid var(--line); }
+.review-pair .section-head { margin-bottom: .35rem; gap: .5rem; }
+.review-pair .actions { margin-left: auto; }
+.review-pair .button { min-height: 44px; font-size: .75rem; }
+.review-pair .button[aria-pressed='true'] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+.review-pair .recommended-review { text-align: center; }
+.review-pair .recommended-review:not(:has(p)) { max-width: 24rem; margin-inline: auto; }
+.review-pair .recommended-review > div { display: flex; flex-direction: column; }
+.review-pair .merge-review { flex: 1; display: flex; flex-wrap: wrap; justify-content: center; align-content: start; }
+.review-pair .portrait-crop { max-width: 10rem; }
+/* Keep a point of comparison when one group outlasts the other. */
+.review-pair .shorter .portrait-crop:last-child { position: sticky; top: var(--decision-height); }
+.review-pair .capture-stamp { font-size: .6875rem; }
+.review-footer { position: sticky; bottom: 0; z-index: 1; background: var(--paper); padding: .9rem var(--inset); margin-inline: calc(-1 * var(--inset)); border-top: 1px solid var(--line); }
+.review-footer .form-error { margin-bottom: .6rem; }
 @media (max-width: 900px) {
   .recommended-merge, .recommended-pair, .recommended-merge .actions { justify-content: center; }
   .recommended-pair { text-align: center; }
@@ -60,11 +80,24 @@ dialog:has(.recommended-review) .dialog-head { position: static; }
   /* Keep the heading visible and the action row in place as selection changes. */
   .matches .actions { width: 100%; justify-content: flex-end; }
   .subjects .recommended-merge .actions { gap: .4rem; }
-  .recommended-merge { padding-top: .25rem; }
+  .recommended-merge { padding-top: .25rem; row-gap: .35rem; }
+  .recommended-merge > .text-button { flex-basis: 100%; }
   .recommended-pair { flex-direction: column; }
 }
 @media (max-width: 535px) {
   .matches .actions .button { padding: .3rem .5rem; }
+  .pair-review { --inset: 1rem; }
+  .review-pair h3 { font-size: 1rem; }
+  .review-pair .actions { gap: .35rem; }
+  .review-pair .button { padding-inline: .62rem; }
+  .review-footer .spread { gap: .5rem; }
+  .review-footer [role='status'] { text-wrap: balance; }
+  .review-footer .button { padding-inline: .85rem; }
+}
+@media (max-width: 370px) {
+  .pair-review { --decision-height: 6rem; }
+  .review-pair .actions { width: 100%; }
+  .review-pair .button { flex: 1; }
 }
 
 /* Loading placeholders */

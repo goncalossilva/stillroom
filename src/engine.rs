@@ -67,12 +67,8 @@ pub fn action(path: &Path, origin: &str, input: &Value) -> Result<Value> {
 }
 
 pub fn edit_subject(path: &Path, input: &Value) -> Result<()> {
-    transact(path, |tx| {
-        catalog::subjects::edit(tx, input)?;
-        tx.execute("DELETE FROM plans", [])?;
-        Ok(())
-    })
-    .map_err(message)
+    // Label triggers invalidate plans. Decisions about unnamed pairs don't affect picks.
+    transact(path, |tx| catalog::subjects::edit(tx, input)).map_err(message)
 }
 
 /// Scrolling and reviewing subjects should not take the planner's writer lock.

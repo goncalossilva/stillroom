@@ -69,6 +69,7 @@ function showSubjectGallery(root, groups) {
     <div class="actions">${button('Merge', 'recommended-merge', { ...compact, primary: true })}
       ${button('Separate', 'recommended-separate', compact)}
       ${button('Skip', 'recommended-skip', compact)}</div>
+    ${pairs.length > 1 ? button(`Review all ${pairs.length} pairs`, 'recommended-all', { plain: true }) : ''}
   </section>` : ''}${subjectGallery(groups)}`;
   const singles = $('details', root);
   if (singles && expanded != null) singles.open = expanded;
@@ -85,7 +86,16 @@ function showSubjectGallery(root, groups) {
       <div class="recommended-portraits">${pair.map(group => `<div>${portraitImage(group.cover)}<p class="help">${appearances(group.count)}</p></div>`).join('')}</div>`;
   };
   showPair();
+  const all = $('[data-action="recommended-all"]', card);
+  if (all) all.onclick = () => {
+    all.focus({ preventScroll: true });
+    reviewPairs();
+  };
   subjectDialogs.set(root, params => {
+    if (params.has('review')) {
+      reviewPairs();
+      return true;
+    }
     // Never open whichever pair happens to occupy an old recommendation's rank.
     const op = params.has('separate') ? 'separate' : 'merge';
     const selected = pairs.findIndex(([a, b]) => a.cover.id === params.get(op) && b.cover.id === params.get('with'));
@@ -131,6 +141,85 @@ function recommendedMerges(groups) {
 
 const matchQuestion = group => `Same ${kindLabel(group.kind).toLowerCase()}?`;
 
+async function reviewPairs() {
+  linkDialog('review');
+  const title = 'Suggested merges';
+  const placeholder = `<div><div class="skeleton-copy"></div><div class="merge-review">${skeletonPortrait}</div></div>`;
+  dialog(title, loadingSkeleton('Loading suggestions…', 'recommended-review', placeholder.repeat(4)), true);
+  const loading = $('.dialog-body', modal);
+  try {
+    const pairs = await api('subject-matches');
+    if (modal.open && loading.isConnected) showPairReview(title, pairs);
+  } catch (error) {
+    if (!modal.open || !loading.isConnected) return;
+    loading.innerHTML = `<p class="alert" role="alert">${html(error.message)}</p>${button('Try again', 'review-retry', { plain: true })}`;
+    $('button', loading).onclick = reviewPairs;
+  }
+}
+
+function pairFields(left, right) {
+  return { key: left.key, ids: appearanceIds(left.members), target: right.key, target_ids: appearanceIds(right.members) };
+}
+
+function showPairReview(title, pairs, previous) {
+  if (!pairs.length) {
+    dialog(title, `<p>${previous ? 'Nothing was saved. ' : ''}There are no more pairs to review.</p>`);
+    return;
+  }
+  dialog(title, `<form class="pair-review">
+    <p class="help">Mark pairs to save. Select again to clear.</p>
+    ${pairs.map((pair, i) => `<section class="review-pair" aria-labelledby="pair-${i}">
+      <div class="section-head"><h3 id="pair-${i}">${i + 1}. ${matchQuestion(pair[0])}</h3>
+        <div class="actions" role="group" aria-labelledby="pair-${i}">
+          ${['Merge', 'Separate'].map(label => `<button type="button" class="button compact" value="${label.toLowerCase()}" aria-pressed="false">${label}</button>`).join('')}
+        </div></div>
+      <div class="recommended-review">${pair.map(({ members }, side) => `<div>
+        ${pair.some(g => g.members.length > 1) ? `<p class="help">${appearances(members.length)}</p>` : ''}
+        <div class="merge-review${members.length < pair[1 - side].members.length ? ' shorter' : ''}">${members.map(reviewPortrait).join('')}</div>
+      </div>`).join('')}</div>
+    </section>`).join('')}
+    <div class="review-footer">${formErrorMarkup()}<div class="spread"><span role="status" class="help"></span>
+      <button type="submit" class="button primary">Save choices</button></div></div>
+  </form>`, true);
+  const form = $('.pair-review', modal);
+  const submit = $('button[type="submit"]', form);
+  const choices = new Map();
+  const sync = () => {
+    const merges = [...choices.values()].filter(pair => pair.op === 'merge').length;
+    $('[role="status"]', form).textContent = choices.size ? `${merges} to merge · ${choices.size - merges} to separate` : 'No pairs marked';
+    submit.disabled = !choices.size || choices.size > 100;
+    formError(form, choices.size > 100 ? 'Save up to 100 pairs at a time.' : '');
+  };
+  form.querySelectorAll('.review-pair').forEach((section, i) => {
+    const pair = pairFields(...pairs[i]);
+    // Preserve choices across a rerank only for the exact groups that were reviewed.
+    const key = JSON.stringify(pair);
+    const controls = section.querySelectorAll('button');
+    const choose = op => {
+      if (op) choices.set(key, { ...pair, op });
+      else choices.delete(key);
+      for (const control of controls) control.setAttribute('aria-pressed', control.value === op);
+    };
+    if (previous?.has(key)) choose(previous.get(key).op);
+    for (const control of controls) control.onclick = () => {
+      if (submit.hasAttribute('aria-busy')) return;
+      choose(choices.get(key)?.op === control.value ? null : control.value);
+      sync();
+    };
+  });
+  sync();
+  if (previous) formError(form, 'Suggestions changed. Nothing was saved. Check your choices.');
+  bindForm(form, async () => {
+    try {
+      await saveSubjects({ op: 'review', pairs: [...choices.values()] }, 'Review saved.');
+    } catch (error) {
+      if (error.status !== 409) throw error;
+      const current = await api('subject-matches');
+      if (modal.open && form.isConnected) showPairReview(title, current, choices);
+    }
+  });
+}
+
 async function reviewRecommendation(card, [group, target], op) {
   linkDialog({ [op]: group.cover.id, with: target.cover.id });
   const title = matchQuestion(group);
@@ -158,10 +247,10 @@ async function reviewRecommendation(card, [group, target], op) {
       </section>`).join('')}</div></form>`, true);
     const form = $('.dialog-body form', modal);
     // Submit precisely what was reviewed; the server rejects changes made since then.
-    const fields = { ids: appearanceIds(source.members), target: target.key, target_ids: appearanceIds(other.members), recommended: true };
+    const fields = { op, ...pairFields(source, other), recommended: true };
     bindForm(form, async () => {
       try {
-        await saveSubject(group, op, fields, separate ? 'Subjects kept separate.' : 'Subjects merged.');
+        await saveSubjects(fields, separate ? 'Subjects kept separate.' : 'Subjects merged.');
       } catch (error) {
         if (error.status !== 409) throw error;
         if (modal.open && form.isConnected) changed();
@@ -253,7 +342,7 @@ function showSubject(root, groups, group, detail) {
     <section class="members"><div class="section-head"><h2>${group.name ? 'Confirmed' : 'Appearances'}</h2>
       ${button(crops ? 'Show photos' : 'Show crops', 'subject-toggle', plain)}</div>${appearanceGrid(members, crops)}</section>`;
 
-  const edit = (op, fields, message, follow) => saveSubject(group, op, { ids: appearanceIds(members), ...fields }, message, follow);
+  const edit = (op, fields, message, follow) => saveSubjects({ op, key: group.key, ids: appearanceIds(members), ...fields }, message, follow);
   const name = () => nameSubject(group, others, edit);
   const merge = target => mergeSubject(group, others, edit, detail.likely_matches, target);
   const split = () => splitSubject(members, edit);
@@ -375,11 +464,11 @@ function splitSubject(members, edit) {
   });
 }
 
-function saveSubject(group, op, fields, message, follow) {
+function saveSubjects(command, message, follow) {
   return updateWorkspace(async () => {
     const routeBefore = pageHash();
     const body = $('.dialog-body', modal);
-    await api('subjects', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op, key: group.key, ...fields }) });
+    await api('subjects', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(command) });
     try {
       await readState();
       if (pageHash() !== routeBefore) return;
