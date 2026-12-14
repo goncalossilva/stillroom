@@ -69,12 +69,15 @@ function applyState(snapshot) {
 
 async function start() {
   const status = $('#startup-status');
+  const skeleton = $('#startup-skeleton');
   const retry = $('[data-action="start"]', workspace);
   if (retry.getAttribute('aria-disabled') === 'true') return;
   retry.setAttribute('aria-disabled', 'true');
   retry.setAttribute('aria-busy', 'true');
   status.classList.remove('alert');
   status.textContent = 'Opening Stillroom…';
+  skeleton.innerHTML = startupSkeleton();
+  skeleton.hidden = false;
   try {
     await readState();
   } catch (error) {
@@ -83,6 +86,7 @@ async function start() {
     retry.hidden = false;
     return;
   } finally {
+    skeleton.hidden = true;
     retry.removeAttribute('aria-disabled');
     retry.removeAttribute('aria-busy');
   }
@@ -90,6 +94,20 @@ async function start() {
   render();
   if (focus) workspace.focus();
   watchUpdates();
+}
+
+function startupSkeleton() {
+  const { main, sub } = route();
+  if (main === 'frames' || main === 'preview') return `<div class="frame-grid">
+    <article><div class="frame-screen"></div><div class="skeleton-copy"></div></article></div>`;
+  const rows = `<div class="calendar">${'<div class="rule-card"><div class="skeleton-copy"></div></div>'.repeat(3)}</div>`;
+  if (main === 'calendar') return rows;
+  const subjectId = sub === 'subjects' && location.hash.split('/')[2];
+  const tabs = `<div class="subnav">${'<span class="skeleton-line"></span>'.repeat(3)}</div>`;
+  const content = sub === 'subjects' ? `<div class="subjects">${subjectsSkeleton(subjectId)}</div>`
+    : sub === 'themes' ? rows
+    : `<div class="photo-grid"><div class="photo-row">${'<div class="photo-placeholder"></div>'.repeat(8)}</div></div>`;
+  return subjectId ? content : tabs + content;
 }
 
 // A reconnect always supplies the current revisions, including work that finished
@@ -529,10 +547,27 @@ function renderLibrary(sub) {
   const view = sub === 'themes' || sub === 'subjects' ? sub : 'photos';
   const tabs = { photos: 'All photos', subjects: 'Subjects', themes: 'Themes' };
   const nav = Object.entries(tabs).map(([name, label]) => `<a href="#library${name === 'photos' ? '' : `/${name}`}"${name === view ? ' aria-current="page"' : ''}>${label}</a>`).join('');
-  const content = view === 'subjects' ? '<div class="subjects"><p class="help" role="status">Loading subjects…</p></div>'
+  const subjectId = view === 'subjects' && location.hash.split('/')[2];
+  const content = view === 'subjects' ? `<div class="subjects">${subjectsSkeleton(subjectId)}</div>`
     : view === 'themes' ? renderThemes() : renderPhotos();
-  if (view === 'subjects' && location.hash.split('/')[2]) return content;
+  if (subjectId) return content;
   return `${page('Library', libraryDetail())}<nav class="subnav" aria-label="Library sections">${nav}</nav>${content}`;
+}
+
+function loadingSkeleton(message, layout, content) {
+  return `<p class="help loading-status" role="status">${html(message)}</p>
+    <div class="skeleton ${layout}" aria-hidden="true">${content}</div>`;
+}
+
+const skeletonPortrait = '<span class="portrait-crop"></span>';
+
+function subjectsSkeleton(subjectId) {
+  if (subjectId) return loadingSkeleton('Loading subject…', 'subject-detail', `
+    <div class="subject-head"><div class="skeleton-copy"></div><div class="actions"><span class="skeleton-line"></span></div></div>
+    <div class="section-head"><span class="skeleton-line"></span><span class="skeleton-line"></span></div>
+    <div class="appearance-grid crops">${skeletonPortrait.repeat(12)}</div>`);
+  const portrait = `<div class="subject">${skeletonPortrait}<span class="skeleton-copy"></span></div>`;
+  return loadingSkeleton('Loading subjects…', 'subject-grid', portrait.repeat(12));
 }
 
 function libraryDetail() {
@@ -1026,7 +1061,9 @@ async function openPhotoById(id, index) {
   const offset = photoPage(index);
   const tile = photoCatalog.pages.get(offset)?.[index - offset];
   if (String(tile?.id) === id) return openPhoto(tile);
-  dialog('Photo details', '<p role="status">Opening photo…</p>');
+  dialog('Photo details', loadingSkeleton('Opening photo…', 'stack', `
+    <div class="region-stage"></div>
+    <div class="skeleton-copy"></div><div class="skeleton-copy"></div>`), true);
   const body = $('.dialog-body', modal);
   try {
     const photo = await readPhoto(id);

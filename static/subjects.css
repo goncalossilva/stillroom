@@ -66,3 +66,15 @@ dialog:has(.recommended-review) .dialog-head { position: static; }
 @media (max-width: 535px) {
   .matches .actions .button { padding: .3rem .5rem; }
 }
+
+/* Loading placeholders */
+.subjects > .skeleton::before { content: ''; grid-column: 1 / -1; margin-block: .25rem; }
+.skeleton.subject-grid { margin-top: 0; }
+.skeleton.subject-grid::before { height: 1.5rem; }
+.skeleton.subject-grid .skeleton-copy { justify-items: center; }
+.skeleton.subject-grid .skeleton-copy::after { width: 36%; }
+.skeleton.subject-detail .skeleton-copy::before { height: clamp(1.75rem, 4vw, 3rem); }
+.skeleton.subject-detail :is(.actions, .section-head) { min-height: 42px; }
+.skeleton.subject-detail .section-head .skeleton-line:last-child { width: 5rem; background: var(--wash); }
+.skeleton.recommended-review .skeleton-copy { width: min(100%, 8rem); }
+dialog:has(.skeleton.recommended-review) .dialog-head { position: sticky; }

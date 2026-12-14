@@ -115,7 +115,9 @@ async function reviewRecommendation(card, [group, target], op) {
     render();
     flash('The groups changed. Please review the latest suggestions.');
   }
-  dialog(title, '<p class="help" role="status">Loading appearances…</p>', true);
+  const columns = [group, target].map(({ count }) => `<div><div class="skeleton-copy"></div>
+    <div class="merge-review">${skeletonPortrait.repeat(Math.min(count, 6))}</div></div>`);
+  dialog(title, loadingSkeleton('Loading appearances…', 'recommended-review', columns.join('')), true);
   const loading = $('.dialog-body', modal);
   try {
     const [source, other] = await Promise.all([group, target].map(g => api(`subjects/${encodeURIComponent(g.cover.id)}`)));

@@ -37,12 +37,13 @@
     <div id="tools" class="actions"></div>
   </header>
   <main id="workspace" tabindex="-1">
-    <div class="stack">
+    <div class="page-head">
       <h1>Stillroom</h1>
-      <p id="startup-status" role="status"></p>
+      <p id="startup-status" class="loading-status" role="status"></p>
       <div class="actions"><button type="button" class="button primary" data-action="start" hidden>Try again</button></div>
       <noscript><p>Stillroom needs JavaScript to manage your frames.</p></noscript>
     </div>
+    <div id="startup-skeleton" class="skeleton" aria-hidden="true" hidden></div>
   </main>
 
   <input id="photo-files" type="file" accept=".jpg,.jpeg,.png,.heic,.heif,image/jpeg,image/png,image/heic,image/heif" multiple hidden>
