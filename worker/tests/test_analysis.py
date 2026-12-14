@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
 from worker import models
 from worker.index import (
@@ -507,6 +507,7 @@ class ModelLoadTest(unittest.TestCase):
             for name, filename in (
                 ("encoder", "embeddinggemma.litertlm"),
                 ("yolox", "yolox.onnx"),
+                ("rfdetr", "rfdetr.onnx"),
                 ("yunet", "yunet.onnx"),
                 ("sface", "sface.onnx"),
                 ("pet", "pet.onnx"),
@@ -521,14 +522,26 @@ class ModelLoadTest(unittest.TestCase):
 class RealInferenceTest(unittest.TestCase):
     model_dir = Path(os.environ.get("STILLROOM_TEST_MODEL_DIR", str(models.MODEL_DIR)))
 
-    def test_face_only_cat_crop_does_not_enroll_an_identity(self) -> None:
+    def test_frame_filling_cat_and_close_up_remain_manual(self) -> None:
         analysis = Analyzer(self.model_dir)
         with Image.open(FIXTURES / "cat.jpg") as image:
-            regions = analysis.regions(image.crop((80, 67, 252, 238)))
-        cats = [r for r in regions if r.kind == "cat"]
-        self.assertTrue(cats, "the close-up must still be detected for manual review")
-        for cat in cats:
-            self.assertIsNone(cat.embedding)
+            for photo in (image, image.crop((80, 67, 252, 238))):
+                with self.subTest(size=photo.size):
+                    (cat,) = [r for r in analysis.regions(photo) if r.kind == "cat"]
+                    self.assertIsNone(cat.embedding)
+
+    def test_side_by_side_cats_get_separate_crops(self) -> None:
+        analysis = Analyzer(self.model_dir)
+        with Image.open(FIXTURES / "cat.jpg") as image:
+            pair = Image.new("RGB", (2 * image.width, image.height))
+            pair.paste(image)
+            pair.paste(ImageOps.mirror(image), (image.width, 0))
+        regions = analysis.regions(ImageOps.expand(pair, border=32, fill="#303030"))
+        left, right = sorted((r for r in regions if r.kind == "cat"), key=lambda r: r.box[0])
+        self.assertLess(left.box[0] + left.box[2], 0.55)
+        self.assertGreater(right.box[0], 0.45)
+        for cat in (left, right):
+            self.assertIsNotNone(cat.embedding)
 
     def test_offline_analysis_scores_bilingual_themes_and_similar_scenes(self) -> None:
         duplicate = "cat-recompressed.jpg"
@@ -554,17 +567,17 @@ class RealInferenceTest(unittest.TestCase):
                     [(name, prompt) for name, prompt, _ in themes],
                 )
                 db.commit()
-                for name in ("cat.jpg", "astronaut.jpg"):
-                    with (FIXTURES / name).open("rb") as f:
-                        import_upload(db, data, f, name)
-                with (
-                    Image.open(FIXTURES / "cat.jpg") as image,
-                    tempfile.TemporaryFile(dir=data) as f,
-                ):
-                    resized = image.resize((480, 360), Image.Resampling.LANCZOS)
-                    resized.save(f, "JPEG", quality=75)
-                    f.flush()
-                    import_upload(db, data, f, duplicate)
+                with (FIXTURES / "astronaut.jpg").open("rb") as f:
+                    import_upload(db, data, f, "astronaut.jpg")
+                with Image.open(FIXTURES / "cat.jpg") as image:
+                    # Leave room around the whole cat so both crops qualify for recognition.
+                    framed = ImageOps.expand(image, border=32, fill="#303030")
+                    resized = framed.resize((528, 408), Image.Resampling.LANCZOS)
+                    for name, photo, quality in (("cat.jpg", framed, 95), (duplicate, resized, 75)):
+                        with tempfile.TemporaryFile(dir=data) as f:
+                            photo.save(f, "JPEG", quality=quality)
+                            f.flush()
+                            import_upload(db, data, f, name)
                 with patch("urllib.request.urlopen", side_effect=AssertionError("offline")):
                     run(data, model_dir=self.model_dir)
                     images = {

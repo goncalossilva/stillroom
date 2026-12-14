@@ -63,7 +63,7 @@ Check the frames, calendar and reviewed names before retiring the old volume. Ke
 
 ## Build from source
 
-From a checkout, configure `.env` as in the quick start. The build downloads and verifies about 552 MB of [model weights](worker/licenses/NOTICE.md). To use your build without pulling from GHCR, change the shared `image` in `compose.yaml` to `stillroom:local`, then run:
+From a checkout, configure `.env` as in the quick start. The build downloads and verifies about 660 MB of [model weights](worker/licenses/NOTICE.md). To use your build without pulling from GHCR, change the shared `image` in `compose.yaml` to `stillroom:local`, then run:
 
 ```sh
 docker build -t stillroom:local .

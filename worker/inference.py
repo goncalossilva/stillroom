@@ -22,10 +22,12 @@ EMBEDDING_SIZE = 768
 CPU_THREADS = 2
 PERSON_MODEL = "yunet23-sface21:v1"
 FACE_ONLY_MODEL = "yunet23:v3"
+# This key identifies compatible Pet Recognition Small vectors, including older YOLOX crops.
 CAT_MODEL = "yolox22-pet-small-9dd4c91:v1"
 BODY_MODEL = "yolox22-person:v3"
 FACE_SCORE = 0.9
 DETECTION_SCORE = 0.8
+CAT_SCORE = 0.412
 
 
 @dataclass(frozen=True)
@@ -59,6 +61,13 @@ def bounded_box(x: float, y: float, w: float, h: float, width: int, height: int)
     left, top = max(0.0, min(1.0, x / width)), max(0.0, min(1.0, y / height))
     right, bottom = min(1.0, (x + w) / width), min(1.0, (y + h) / height)
     return left, top, max(0.0, right - left), max(0.0, bottom - top)
+
+
+def _imagenet_input(rgb: np.ndarray) -> np.ndarray:
+    pixels = rgb.astype(np.float32) / 255
+    pixels -= np.asarray([0.485, 0.456, 0.406], "f")
+    pixels /= np.asarray([0.229, 0.224, 0.225], "f")
+    return np.ascontiguousarray(pixels.transpose(2, 0, 1)[None])
 
 
 def _same_face(a: Box, b: Box) -> bool:
@@ -149,7 +158,7 @@ class Analyzer:
         return self._embed(litert_lm.Content.ImageBytes(jpeg))
 
     def release_image_models(self) -> None:
-        for name in ("pet", "yolox", "yunet", "sface"):
+        for name in ("pet", "rfdetr", "yolox", "yunet", "sface"):
             self.__dict__.pop(name, None)
 
     def text_vector(self, prompt: str) -> Vector:
@@ -158,42 +167,18 @@ class Analyzer:
 
     def regions(self, image: Image.Image) -> list[Region]:
         rgb = np.asarray(image)
-        people = self._faces(rgb)
-        faces = list(people)
-        cats = []
-        for category, box in self._objects(rgb):
-            x, y, w, h = box
-            if category == 0:
-                # Prefer the aligned face region for naming; do not ask twice about one person.
-                if not any(
-                    0 <= fx <= 1 and 0 <= fy <= 1
-                    for fx, fy in (_position_in_body(face.box, box) for face in faces)
-                ):
-                    people.append(Region("person", box, BODY_MODEL))
-            else:
-                # A cut-off / frame-filling detection may be only a head. Keep it manual.
-                iw, ih = image.size
-                usable = (
-                    x > 0.01
-                    and y > 0.01
-                    and x + w < 0.99
-                    and y + h < 0.99
-                    and w * h < 0.65
-                    and min(w * iw, h * ih) >= 48
-                )
-                vector = None
-                if usable:
-                    crop = image.crop(
-                        (int(x * iw), int(y * ih), int((x + w) * iw), int((y + h) * ih))
-                    )
-                    pixels = (
-                        np.asarray(crop.resize((224, 224), Image.Resampling.BILINEAR), "f") / 255
-                    )
-                    pixels -= np.asarray([0.485, 0.456, 0.406], "f")
-                    pixels /= np.asarray([0.229, 0.224, 0.225], "f")
-                    tensor = pixels.transpose(2, 0, 1)[None]
-                    vector = normalized(self.pet.run(["embedding"], {"input": tensor})[0])
-                cats.append(Region("cat", box, CAT_MODEL, vector))
+        faces = self._faces(rgb)
+        people = list(faces)
+        for box in self._bodies(rgb):
+            # Prefer the aligned face region for naming; do not ask twice about one person.
+            if not any(
+                0 <= fx <= 1 and 0 <= fy <= 1
+                for fx, fy in (_position_in_body(face.box, box) for face in faces)
+            ):
+                people.append(Region("person", box, BODY_MODEL))
+        cats = [
+            Region("cat", box, CAT_MODEL, self._cat_vector(image, box)) for box in self._cats(rgb)
+        ]
         return self.recover_faces(image, people) + cats
 
     def recover_faces(
@@ -332,7 +317,7 @@ class Analyzer:
             return None
         return Region("person", best.box, PERSON_MODEL, normalized(vectors.mean(axis=0)))
 
-    def _objects(self, rgb: np.ndarray) -> list[tuple[int, Box]]:
+    def _bodies(self, rgb: np.ndarray) -> Iterator[Box]:
         height, width = rgb.shape[:2]
         ratio = 640 / max(height, width)
         scaled = cv2.resize(rgb, (max(1, int(width * ratio)), max(1, int(height * ratio))))
@@ -344,18 +329,42 @@ class Analyzer:
         center = (pred[:, :2] + grids) * strides
         sides = np.exp(pred[:, 2:4]) * strides
         boxes = np.concatenate((center - sides / 2, sides), axis=1) / ratio
-        classes = np.argmax(pred[:, 5:], axis=1)
-        scores = pred[:, 4] * pred[:, 5:].max(axis=1)
-        result: list[tuple[int, Box]] = []
-        for category in (0, 15):  # COCO person / cat
-            mask = (classes == category) & (scores > 0.35)
-            group = boxes[mask]
-            for i in cv2.dnn.NMSBoxes(group.tolist(), scores[mask].tolist(), 0.35, 0.5):
-                x, y, w, h = group[i].tolist()
-                box = bounded_box(x, y, w, h, width, height)
-                if min(box[2:]) > 0:
-                    result.append((category, box))
-        return result
+        scores = pred[:, 4] * pred[:, 5]  # Person is YOLOX class 0.
+        mask = (np.argmax(pred[:, 5:], axis=1) == 0) & (scores > 0.35)
+        people = boxes[mask]
+        for i in cv2.dnn.NMSBoxes(people.tolist(), scores[mask].tolist(), 0.35, 0.5):
+            x, y, w, h = people[i].tolist()
+            box = bounded_box(x, y, w, h, width, height)
+            if min(box[2:]) > 0:
+                yield box
+
+    def _cats(self, rgb: np.ndarray) -> Iterator[Box]:
+        tensor = _imagenet_input(cv2.resize(rgb, (384, 384)))
+        boxes, logits = self.rfdetr.run(["dets", "labels"], {"input": tensor})
+        # RF-DETR uses independent logits and original COCO IDs (cat = 17).
+        scores = np.exp(-np.logaddexp(0.0, -logits[0, :, 17]))
+        for cx, cy, w, h in boxes[0, scores >= CAT_SCORE].tolist():
+            # The square resize maps normalized coordinates directly to the original raster.
+            box = bounded_box(cx - w / 2, cy - h / 2, w, h, 1, 1)
+            if min(box[2:]) > 0:
+                yield box
+
+    def _cat_vector(self, image: Image.Image, box: Box) -> Vector | None:
+        # A cut-off or frame-filling detection may be only a head. Keep it manual.
+        x, y, w, h = box
+        iw, ih = image.size
+        if (
+            x <= 0.01
+            or y <= 0.01
+            or x + w >= 0.99
+            or y + h >= 0.99
+            or w * h >= 0.65
+            or min(w * iw, h * ih) < 48
+        ):
+            return None
+        crop = image.crop((int(x * iw), int(y * ih), int((x + w) * iw), int((y + h) * ih)))
+        tensor = _imagenet_input(np.asarray(crop.resize((224, 224), Image.Resampling.BILINEAR)))
+        return normalized(self.pet.run(["embedding"], {"input": tensor})[0])
 
     def _faces(self, rgb: np.ndarray) -> list[Region]:
         # Limit the larger edge for YuNet; SFace aligns landmarks in the full raster.
@@ -419,6 +428,10 @@ class Analyzer:
     @cached_property
     def pet(self) -> ort.InferenceSession:
         return self._session("pet")
+
+    @cached_property
+    def rfdetr(self) -> ort.InferenceSession:
+        return self._session("rfdetr")
 
     @cached_property
     def yolox(self) -> ort.InferenceSession:

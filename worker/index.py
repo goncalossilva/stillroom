@@ -93,8 +93,8 @@ def analyze_photos(db: sqlite3.Connection, analysis: Analyzer) -> int:
             except FileNotFoundError:
                 continue
             embedding = analysis.image_vector(jpeg).tobytes()
-            # Detection and identification did not change with the theme encoder.
-            # Even an empty set of regions is a completed result for a known photo.
+            # Detect only on first analysis. A theme refresh must preserve reviewed regions
+            # and must not run a new detector even when no regions were found before.
             regions = None
             if not previous_model:
                 with Image.open(BytesIO(jpeg)) as image:
