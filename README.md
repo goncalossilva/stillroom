@@ -38,7 +38,7 @@ Enable **Smart Enhance** when adding or editing a frame to lift shadows and boos
 
 Only a display acknowledgement confirms a scheduled picture. A download or an accepted **Show now** upload isn’t confirmation. Retries for the same wake reuse the same offer.
 
-The highest-priority rule for the frame and local date wins. When a rule specifies both names and themes, a photo needs at least one match from **each** list. Stillroom ranks only eligible photos and uses capture dates for variety, not to infer age.
+The highest-priority rule for the frame and local date wins. When a rule specifies both names and themes, a photo needs at least one match from **each** list. Among eligible photos, Stillroom favors different main subjects across frames, based on the names you’ve confirmed and how much of each subject is visible in the crop. Unnamed photos can still be picked. Capture dates help vary the selection, not infer age.
 
 ## Manage your library
 

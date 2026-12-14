@@ -9,6 +9,7 @@ use jiff::{
 use rusqlite::{Connection, Row, params};
 
 use crate::calendar::{RuleDates, parse_cadence, parse_times, parse_timezone};
+use crate::device::{CropRect, CropSubject, cover_crop};
 use crate::engine::StoreResult as Result;
 
 // Minimum image/text cosine for automatic theme eligibility, not a probability.
@@ -71,7 +72,7 @@ impl<'db> Planner<'db> {
 #[derive(Default)]
 struct PlanBatch {
     pending: Vec<PendingPlan>,
-    planned: BTreeMap<String, f64>,
+    cached: Vec<(String, Panel)>,
 }
 
 struct PendingPlan {
@@ -79,13 +80,19 @@ struct PendingPlan {
     wake: String,
     at: Timestamp,
     day: Date,
+    panel: Panel,
+}
+
+struct Panel {
+    size: (u32, u32),
+    orientation: String,
 }
 
 impl PlanBatch {
     fn load(db: &Connection, zone: &TimeZone, now: Timestamp) -> Result<Self> {
         let mut query = db.prepare(
-            "SELECT f.id,f.next_wake,p.local_day,p.photo_id FROM frames f
-             LEFT JOIN plans p ON p.frame_id=f.id AND p.slot=f.next_wake",
+            "SELECT f.id,f.next_wake,p.local_day,p.photo_id,f.width,f.height,f.orientation
+             FROM frames f LEFT JOIN plans p ON p.frame_id=f.id AND p.slot=f.next_wake",
         )?;
         let mut rows = query.query([])?;
         let mut batch = Self::default();
@@ -93,11 +100,15 @@ impl PlanBatch {
             let wake: String = row.get(1)?;
             let at = crate::timestamps::parse(&wake)?.max(now);
             let day = zone.to_datetime(at).date();
+            let panel = Panel {
+                size: (row.get(4)?, row.get(5)?),
+                orientation: row.get(6)?,
+            };
             // A late frame can cross a calendar boundary even when its wake hasn't changed.
             let saved_day: Option<String> = row.get(2)?;
             if saved_day.as_deref() == Some(&day.to_string()) {
                 if let Some(photo) = row.get::<_, Option<String>>(3)? {
-                    batch.planned.insert(photo, 0.9);
+                    batch.cached.push((photo, panel));
                 }
             } else {
                 batch.pending.push(PendingPlan {
@@ -105,6 +116,7 @@ impl PlanBatch {
                     wake,
                     at,
                     day,
+                    panel,
                 });
             }
         }
@@ -114,6 +126,10 @@ impl PlanBatch {
     fn save(mut self, db: &Connection, calendar: &Calendar) -> Result<()> {
         let photos = load_photos(db)?;
         let history = load_history(db)?;
+        let mut planned = Planned::default();
+        for (id, panel) in self.cached {
+            planned.add(id, 0.9, &panel, &photos);
+        }
         let mut save = db.prepare(
             "INSERT OR REPLACE INTO plans(frame_id,slot,local_day,photo_id,reason) VALUES(?,?,?,?,?)",
         )?;
@@ -121,12 +137,16 @@ impl PlanBatch {
         self.pending
             .sort_unstable_by(|a, b| a.at.cmp(&b.at).then_with(|| a.frame.cmp(&b.frame)));
         for PendingPlan {
-            frame, wake, day, ..
+            frame,
+            wake,
+            day,
+            panel,
+            ..
         } in self.pending
         {
             let active = calendar.active(&frame, day);
-            let references = References::new(&frame, &history, &self.planned, &photos);
-            let pick = choose(&photos, &references, active);
+            let references = References::new(&frame, &history, &planned, &photos);
+            let pick = choose(&photos, &references, active, &panel);
             save.execute(params![
                 frame,
                 wake,
@@ -134,11 +154,35 @@ impl PlanBatch {
                 pick.photo_id,
                 pick.reason
             ])?;
-            if let Some(photo) = pick.photo_id {
-                self.planned.insert(photo, 1.0);
+            if let Some(id) = pick.photo_id {
+                planned.add(id, 1.0, &panel, &photos);
             }
         }
         Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Planned<'a> {
+    photos: BTreeMap<String, f64>,
+    names: BTreeMap<&'a str, f64>,
+}
+
+impl<'a> Planned<'a> {
+    fn add(
+        &mut self,
+        id: String,
+        weight: f64,
+        panel: &Panel,
+        library: &'a BTreeMap<String, Photo>,
+    ) {
+        if let Some(photo) = library.get(&id) {
+            let visible = photo.visible_subjects(panel);
+            for (&name, &area) in &visible.names {
+                add_weight(&mut self.names, name, weight * visible.name_weight(area));
+            }
+        }
+        add_weight(&mut self.photos, id, weight);
     }
 }
 
@@ -256,6 +300,7 @@ fn choose(
     photos: &BTreeMap<String, Photo>,
     references: &References<'_>,
     active: Option<(&Rule, Date)>,
+    panel: &Panel,
 ) -> Pick {
     let rule = active.map(|(rule, _)| rule);
     // Named occasions put more weight on scene and year variety. A single required
@@ -273,7 +318,7 @@ fn choose(
     let mut best: Option<(&str, Match<'_>, Score)> = None;
     let mut count = 0;
     for (id, photo) in photos.iter().filter(|(_, photo)| photo.eligible) {
-        let Some(matched) = Match::of(photo, rule) else {
+        let Some(matched) = Match::of(photo, rule, panel) else {
             continue;
         };
         count += 1;
@@ -343,8 +388,8 @@ fn choose(
             ));
         } else if score.scene_variety >= 0.1 && !score.near_duplicate {
             reason.push_str(" The scene differs from recent or upcoming picks.");
-        } else if matched.name.is_none() && photo.main_subject >= 0.1 {
-            reason.push_str(if photo.main_is_cat {
+        } else if matched.name.is_none() && matched.visible.main_subject >= 0.1 {
+            reason.push_str(if matched.visible.main_is_cat {
                 " A cat stands out in this photo."
             } else {
                 " A person stands out in this photo."
@@ -362,36 +407,19 @@ fn choose(
 struct Match<'a> {
     name: Option<&'a str>,
     theme: Option<(&'a str, f64)>,
-    subject: f64,
+    subject_prominence: f64,
+    visible: VisibleSubjects<'a>,
 }
 
 impl<'a> Match<'a> {
-    fn of(photo: &Photo, rule: Option<&'a Rule>) -> Option<Self> {
-        let mut matched = Self {
-            name: None,
-            theme: None,
-            subject: photo.main_subject,
-        };
-        let Some(rule) = rule else {
-            return Some(matched);
-        };
-        if !rule.names.is_empty() {
-            let (name, area) = rule
-                .names
-                .iter()
-                .filter_map(|name| {
-                    photo
-                        .names
-                        .get(&key(name))
-                        .map(|&area| (name.as_str(), area))
-                })
-                .max_by(|(_, a), (_, b)| a.total_cmp(b))?;
-            matched.name = Some(name);
-            matched.subject = area;
-        }
-        if !rule.themes.is_empty() {
-            matched.theme = Some(
-                rule.themes
+    fn of(photo: &'a Photo, rule: Option<&'a Rule>, panel: &Panel) -> Option<Self> {
+        let names = rule.map_or(&[][..], |rule| rule.names.as_slice());
+        let themes = rule.map_or(&[][..], |rule| rule.themes.as_slice());
+        let theme = if themes.is_empty() {
+            None
+        } else {
+            Some(
+                themes
                     .iter()
                     .filter_map(|name| {
                         photo
@@ -400,9 +428,44 @@ impl<'a> Match<'a> {
                             .map(|&score| (name.as_str(), score))
                     })
                     .max_by(|(_, a), (_, b)| a.total_cmp(b))?,
-            );
+            )
+        };
+        // Calendar names match confirmed labels in the original photo. The crop
+        // only influences ranking once a photo is eligible.
+        if !names.is_empty()
+            && !names
+                .iter()
+                .any(|name| photo.names.contains_key(&key(name)))
+        {
+            return None;
         }
-        Some(matched)
+        let visible = photo.visible_subjects(panel);
+        let named = names
+            .iter()
+            .filter_map(|name| {
+                let folded = key(name);
+                let &area = photo.names.get(&folded)?;
+                let shown = visible
+                    .names
+                    .get(folded.as_str())
+                    .copied()
+                    .unwrap_or_default();
+                Some((name.as_str(), shown, area))
+            })
+            .max_by(|(_, a, original_a), (_, b, original_b)| {
+                a.total_cmp(b)
+                    .then_with(|| original_a.total_cmp(original_b))
+            });
+        let (name, subject_prominence) = named.map_or_else(
+            || (None, visible.subject_prominence()),
+            |(name, area, _)| (Some(name), area.sqrt()),
+        );
+        Some(Self {
+            name,
+            theme,
+            subject_prominence,
+            visible,
+        })
     }
 }
 
@@ -422,62 +485,57 @@ struct Score {
 struct References<'a> {
     photos: BTreeMap<&'a str, f64>,
     library: &'a BTreeMap<String, Photo>,
-    names: BTreeMap<&'a str, f64>,
+    historical_names: BTreeMap<&'a str, f64>,
     history: &'a BTreeMap<String, History>,
-    planned: &'a BTreeMap<String, f64>,
+    planned: &'a Planned<'a>,
 }
 
 impl<'a> References<'a> {
     fn new(
         frame: &str,
         history: &'a BTreeMap<String, History>,
-        planned: &'a BTreeMap<String, f64>,
+        planned: &'a Planned<'a>,
         library: &'a BTreeMap<String, Photo>,
     ) -> Self {
         let mut photos = BTreeMap::new();
-        let mut add = |id: &'a str, weight: f64| {
-            photos
-                .entry(id)
-                .and_modify(|prior: &mut f64| *prior = prior.max(weight))
-                .or_insert(weight);
-        };
         for (id, history) in history {
             if id == frame {
                 for (index, photo) in (0_u32..).zip(&history.recent) {
-                    add(photo, 1.0 / (1.0 + f64::from(index) / 3.0));
+                    add_weight(
+                        &mut photos,
+                        photo.as_str(),
+                        1.0 / (1.0 + f64::from(index) / 3.0),
+                    );
                 }
             } else if let Some(photo) = history.recent.first() {
-                add(photo, 0.9);
+                add_weight(&mut photos, photo.as_str(), 0.9);
             }
             if let Some(confirmed) = &history.confirmed {
-                add(confirmed, 0.9);
+                add_weight(&mut photos, confirmed.as_str(), 0.9);
             }
         }
-        for (photo, &weight) in planned {
-            add(photo, weight);
-        }
-        let mut names = BTreeMap::new();
+        let mut historical_names = BTreeMap::new();
         for (id, &weight) in &photos {
             if let Some(photo) = library.get(*id) {
                 for name in photo.names.keys() {
-                    names
-                        .entry(name.as_str())
-                        .and_modify(|prior: &mut f64| *prior = prior.max(weight))
-                        .or_insert(weight);
+                    add_weight(&mut historical_names, name.as_str(), weight);
                 }
             }
+        }
+        for (photo, &weight) in &planned.photos {
+            add_weight(&mut photos, photo.as_str(), weight);
         }
         Self {
             photos,
             library,
-            names,
+            historical_names,
             history,
             planned,
         }
     }
 
     fn repeat_reason(&self, id: &str, photo: &Photo) -> Option<&'static str> {
-        if self.planned.contains_key(id) {
+        if self.planned.photos.contains_key(id) {
             Some(" This photo is also planned for another frame.")
         } else if self.photos.contains_key(id) || photo.offered_this_rotation {
             if self
@@ -502,8 +560,8 @@ impl<'a> References<'a> {
         occasion: Option<Date>,
         fixed_name: Option<&str>,
     ) -> Score {
-        let quality =
-            0.55 * matched.subject.sqrt() + 0.35 * matched.theme.map_or(0.0, |(_, score)| score);
+        let quality = 0.55 * matched.subject_prominence
+            + 0.35 * matched.theme.map_or(0.0, |(_, score)| score);
         let exact_repeat = self.photos.get(id).copied().unwrap_or_default();
         let (mut duplicate, mut scene, mut year) = (0.0_f64, 0.0_f64, 0.0_f64);
         let (mut scene_exposure, mut year_exposure) = (0.0_f64, 0.0_f64);
@@ -537,7 +595,7 @@ impl<'a> References<'a> {
             .map_or(0.0, |(event, day)| event_proximity(day, event));
         Score {
             total: quality
-                + self.subject_variety(photo, fixed_name)
+                + self.subject_variety(&matched.visible, fixed_name)
                 + scene_variety
                 + year_variety
                 + 0.25 * proximity
@@ -550,26 +608,32 @@ impl<'a> References<'a> {
         }
     }
 
-    fn subject_variety(&self, photo: &Photo, fixed_name: Option<&str>) -> f64 {
-        let (mut repetition, mut novel) = (0.0_f64, false);
-        for name in photo
-            .names
-            .keys()
-            .map(String::as_str)
-            .filter(|name| Some(*name) != fixed_name)
-        {
-            if let Some(&weight) = self.names.get(name) {
-                repetition = repetition.max(weight);
-            } else {
-                novel = true;
+    fn subject_variety(&self, visible: &VisibleSubjects<'_>, fixed_name: Option<&str>) -> f64 {
+        let (mut repetition, mut novelty) = (0.0_f64, 0.0_f64);
+        for (&name, &area) in &visible.names {
+            if Some(name) == fixed_name {
+                continue;
+            }
+            let prominence = visible.name_weight(area);
+            let planned = self.planned.names.get(name).copied().unwrap_or_default();
+            let historical = self.historical_names.get(name).copied();
+            repetition = repetition.max(prominence * planned.max(historical.unwrap_or_default()));
+            if historical.is_none() {
+                // A tiny companion in another plan isn't a full repeat of this lead.
+                novelty = novelty.max(prominence * (1.0 - planned));
             }
         }
-        if novel {
-            0.7 - 0.45 * repetition
-        } else {
-            -0.7 * repetition
-        }
+        // A small new companion can't cancel out a familiar lead. Even maximum
+        // novelty and subject quality can't outweigh the rotation penalty alone.
+        0.4 * novelty - 0.7 * repetition
     }
+}
+
+fn add_weight<K: Ord>(weights: &mut BTreeMap<K, f64>, key: K, weight: f64) {
+    weights
+        .entry(key)
+        .and_modify(|prior| *prior = prior.max(weight))
+        .or_insert(weight);
 }
 
 fn event_proximity(capture: Date, event: Date) -> f64 {
@@ -582,17 +646,70 @@ fn event_proximity(capture: Date, event: Date) -> f64 {
 struct Photo {
     eligible: bool,
     names: BTreeMap<String, f64>,
+    regions: Vec<Region>,
+    size: (u32, u32),
     // Eligible automatic scores after manual overrides.
     themes: BTreeMap<String, f64>,
     captured: Option<Date>,
     vector: Vec<f32>,
     model: String,
-    main_subject: f64,
-    main_is_cat: bool,
     offered_this_rotation: bool,
 }
 
+struct Region {
+    subject: CropSubject,
+    name: Option<String>,
+    is_cat: bool,
+}
+
 impl Photo {
+    fn visible_subjects(&self, panel: &Panel) -> VisibleSubjects<'_> {
+        let mut visible = VisibleSubjects::default();
+        if self.regions.is_empty() {
+            return visible;
+        }
+        let crop = cover_crop(
+            self.size,
+            panel.size,
+            &panel.orientation,
+            self.regions.iter().map(|region| &region.subject),
+        )
+        // Missing/invalid geometry must not stop previewing a plan.
+        .unwrap_or(CropRect {
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0,
+        });
+        for region in &self.regions {
+            let CropRect { x, y, w, h } = region.subject.rect;
+            if ![x, y, w, h].into_iter().all(f64::is_finite) {
+                continue;
+            }
+            let overlap = |start: f64, length: f64, edge: f64, span: f64| {
+                let (end, far) = (start + length, edge + span);
+                if start >= edge && end <= far {
+                    length.max(0.0)
+                } else {
+                    (end.min(far) - start.max(edge)).max(0.0)
+                }
+            };
+            let area = (overlap(x, w, crop.x, crop.w) * overlap(y, h, crop.y, crop.h)
+                / (crop.w * crop.h))
+                .min(1.0);
+            if area > 0.0 {
+                if let Some(name) = region.name.as_deref() {
+                    add_weight(&mut visible.names, name, area);
+                }
+                if area > visible.main_subject {
+                    visible.main_subject = area;
+                    visible.main_is_cat = region.is_cat;
+                }
+            }
+        }
+        visible
+    }
+
     fn similarity(&self, other: &Self) -> Option<f64> {
         if self.model.is_empty()
             || self.model != other.model
@@ -611,6 +728,36 @@ impl Photo {
     }
 }
 
+#[derive(Default)]
+struct VisibleSubjects<'a> {
+    names: BTreeMap<&'a str, f64>,
+    main_subject: f64,
+    main_is_cat: bool,
+}
+
+impl VisibleSubjects<'_> {
+    fn subject_prominence(&self) -> f64 {
+        let largest_named = self.names.values().copied().fold(0.0, f64::max);
+        // Unidentified subjects still contribute, but size alone gets less credit.
+        self.named_prominence(largest_named)
+            .max(0.25 * self.main_subject.sqrt())
+    }
+
+    fn name_weight(&self, area: f64) -> f64 {
+        (2.0 * self.named_prominence(area)).min(1.0)
+    }
+
+    fn named_prominence(&self, area: f64) -> f64 {
+        // Discount a confirmed companion by its size relative to the main
+        // subject, even if that main subject is unidentified.
+        if self.main_subject > 0.0 {
+            area.sqrt() * (area / self.main_subject)
+        } else {
+            0.0
+        }
+    }
+}
+
 fn load_photos(db: &Connection) -> rusqlite::Result<BTreeMap<String, Photo>> {
     // Keep unavailable/excluded photos as comparison references, not as candidates.
     let mut photos = BTreeMap::new();
@@ -621,7 +768,7 @@ fn load_photos(db: &Connection) -> rusqlite::Result<BTreeMap<String, Photo>> {
             SELECT photo_id FROM deliveries WHERE photo_id IS NOT NULL AND confirmed IS NOT 0
             ORDER BY offered_at DESC, rowid DESC
             LIMIT (SELECT count(*) FROM photos WHERE available AND NOT excluded)
-         ) FROM photos",
+         ),width,height FROM photos",
     )?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
@@ -638,6 +785,7 @@ fn load_photos(db: &Connection) -> rusqlite::Result<BTreeMap<String, Photo>> {
                 model: row.get(3)?,
                 eligible: row.get(4)?,
                 offered_this_rotation: row.get(5)?,
+                size: (row.get(6)?, row.get(7)?),
                 ..Photo::default()
             },
         );
@@ -648,24 +796,37 @@ fn load_photos(db: &Connection) -> rusqlite::Result<BTreeMap<String, Photo>> {
 }
 
 fn load_regions(db: &Connection, photos: &mut BTreeMap<String, Photo>) -> rusqlite::Result<()> {
+    // Keep face classification and subject order in sync with protocol::photo_crop.
     let mut statement = db.prepare(
-        "SELECT r.photo_id,l.name,r.w*r.h,r.kind='cat' FROM regions r LEFT JOIN labels l ON r.id=l.region_id",
+        "SELECT r.photo_id,l.name,r.x,r.y,r.w,r.h,r.kind='cat',r.kind='person' AND r.model GLOB 'yunet*'
+         FROM regions r LEFT JOIN labels l ON r.id=l.region_id ORDER BY r.photo_id,r.id",
     )?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
         if let Some(photo) = photos.get_mut(&row.get::<_, String>(0)?) {
-            let area = row.get::<_, f64>(2)?.clamp(0.0, 1.0);
-            if let Some(name) = row.get::<_, Option<String>>(1)? {
-                photo
-                    .names
-                    .entry(key(&name))
-                    .and_modify(|prior| *prior = prior.max(area))
-                    .or_insert(area);
+            let name = row.get::<_, Option<String>>(1)?.map(|name| key(&name));
+            let rect = CropRect {
+                x: row.get(2)?,
+                y: row.get(3)?,
+                w: row.get(4)?,
+                h: row.get(5)?,
+            };
+            if let Some(name) = &name {
+                add_weight(
+                    &mut photo.names,
+                    name.clone(),
+                    (rect.w * rect.h).clamp(0.0, 1.0),
+                );
             }
-            if area > photo.main_subject {
-                photo.main_subject = area;
-                photo.main_is_cat = row.get(3)?;
-            }
+            photo.regions.push(Region {
+                subject: CropSubject {
+                    rect,
+                    confirmed: name.is_some(),
+                    face: row.get(7)?,
+                },
+                name,
+                is_cat: row.get(6)?,
+            });
         }
     }
     Ok(())
@@ -999,6 +1160,131 @@ mod tests {
     }
 
     #[test]
+    fn simultaneous_picks_prefer_clear_named_leads_to_unidentified_bodies() -> TestResult {
+        let db = catalog()?;
+        photo(
+            &db,
+            "ana",
+            Some("2025-06-24"),
+            &[1.0, 0.0, 0.0],
+            Some("Ana"),
+        )?;
+        photo(
+            &db,
+            "pip",
+            Some("2025-06-24"),
+            &[0.0, 1.0, 0.0],
+            Some("Pip"),
+        )?;
+        photo(
+            &db,
+            "mixed",
+            Some("2005-06-24"),
+            &[0.0, 0.0, 1.0],
+            Some("Rui"),
+        )?;
+        // The portrait crop keeps 30% of the wide source: 18.4% face and 54.4% body on screen.
+        db.execute_batch(
+            "UPDATE regions SET w=0.8,h=0.8 WHERE photo_id='ana';
+             UPDATE regions SET w=0.45,h=0.4 WHERE photo_id='pip';
+             UPDATE photos SET width=1600 WHERE id='mixed';
+             UPDATE regions SET model='yunet',x=0.49,w=0.12,h=0.46 WHERE photo_id='mixed';
+             INSERT INTO regions (id,photo_id,kind,x,y,w,h,suggested_name)
+             VALUES ('unidentified','mixed','person',0.58,0.1,0.204,0.8,'Ana');",
+        )?;
+        let slots = [("left".into(), at(SLOT)?), ("right".into(), at(SLOT)?)];
+        let picks = plan(&db, &slots)?;
+        assert_eq!(picks["left"].photo_id.as_deref(), Some("ana"));
+        assert_eq!(picks["right"].photo_id.as_deref(), Some("pip"));
+
+        db.execute("UPDATE photos SET excluded=1 WHERE id='pip'", [])?;
+        let fallback = plan(&db, &slots)?;
+        assert_eq!(fallback["right"].photo_id.as_deref(), Some("mixed"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_tiny_new_companion_does_not_hide_a_repeated_lead_on_another_frame() -> TestResult {
+        let db = catalog()?;
+        photo(&db, "ana", Some("2025-06-24"), &[1.0, 0.0], Some("Ana"))?;
+        photo(&db, "pip", Some("2025-06-24"), &[0.90, 0.436], Some("Pip"))?;
+        photo(
+            &db,
+            "burst",
+            Some("2025-06-24"),
+            &[0.94, 0.341],
+            Some("Rui"),
+        )?;
+        photo(&db, "repeat", Some("2005-06-24"), &[0.0, 1.0], Some("aNA"))?;
+        db.execute_batch(
+            "UPDATE regions SET w=0.9,h=0.9 WHERE photo_id='ana';
+             UPDATE regions SET w=0.8,h=0.8 WHERE photo_id='repeat';
+             INSERT INTO regions (id,photo_id,kind,x,y,w,h)
+             VALUES ('companion','repeat','person',0.9,0.9,0.06,0.06);
+             INSERT INTO labels VALUES ('companion','Pip');",
+        )?;
+        let picks = plan(
+            &db,
+            &[("left".into(), at(SLOT)?), ("right".into(), at(SLOT)?)],
+        )?;
+        assert_eq!(picks["left"].photo_id.as_deref(), Some("ana"));
+        assert_eq!(picks["right"].photo_id.as_deref(), Some("pip"));
+        Ok(())
+    }
+
+    #[test]
+    fn planned_subjects_count_only_where_and_how_prominently_they_are_shown() -> TestResult {
+        let db = catalog()?;
+        frame(&db, "left")?;
+        for (id, name) in [
+            ("group", "Ana"),
+            ("pip", "Pip"),
+            ("rui", "Rui"),
+            ("vera", "Vera"),
+        ] {
+            photo(&db, id, None, &[], Some(name))?;
+        }
+        db.execute_batch(
+            "UPDATE photos SET width=1600 WHERE id='group';
+             UPDATE regions SET model='yunet',x=0.15,w=0.22,h=0.8 WHERE photo_id='group';
+             UPDATE regions SET w=0.5,h=0.5 WHERE photo_id='pip';
+             UPDATE regions SET w=0.55,h=0.4 WHERE photo_id='rui';
+             UPDATE regions SET w=0.5,h=0.4 WHERE photo_id='vera';
+             INSERT INTO regions (id,photo_id,kind,x,y,w,h,model) VALUES
+                ('offside','group','person',0.65,0.25,0.18,0.5,'yunet'),
+                ('companion','group','person',0.35,0.92,0.02,0.04,'manual');
+             INSERT INTO labels VALUES ('offside','Pip'),('companion','Rui');
+             INSERT INTO rules (title,kind,start,frame_ids,names,themes,priority)
+                VALUES ('Group photo','once','2026-06-24','[\"left\"]','[\"Ana\"]','[]',1);",
+        )?;
+        let slots = [("left".into(), at(SLOT)?), ("right".into(), at(SLOT)?)];
+        let portrait = plan(&db, &slots)?;
+        assert_eq!(portrait["left"].photo_id.as_deref(), Some("group"));
+        assert_eq!(portrait["right"].photo_id.as_deref(), Some("pip"));
+        let cached = plan(&db, &slots[1..])?;
+        assert_eq!(cached["right"].photo_id.as_deref(), Some("pip"));
+
+        db.execute(
+            "UPDATE frames SET orientation='landscape' WHERE id='left'",
+            [],
+        )?;
+        let landscape = plan(&db, &slots)?;
+        assert_eq!(landscape["left"].photo_id.as_deref(), Some("group"));
+        assert_eq!(landscape["right"].photo_id.as_deref(), Some("rui"));
+
+        // Pip is still a valid match for a calendar rule even when cropped out.
+        db.execute_batch(
+            "UPDATE frames SET orientation='portrait' WHERE id='left';
+             UPDATE rules SET names='[\"Pip\"]';
+             UPDATE photos SET excluded=1 WHERE id='pip';",
+        )?;
+        let named = plan(&db, &slots)?;
+        assert_eq!(named["left"].photo_id.as_deref(), Some("group"));
+        assert!(named["left"].reason.contains("You tagged Pip"));
+        Ok(())
+    }
+
+    #[test]
     fn repeat_explanation_distinguishes_offers_from_confirmed_displays() -> TestResult {
         let db = catalog()?;
         let slots = [("hall".into(), at(SLOT)?)];
@@ -1016,17 +1302,30 @@ mod tests {
 
     #[test]
     fn rotation_reaches_photos_beyond_the_recent_window() -> TestResult {
-        let db = catalog()?;
-        for n in 0..16 {
-            photo(&db, &format!("photo-{n}"), None, &[], None)?;
-        }
-        let mut seen = std::collections::BTreeSet::new();
-        for day in 1..=16 {
-            let slot = format!("2026-06-{day:02}T08:00:00Z");
-            let picks = plan(&db, &[("hall".into(), at(&slot)?)])?;
-            let id = picks["hall"].photo_id.as_deref().ok_or("no pick")?;
-            assert!(seen.insert(id.to_owned()), "repeated {id} on day {day}");
-            delivery(&db, "hall", id, &slot, Some(true))?;
+        for named_portraits in [false, true] {
+            let db = catalog()?;
+            for n in 0..16 {
+                let id = format!("photo-{n}");
+                let name = (named_portraits && n < 15).then_some(id.as_str());
+                photo(&db, &id, None, &[], name)?;
+            }
+            if named_portraits {
+                db.execute_batch(
+                    "UPDATE regions SET x=0,y=0,w=1,h=1 WHERE photo_id<>'photo-15';
+                     DELETE FROM regions WHERE photo_id='photo-15';",
+                )?;
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for day in 1..=16 {
+                let slot = format!("2026-06-{day:02}T08:00:00Z");
+                let picks = plan(&db, &[("hall".into(), at(&slot)?)])?;
+                let id = picks["hall"].photo_id.as_deref().ok_or("no pick")?;
+                assert!(
+                    seen.insert(id.to_owned()),
+                    "repeated {id} on day {day} with named portraits: {named_portraits}"
+                );
+                delivery(&db, "hall", id, &slot, Some(true))?;
+            }
         }
         Ok(())
     }

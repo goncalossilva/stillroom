@@ -31,11 +31,11 @@ pub(crate) struct CropSubject {
     pub(crate) confirmed: bool,
 }
 
-pub(crate) fn cover_crop(
+pub(crate) fn cover_crop<'a>(
     (source_width, source_height): (u32, u32),
     (width, height): (u32, u32),
     orientation: &str,
-    subjects: &[CropSubject],
+    subjects: impl IntoIterator<Item = &'a CropSubject>,
 ) -> Result<CropRect, String> {
     let (width, height, _) = layout(width, height, orientation)?;
     if source_width == 0 || source_height == 0 {
@@ -162,9 +162,13 @@ fn layout(width: u32, height: u32, orientation: &str) -> Result<(u32, u32, bool)
     }
 }
 
-fn subject_offset(length: f64, subjects: &[CropSubject], axis: impl Fn((f64, f64)) -> f64) -> f64 {
+fn subject_offset<'a>(
+    length: f64,
+    subjects: impl IntoIterator<Item = &'a CropSubject>,
+    axis: impl Fn((f64, f64)) -> f64,
+) -> f64 {
     let spans: Vec<_> = subjects
-        .iter()
+        .into_iter()
         .filter_map(|s| {
             let CropRect { x, y, w, h } = s.rect;
             if ![x, y, w, h].into_iter().all(f64::is_finite) {
