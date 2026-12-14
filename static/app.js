@@ -1090,7 +1090,8 @@ async function openPhotoById(id, index, region) {
     openPhoto(photo);
   } catch (error) {
     if (modal.open && body.isConnected) {
-      body.innerHTML = `<div class="stack"><p class="alert" role="alert">${html(error.message)}</p><div>${button('Try again', 'photo-open', { id })}</div></div>`;
+      body.innerHTML = `<div class="stack"><p class="alert" role="alert">${html(error.message)}</p><div>${button('Try again', 'retry-photo-details')}</div></div>`;
+      $('button', body).onclick = () => openPhotoById(id, index, region);
     }
   }
 }
