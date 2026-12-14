@@ -118,7 +118,7 @@ function watchUpdates() {
   let stream, latest, retry;
   let syncing = false;
   const behind = () => latest && (latest.library > data.library_revision || latest.frames > data.frame_revision);
-  const busy = () => updating || photoUpload?.busy || modal.open || $('.matches input:checked, .pick-help [role="tooltip"]:not([hidden])', workspace);
+  const busy = () => updating || photoUpload?.busy || modal.open || $('.single-selection, .matches input:checked, .pick-help [role="tooltip"]:not([hidden])', workspace);
 
   async function sync() {
     clearTimeout(retry);

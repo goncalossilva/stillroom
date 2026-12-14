@@ -8,6 +8,7 @@ use super::{ID_LIMIT, NAME_LIMIT, reject_name, rows, save_label, text};
 use crate::engine::StoreResult;
 
 mod matches;
+mod naming;
 mod review;
 pub use review::recommendations;
 
@@ -96,8 +97,10 @@ fn appearance(row: &Row<'_>) -> rusqlite::Result<Value> {
 
 pub fn edit(c: &Connection, input: &Value) -> StoreResult<()> {
     let op = text(input, "op", 16)?;
-    if op == "review" {
-        return review::edit(c, input);
+    match op {
+        "assign" => return naming::edit(c, input),
+        "review" => return review::edit(c, input),
+        _ => {}
     }
     let key = text(input, "key", ID_LIMIT)?;
     let group = Group::load(c, key)?;

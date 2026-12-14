@@ -121,6 +121,138 @@ fn subject_review_batch_saves_independent_decisions_or_changes_nothing() -> Test
 }
 
 #[test]
+fn assign_single_appearances_preserves_unselected_labels_and_review_state() -> Test {
+    let dir = tempdir()?;
+    let db = dir.path().join("db");
+    init(&db)?;
+    let c = connect(&db)?;
+    c.execute_batch(
+        "INSERT INTO photos(id,width,height,thumb,source)
+         SELECT value,100,100,'','' FROM json_each('[\"a\",\"b\",\"c\",\"d\",\"e\",\"f\",\"cat\"]');
+         UPDATE photos SET excluded=1 WHERE id='b';
+         INSERT INTO regions(id,photo_id,kind,x,y,w,h,embedding)
+         SELECT id,CASE WHEN id='e' THEN 'a' ELSE id END,
+                CASE WHEN id='cat' THEN 'cat' ELSE 'person' END,
+                0,0,.2,.3,CASE WHEN id<>'b' THEN x'01' END FROM photos;
+         UPDATE regions SET cluster_id='auto:only',w=.25 WHERE id='a';
+         UPDATE regions SET w=.4 WHERE id='c';
+         UPDATE regions SET suggested_name='Ana' WHERE id='e';
+         UPDATE regions SET cluster_id='auto:other',suggested_name='Unsupported' WHERE id='f';
+         INSERT INTO labels VALUES ('c','Ana'),('d','ANA'),('cat','Ana');
+         INSERT INTO rejections VALUES ('a','Ana');
+         INSERT INTO subject_separations VALUES ('a','earlier',0),('c','earlier',1);
+         INSERT INTO subject_matches VALUES ('a',1,1),('f',1,1);",
+    )?;
+    let gallery = subjects::list(&c)?;
+    let gallery = gallery.as_array().ok_or("expected groups")?;
+    let group = |id| {
+        gallery
+            .iter()
+            .find(|g| g["cover"]["id"] == id)
+            .ok_or("missing group")
+    };
+    assert_eq!(group("a")?["count"], 1);
+    assert_eq!(group("a")?["key"], "person:auto:only");
+    assert_eq!(group("b")?["cover"]["excluded"], true);
+    assert_eq!(group("b")?["cover"]["recognizable"], false);
+    assert_eq!(group("c")?["suggestions"], 1);
+    let assign = json!({"op":"assign", "ids":["a","b"], "target":group("c")?["key"],
+        "boxes":[[0,0,0.25,0.3],[0,0,0.2,0.30000000000000004]],
+        "target_ids":["d","c"], "name":"Not a new name"});
+    for (field, value) in [
+        ("ids", json!(["a", "e"])),             // A suggestion is not a source.
+        ("target_ids", json!(["c", "d", "e"])), // Nor a confirmed target member.
+        ("ids", json!(["b", "a"])),             // Crops are positional.
+    ] {
+        let mut invalid = assign.clone();
+        invalid[field] = value;
+        assert_eq!(edit_subject(&db, &invalid), Err(subjects::CHANGED.into()));
+    }
+    edit_subject(&db, &assign)?;
+    let labels: String = c.query_row(
+        "SELECT json_group_object(region_id,name) FROM labels",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&labels)?,
+        json!({"a":"Ana", "b":"Ana", "c":"Ana", "d":"ANA", "cat":"Ana"})
+    );
+    assert!(c.query_row(
+        "SELECT
+          (SELECT cluster_id IS NULL FROM regions WHERE id='a')
+          AND (SELECT suggested_name='Ana' FROM regions WHERE id='e')
+          AND (SELECT cluster_id='auto:other' AND suggested_name='Unsupported' FROM regions WHERE id='f')
+          AND EXISTS(SELECT 1 FROM rejections WHERE region_id='a' AND name='Ana')
+          AND (SELECT count(*)=2 FROM subject_separations WHERE decision='earlier')
+          AND NOT EXISTS(SELECT 1 FROM subject_matches)",
+        [], |r| r.get::<_, bool>(0),
+    )?);
+    assert_eq!(edit_subject(&db, &assign), Err(subjects::CHANGED.into()));
+    Ok(())
+}
+
+#[test]
+fn assign_rejects_stale_membership_duplicates_and_photo_conflicts_without_writing() -> Test {
+    let dir = tempdir()?;
+    let db = dir.path().join("db");
+    init(&db)?;
+    let c = connect(&db)?;
+    c.execute_batch(
+        "INSERT INTO photos(id,width,height,thumb,source)
+         SELECT value,100,100,'','' FROM json_each('[\"a\",\"b\",\"c\",\"d\",\"cat\",\"group\",\"hidden\"]');
+         UPDATE photos SET available=0 WHERE id='hidden';
+         INSERT INTO regions(id,photo_id,kind,x,y,w,h)
+         SELECT id,id,CASE WHEN id='cat' THEN 'cat' ELSE 'person' END,0,0,.2,.3 FROM photos;
+         UPDATE regions SET cluster_id='auto:group' WHERE id='group';
+         INSERT INTO regions(id,photo_id,kind,x,y,w,h,cluster_id) VALUES
+             ('other','group','person',0,0,.1,.2,'auto:group'),
+             ('same-a','a','person',0,0,.2,.3,NULL),
+             ('same-c','c','person',0,0,.2,.3,NULL);
+         INSERT INTO labels VALUES ('c','Ana'),('d','Bea');",
+    )?;
+    let assign = json!({"op":"assign", "ids":["a","b"], "target":"person:name:ana", "target_ids":["c"],
+        "boxes":[[0,0,0.2,0.3],[0,0,0.2,0.3]]});
+    for (field, value) in [
+        ("ids", json!(["a", "a"])),
+        ("ids", json!(["a", "cat"])),
+        ("ids", json!(["a", "c"])),
+        ("ids", json!(["a", "hidden"])),
+        ("ids", json!(["a", "group"])), // Group cover, but two appearances in one photo.
+        ("ids", json!(["a", "same-a"])),
+        ("ids", json!(["a", "same-c"])),
+        ("target", json!("person:name:bea")),
+        ("target_ids", json!(["c", "c"])),
+        ("target_ids", json!(["c", "d"])),
+    ] {
+        let mut invalid = assign.clone();
+        invalid[field] = value;
+        assert_eq!(
+            edit_subject(&db, &invalid),
+            Err(subjects::CHANGED.into()),
+            "{invalid}"
+        );
+    }
+    let mut unnamed = assign.clone();
+    unnamed["target"] = json!("person:single:b");
+    unnamed["target_ids"] = json!(["b"]);
+    assert_eq!(edit_subject(&db, &unnamed), Err(subjects::CHANGED.into()));
+
+    // A worker retry can turn the same singleton body region into a face box.
+    c.execute(
+        "UPDATE regions SET x=.25, w=.1, h=.1, embedding=x'02' WHERE id='b'",
+        [],
+    )?;
+    assert_eq!(edit_subject(&db, &assign), Err(subjects::CHANGED.into()));
+    c.execute("UPDATE regions SET x=0, w=.2, h=.3 WHERE id='b'", [])?;
+
+    c.execute("UPDATE labels SET name='Ana' WHERE region_id='d'", [])?;
+    assert_eq!(edit_subject(&db, &assign), Err(subjects::CHANGED.into()));
+    assert!(c.query_row("SELECT count(*)=2 FROM labels", [], |r| r.get::<_, bool>(0))?);
+    Ok(())
+}
+
+#[test]
 fn default_refresh_time_applies_only_to_new_catalogs() -> Test {
     let dir = tempdir()?;
     let db = dir.path().join("db");

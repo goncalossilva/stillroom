@@ -73,6 +73,8 @@ function showSubjectGallery(root, groups) {
   </section>` : ''}${subjectGallery(groups)}`;
   const singles = $('details', root);
   if (singles && expanded != null) singles.open = expanded;
+  const select = $('[data-action="singles-select"]', root);
+  if (select) select.onclick = () => selectSingles(root, groups);
   if (!pairs.length) return;
 
   const card = $('.recommended-merge', root);
@@ -282,10 +284,121 @@ function subjectGallery(groups, picking = false, matches = []) {
         ? `<button type="button" class="subject" data-merge="${html(group.cover.id)}">${portrait}</button>`
         : `<a class="subject" href="${subjectUrl(group.cover.id)}">${portrait}</a>`;
     }).join('')}</div>`;
-    return collapsible
-      ? `<details ${items.length === groups.length ? 'open' : ''}><summary>${title} (${items.length})</summary>${grid}</details>`
-      : `<section><h2>${title}</h2>${grid}</section>`;
+    if (!collapsible) return `<section><h2>${title}</h2>${grid}</section>`;
+    const list = `<details ${items.length === groups.length ? 'open' : ''}><summary>${title} (${items.length})</summary>${grid}</details>`;
+    const canAssign = !picking && groups.some(g => g.name && items.some(item => item.kind === g.kind));
+    return canAssign ? `<section class="singles">${button('Select', 'singles-select', { plain: true })}${list}</section>` : list;
   }).join('');
+}
+
+function selectSingles(root, groups, previous = []) {
+  const section = $('.singles', root);
+  const select = $('[data-action="singles-select"]', section);
+  const list = $('details', section);
+  const names = groups.filter(g => g.name).sort((a, b) => a.name.localeCompare(b.name));
+  const kinds = new Set(names.map(g => g.kind));
+  const singles = groups.filter(g => !g.name && g.count === 1 && kinds.has(g.kind));
+  list.open = true;
+  list.hidden = select.hidden = true;
+  const picker = document.createElement('div');
+  picker.className = 'single-selection';
+  picker.innerHTML = `<div class="photo-toolbar spread"><span role="status" class="muted"></span>
+    <div class="actions">${button('Cancel', 'singles-cancel', { plain: true })}
+      ${button('Assign name', 'singles-assign', { primary: true, compact: true })}</div></div>
+    <div class="subject-grid">${singles.map(({ cover, kind }, i) => `<div class="photo-tile photo-choice">
+      ${reviewPortrait(cover)}<input type="checkbox" aria-label="Select ${kindLabel(kind).toLowerCase()} ${i + 1}" value="${html(cover.id)}">
+      <span class="photo-checkbox" aria-hidden="true">${icon('check')}</span></div>`).join('')}</div>`;
+  section.append(picker);
+  const boxes = [...picker.querySelectorAll('input')];
+  const assign = $('[data-action="singles-assign"]', picker);
+  const selected = () => singles.filter((_, i) => boxes[i].checked);
+  const sync = () => {
+    const choices = selected();
+    const photos = new Set(choices.map(g => g.cover.photo_id));
+    for (const [i, { kind, cover }] of singles.entries()) {
+      boxes[i].disabled = choices.length > 0 && !boxes[i].checked &&
+        (choices[0].kind !== kind || photos.has(cover.photo_id) || choices.length >= 1000);
+    }
+    $('[role="status"]', picker).textContent = choices.length ? `${choices.length} selected` : 'Choose one subject';
+    assign.disabled = !choices.length;
+  };
+  // A retry can move a body crop to a face without changing the appearance ID.
+  const reviewed = new Set(previous.map(g => JSON.stringify(g.cover)));
+  boxes.forEach((box, i) => { box.checked = reviewed.has(JSON.stringify(singles[i].cover)); });
+  picker.onchange = sync;
+  $('[data-action="singles-cancel"]', picker).onclick = () => {
+    picker.remove();
+    list.hidden = select.hidden = false;
+    select.focus();
+  };
+  assign.onclick = () => {
+    assign.focus({ preventScroll: true });
+    const choices = selected();
+    assignName(root, choices, names.filter(g => g.kind === choices[0].kind), conflicts => {
+      for (const box of boxes) if (conflicts.has(box.value)) box.checked = false;
+      sync();
+      modal.close();
+    });
+  };
+  sync();
+  if (!previous.length) {
+    picker.scrollIntoView({ block: 'start' });
+    boxes[0].focus({ preventScroll: true });
+  }
+}
+
+function assignName(root, choices, names, deselect) {
+  const covers = choices.map(g => g.cover);
+  dialog(`Name ${appearances(covers.length)}`, `<form class="stack assign-name">
+    <label>Existing name<select name="target" required>
+      <option value="">Choose a name</option>${names.map((g, i) => `<option value="${i}">${html(g.name)}</option>`).join('')}
+    </select></label>
+    <div class="merge-review">${covers.map(reviewPortrait).join('')}</div>
+    ${formEnd('Assign name')}</form>`);
+  const form = $('.dialog-body form', modal);
+  const target = field(form, 'target');
+  target.focus();
+  const portraits = $('.merge-review', form);
+  target.onchange = () => {
+    formError(form);
+    for (const tile of portraits.children) tile.classList.remove('conflict');
+  };
+  bindForm(form, async () => {
+    const group = names[target.value];
+    target.disabled = true;
+    try {
+      const detail = await api(`subjects/${encodeURIComponent(group.cover.id)}`);
+      if (!modal.open || !form.isConnected) return;
+      if (detail.key === group.key && detail.members.length === group.count) {
+        const photos = new Set(detail.members.map(r => r.photo_id));
+        const conflicts = covers.filter(r => photos.has(r.photo_id));
+        if (conflicts.length) {
+          covers.forEach((r, i) => portraits.children[i].classList.toggle('conflict', photos.has(r.photo_id)));
+          $('.conflict', portraits).scrollIntoView({ block: 'nearest' });
+          formError(form, `${group.name} is already named in ${photoCount(conflicts.length)}. `);
+          const error = $('.form-error', form);
+          error.insertAdjacentHTML('beforeend', button('Deselect marked', 'singles-deselect', { plain: true }));
+          $('button', error).onclick = () => deselect(new Set(appearanceIds(conflicts)));
+          return;
+        }
+        await saveSubjects({
+          op: 'assign', ids: appearanceIds(covers), boxes: covers.map(r => [r.x, r.y, r.w, r.h]),
+          target: group.key, target_ids: appearanceIds(detail.members),
+        }, `Name assigned to ${appearances(covers.length)}.`);
+        return;
+      }
+    } catch (error) {
+      if (error.status !== 409 && error.status !== 404) throw error;
+    } finally {
+      target.disabled = false;
+    }
+    const current = await fetchSubjects();
+    if (!root.isConnected || !modal.open || !form.isConnected) return;
+    showSubjects(root, current);
+    if ($('.singles', root)) selectSingles(root, current.groups, choices);
+    modal.close();
+    flash('Appearances changed. Nothing was saved. Check your selection.', true);
+  });
 }
 
 function reviewPortrait(region) {
@@ -293,7 +406,7 @@ function reviewPortrait(region) {
   const capture = region.captured_at?.match(/^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2})|$)/);
   if (!capture) return portraitImage(region);
   const [, date, clock] = capture;
-  return portraitImage(region, `<time class="photo-caption capture-stamp" datetime="${html(region.captured_at)}">${date}${clock ? ` ${clock}` : ''}</time>`);
+  return portraitImage(region, `<time class="photo-caption capture-stamp" datetime="${html(region.captured_at)}">${date}${clock ? `<span> ${clock}</span>` : ''}</time>`);
 }
 
 function portraitImage(r, caption = '') {
@@ -473,7 +586,14 @@ function saveSubjects(command, message, follow) {
       await readState();
       if (pageHash() !== routeBefore) return;
       if (follow && pageHash() !== subjectUrl(follow)) location.hash = subjectUrl(follow);
-      else render();
+      else if (command.op === 'assign') {
+        const root = $('.subjects', workspace);
+        const subjects = await fetchSubjects();
+        if (root?.isConnected) {
+          updateLibraryDetail();
+          showSubjects(root, subjects);
+        }
+      } else render();
       flash(message);
     } catch (error) {
       flash(`${message} Could not reload the library: ${error.message}`, true);

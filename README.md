@@ -50,6 +50,8 @@ In **Subjects**, review possible matches between unnamed groups. When available,
 
 When you open an unnamed person and choose **Merge**, **Likely matches** shows up to three candidates first, including named people when there’s enough evidence. You can still pick someone else. Naming a group confirms all its appearances. Renaming a subject also updates calendar rules.
 
+To name several **Single appearances** at once, choose **Select** beside the heading. Pick the same person or cat in different photos, choose **Assign name**, then review the crops and confirm an existing name. To add a new name, open one appearance first.
+
 Stillroom can suggest a name after you confirm it in at least two different photos with a clear face or usable cat crop. Drawn boxes and excluded photos don’t count toward those examples. Open the subject to confirm or reject suggested matches together.
 
 [Deployment and backups](DEPLOYMENT.md) · [Models and indexing](worker/README.md) · [Frame simulator](tests/frame_simulator/README.md)
