@@ -23,7 +23,7 @@ from .models import MODEL_DIR
 from .subjects import Group, identity_groups, possible_merges
 
 ASCII_LOWER = str.maketrans(ascii_uppercase, ascii_lowercase)
-NAME_FLOORS = {PERSON_MODEL: 0.60, CAT_MODEL: 0.80}
+NAME_FLOORS = {PERSON_MODEL: 0.52, CAT_MODEL: 0.80}
 
 
 def run(data: Path, *, model_dir: Path = MODEL_DIR) -> None:
@@ -329,8 +329,8 @@ def candidate(
 
 # Unnamed identity floors: seeding a core, joining it, and proposing merges for review.
 IDENTITIES = (
-    ("person", PERSON_MODEL, 128, (0.70, 0.58, 0.56)),
-    ("cat", CAT_MODEL, 512, (0.90, 0.80, 0.80)),
+    ("person", PERSON_MODEL, 128, (0.70, 0.58, 0.48)),
+    ("cat", CAT_MODEL, 512, (0.90, 0.80, 0.50)),
 )
 SubjectRow = tuple[str, str, bytes, str | None]
 

@@ -46,6 +46,33 @@ class ReviewTest(unittest.TestCase):
             candidate([("a", "Ána", vector), ("b", "ána", vector)], CAT_MODEL, "c", vector)
         )
 
+    def test_cat_pair_is_review_only_and_never_uses_a_same_photo_neighbor(self) -> None:
+        db = self.enterContext(closing(sqlite3.connect(":memory:")))
+        test_catalog(db)
+        vectors = np.zeros((3, 512), dtype="<f4")
+        angles = np.deg2rad([0, -55, 58])
+        vectors[:, 0], vectors[:, 1] = np.cos(angles), np.sin(angles)
+        with db:
+            db.executemany(
+                "INSERT INTO photos(id,width,height,source,thumb) VALUES(?,200,100,'','')",
+                [(pid,) for pid in "12"],
+            )
+            db.executemany(
+                """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,embedding)
+                   VALUES(?,?,'cat',0,0,1,1,?,?)""",
+                [
+                    (rid, pid, CAT_MODEL, vector.tobytes())
+                    for rid, pid, vector in zip("abc", "112", vectors, strict=True)
+                ],
+            )
+        cluster_subjects(db)
+        self.assertEqual(
+            dict(db.execute("SELECT region_id,pair FROM subject_matches")), {"a": 1, "c": 1}
+        )
+        self.assertIsNone(
+            db.execute("SELECT 1 FROM regions WHERE cluster_id IS NOT NULL").fetchone()
+        )
+
     def test_reanalysis_preserves_reviewed_regions_and_rejections(self) -> None:
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)
@@ -184,9 +211,8 @@ class ReviewTest(unittest.TestCase):
         db = self.enterContext(closing(sqlite3.connect(":memory:")))
         test_catalog(db)
         with db:
-            # a/b form the core. c's weaker match to b (~0.588) can expand it but
-            # cannot suggest a name. d matches a and c but not b; c cannot recruit
-            # it. e is tied with c in the same photo, so neither joins at first.
+            # a/b form the core. c matches b at ~0.588. d matches a and c but not b;
+            # c cannot recruit it. e ties with c in the same photo, so neither joins.
             db.executemany(
                 "INSERT INTO photos(id,width,height,source,thumb) VALUES(?,200,100,'','')",
                 [(pid,) for pid in "1234"],
@@ -231,12 +257,8 @@ class ReviewTest(unittest.TestCase):
             db.execute("INSERT INTO labels VALUES('a','Rose'),('b','Rose')")
         suggestions(db)
         labels = dict(db.execute("SELECT id,suggested_name FROM regions"))
-        self.assertIsNone(labels["c"])
-        self.assertIsNone(labels["d"])
-        with db:
-            db.execute("UPDATE regions SET embedding=? WHERE id='c'", (vectors[0].tobytes(),))
-        suggestions(db)
-        self.assertEqual(dict(db.execute("SELECT id,suggested_name FROM regions"))["c"], "Rose")
+        self.assertEqual(labels["c"], "Rose")
+        self.assertIsNone(labels["d"])  # Prior separation still vetoes two supporting photos.
 
 
 class ConcurrentEditsTest(unittest.TestCase):

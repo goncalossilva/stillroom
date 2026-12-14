@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use super::{MEMBERS, rows};
 use crate::selection::embedding;
 
-// The worker's SFace model, merge review floor and name safeguards (worker/index.py).
+// The manual picker uses the worker's SFace vectors but has its own review thresholds.
 type Face = [f32; 128];
 const REVIEW_FLOOR: f32 = 0.56;
 const NAME_FLOOR: f32 = 0.60;
