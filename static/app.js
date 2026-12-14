@@ -17,6 +17,7 @@ let updating;
 let noticeTimer;
 let wakeTimer;
 let dialogTrigger;
+let dialogHash;
 let photoUpload;
 let photoSelection;
 let deletingPhotos = false;
@@ -93,6 +94,7 @@ async function start() {
   const focus = document.activeElement === retry;
   render();
   if (focus) workspace.focus();
+  openLinkedDialog();
   watchUpdates();
 }
 
@@ -102,7 +104,7 @@ function startupSkeleton() {
     <article><div class="frame-screen"></div><div class="skeleton-copy"></div></article></div>`;
   const rows = `<div class="calendar">${'<div class="rule-card"><div class="skeleton-copy"></div></div>'.repeat(3)}</div>`;
   if (main === 'calendar') return rows;
-  const subjectId = sub === 'subjects' && location.hash.split('/')[2];
+  const subjectId = sub === 'subjects' && pageHash().split('/')[2];
   const tabs = `<div class="subnav">${'<span class="skeleton-line"></span>'.repeat(3)}</div>`;
   const content = sub === 'subjects' ? `<div class="subjects">${subjectsSkeleton(subjectId)}</div>`
     : sub === 'themes' ? rows
@@ -176,8 +178,13 @@ function watchUpdates() {
   connect();
 }
 
+// Dialog parameters belong to the fragment, never to the server's request URL.
+function pageHash(hash = location.hash) {
+  return hash.split('?')[0] || '#frames';
+}
+
 function route() {
-  const [main, sub] = location.hash.slice(1).split('/');
+  const [main, sub] = pageHash().slice(1).split('/');
   return routes.has(main) ? { main, sub } : { main: 'frames' };
 }
 
@@ -430,6 +437,7 @@ function frameHistory(frame) {
 }
 
 function openFrame(frame) {
+  linkDialog({ frame: frame.link_id });
   dialog(frame.name, `<div class="stack">
     <div><div class="spread frame-modal-tools"><p class="caption">${html(frame.orientation || 'Canvas')}</p><div class="actions">${button('Sync now', 'frame-sync', { id: frame.id, plain: true })}${button('Edit frame', 'frame-edit', { id: frame.id, plain: true })}</div></div>
     <p class="frame-action-status help" data-frame-sync-status role="status"></p></div>
@@ -440,6 +448,7 @@ function openFrame(frame) {
 
 function frameEditor(frame, candidate) {
   const existing = Boolean(frame);
+  linkDialog(existing ? { 'edit-frame': frame.link_id } : 'add-by-ip');
   dialog(existing ? 'Edit frame' : 'Add frame', `<form class="stack">
     ${existing ? '' : '<p class="help">Keep the frame awake and on this network. Registration replaces its current schedule.</p>'}
     <label>IP address<input name="host" autocomplete="off" required placeholder="192.168.1.42" value="${html(frame?.host ?? candidate?.host)}"></label>
@@ -525,8 +534,11 @@ async function runFrameAction(control, op, fields, { pending, success, failure, 
   report(status.text, status.failed);
 }
 
-async function discoverFrames() {
+async function discoverFrames(search = true) {
+  linkDialog('add-frame');
   const manual = button('Add by IP', 'frame-add', { icon: 'plus' });
+  // Following a shared link must not start a network search.
+  if (!search) return dialog('Add frame', `<div class="actions">${button('Search for frames', 'discover')}${manual}</div>`);
   dialog('Add frame', `<div class="stack"><p role="status">Looking for awake frames on your network…</p><div class="actions">${manual}</div></div>`);
   const loadingBody = $('.dialog-body', modal);
   try {
@@ -547,7 +559,7 @@ function renderLibrary(sub) {
   const view = sub === 'themes' || sub === 'subjects' ? sub : 'photos';
   const tabs = { photos: 'All photos', subjects: 'Subjects', themes: 'Themes' };
   const nav = Object.entries(tabs).map(([name, label]) => `<a href="#library${name === 'photos' ? '' : `/${name}`}"${name === view ? ' aria-current="page"' : ''}>${label}</a>`).join('');
-  const subjectId = view === 'subjects' && location.hash.split('/')[2];
+  const subjectId = view === 'subjects' && pageHash().split('/')[2];
   const content = view === 'subjects' ? `<div class="subjects">${subjectsSkeleton(subjectId)}</div>`
     : view === 'themes' ? renderThemes() : renderPhotos();
   if (subjectId) return content;
@@ -1038,6 +1050,7 @@ function showCrop(canvas, photoId, region) {
 }
 
 function themeEditor(theme) {
+  linkDialog({ theme: theme?.id ?? 'new' });
   dialog(theme ? 'Edit theme' : 'New theme', `<form class="stack">
     <label>Name<input name="name" required maxlength="120" value="${html(theme?.name)}" placeholder="São João do Porto"></label>
     <label>Description<textarea name="description" rows="3" required maxlength="1000" placeholder="Glowing paper balloons over Porto at night, street parties and martelinhos">${html(theme?.description)}</textarea></label>
@@ -1055,8 +1068,9 @@ function captureDate(photo) {
   return formatDate(photo.captured_at?.slice(0, 10));
 }
 
-async function openPhotoById(id, index) {
+async function openPhotoById(id, index, region) {
   if (id == null) return;
+  linkDialog(region ? { photo: id, region } : { photo: id });
   if (modal.open && String(activePhoto?.id) === id) return openPhoto(activePhoto);
   const offset = photoPage(index);
   const tile = photoCatalog.pages.get(offset)?.[index - offset];
@@ -1067,7 +1081,13 @@ async function openPhotoById(id, index) {
   const body = $('.dialog-body', modal);
   try {
     const photo = await readPhoto(id);
-    if (modal.open && body.isConnected) openPhoto(photo);
+    if (!modal.open || !body.isConnected) return;
+    if (region) {
+      const target = itemById(photo.regions, region);
+      if (target || region === 'new') return regionEditor(photo, target);
+      flash('This region is no longer available.');
+    }
+    openPhoto(photo);
   } catch (error) {
     if (modal.open && body.isConnected) {
       body.innerHTML = `<div class="stack"><p class="alert" role="alert">${html(error.message)}</p><div>${button('Try again', 'photo-open', { id })}</div></div>`;
@@ -1082,6 +1102,7 @@ async function readPhoto(id) {
 }
 
 function openPhoto(photo, focusAction, focusId) {
+  linkDialog({ photo: photo.id });
   activePhoto = photo;
   const regions = photo.regions || [];
   const themes = data.themes || [];
@@ -1103,6 +1124,7 @@ function openPhoto(photo, focusAction, focusId) {
   const board = $('.region-board', modal);
   const image = $('img', board);
   const broken = () => {
+    if (!board.isConnected) return;
     board.closest('.region-stage').hidden = true;
     $('.image-unavailable', modal).hidden = false;
     $('[data-action="region-draw"]', modal).disabled = true;
@@ -1155,6 +1177,8 @@ function photoError(error) {
 }
 
 function regionEditor(photo, region) {
+  linkDialog({ photo: photo.id, region: region?.id ?? 'new' });
+  activePhoto = photo;
   if (region) {
     const hint = recognitionHint(region, photo.excluded);
     dialog('Label this region', `<form class="stack"><p class="help">${hint ? `${hint} The name will apply to this photo only.` : 'Confirm the same name in two different photos to get suggestions in Subjects.'}</p><canvas class="label-crop" width="240" height="180" role="img" aria-label="Region being labeled"></canvas>${nameInput(region.label || region.suggested_name)}${formEnd('Save label', photo.id)}</form>`);
@@ -1312,6 +1336,7 @@ function describeDates(rule) {
 }
 
 function ruleEditor(rule) {
+  linkDialog({ date: rule?.id ?? 'new' });
   const ruleKind = rule?.kind || 'once';
   const subjectNames = new Set([...data.names, ...(rule?.names || [])]);
   const themeNames = new Set([...data.themes.map(theme => theme.name), ...(rule?.themes || [])]);
@@ -1410,6 +1435,42 @@ function setupTimes(container, times) {
 
 function readTimes(form) {
   return [...new Set(values(form, 'times'))].sort();
+}
+
+// One history entry per dialog, even when moving between its nested editors.
+// A pasted link has no parent entry, so dismiss it in place instead of leaving Stillroom.
+function linkDialog(params) {
+  const query = typeof params === 'string' ? params : new URLSearchParams(params);
+  dialogHash = `${pageHash()}?${query}`;
+  if (location.hash === dialogHash) return;
+  if (location.hash.includes('?')) history.replaceState(history.state, '', dialogHash);
+  else history.pushState({ dialog: true }, '', dialogHash);
+}
+
+function openLinkedDialog() {
+  const query = location.hash.split('?')[1];
+  if (!query || !data || modal.open) return;
+  const params = new URLSearchParams(query);
+  const { main, sub } = route();
+  if (main === 'frames' || main === 'preview') {
+    if (params.has('add-frame')) return discoverFrames(false);
+    if (params.has('add-by-ip')) return frameEditor();
+    const id = params.get('frame') ?? params.get('edit-frame');
+    const frame = data.frames.find(f => String(f.link_id) === id);
+    if (frame) return params.has('frame') ? openFrame(frame) : frameEditor(frame);
+  } else if (main === 'calendar') {
+    const id = params.get('date');
+    const rule = itemById(data.rules, id);
+    if (rule || id === 'new') return ruleEditor(rule);
+  } else if (sub === 'themes') {
+    const id = params.get('theme');
+    const theme = itemById(data.themes, id);
+    if (theme || id === 'new') return themeEditor(theme);
+  } else if (/^[a-f0-9]{64}$/.test(params.get('photo'))) {
+    return openPhotoById(params.get('photo'), undefined, params.get('region'));
+  } else if (sub === 'subjects' && openLinkedSubject(params)) return;
+  history.replaceState(null, '', pageHash());
+  flash('This link is no longer available.');
 }
 
 function dialog(title, content, wide = false) {
@@ -1689,6 +1750,11 @@ modal.addEventListener('cancel', event => {
 });
 modal.addEventListener('close', () => {
   if (modal.open) return;
+  if (dialogHash === location.hash) {
+    if (history.state?.dialog) history.back();
+    else history.replaceState(null, '', pageHash());
+  }
+  dialogHash = undefined;
   const trigger = dialogTrigger?.isConnected ? dialogTrigger : replacementControl(dialogTrigger);
   if (!trigger && dialogTrigger?.dataset.photoIndex != null && photoGrid) {
     photoGrid.focus(Number(dialogTrigger.dataset.photoIndex));
@@ -1700,12 +1766,16 @@ modal.addEventListener('close', () => {
 });
 window.addEventListener('scroll', () => photoGrid?.schedule(), { passive: true });
 window.addEventListener('resize', () => photoGrid?.schedule());
-window.addEventListener('hashchange', () => {
+window.addEventListener('hashchange', event => {
+  if (!data || event.newURL !== location.href) return;
   if (modal.open) modal.close();
-  if (!isPhotosView()) photoSelection = undefined;
-  window.scrollTo(0, 0);
-  render({ preservePhotos: false });
-  workspace.focus({ preventScroll: true });
+  if (pageHash(new URL(event.oldURL).hash) !== pageHash()) {
+    if (!isPhotosView()) photoSelection = undefined;
+    window.scrollTo(0, 0);
+    render({ preservePhotos: false });
+    workspace.focus({ preventScroll: true });
+  }
+  openLinkedDialog();
 });
 
 start();

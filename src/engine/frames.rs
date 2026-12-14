@@ -12,9 +12,11 @@ use crate::timestamps::stamp;
 use crate::{catalog, device};
 
 pub(super) fn list(c: &Connection) -> StoreResult<Vec<Value>> {
+    // Registrations are updated in place. Link to the registration, not its serial,
+    // current IP address or position in the alphabetical list.
     let mut query = c.prepare(
         "SELECT f.id,f.name,f.host,f.orientation,f.width,f.height,f.battery,f.last_seen,f.next_wake,
-                p.photo_id,p.reason,f.version,f.snapshot IS NOT NULL
+                p.photo_id,p.reason,f.version,f.snapshot IS NOT NULL,f.rowid
          FROM frames f JOIN plans p ON p.frame_id=f.id ORDER BY f.name,f.id",
     )?;
     let mut history = c.prepare(
@@ -49,6 +51,7 @@ pub(super) fn list(c: &Connection) -> StoreResult<Vec<Value>> {
             "orientation": orientation, "width": width, "height": height,
             "battery": r.get::<_,Option<u8>>(6)?, "last_seen": r.get::<_,Option<String>>(7)?, "next_wake":r.get::<_,String>(8)?,
             "version": r.get::<_,Option<String>>(11)?, "snapshot": r.get::<_,bool>(12)?,
+            "link_id": r.get::<_,i64>(13)?,
             "preview": {"photo_id": photo, "reason": r.get::<_,String>(10)?, "crop": crop}, "history": history
         }));
     }

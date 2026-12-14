@@ -52,6 +52,29 @@ fn default_refresh_time_applies_only_to_new_catalogs() -> Test {
 }
 
 #[test]
+fn frame_links_follow_the_registration_when_rooms_are_reordered() -> Test {
+    let dir = tempdir()?;
+    let db = dir.path().join("db");
+    init(&db)?;
+    let slot = stamp(Timestamp::now());
+    register(&db, "Hall", &slot)?;
+    register(&db, "Den", &slot)?;
+    let before = state_page(&db, 0)?;
+    let link = &before["frames"][0]["link_id"];
+    assert!(link.is_number());
+    assert_ne!(link, &before["frames"][1]["link_id"]);
+    action(
+        &db,
+        ORIGIN,
+        &json!({"op":"frame_update", "id":"Den", "name":"Study", "orientation":"landscape"}),
+    )?;
+    let after = state_page(&db, 0)?;
+    assert_eq!(after["frames"][1]["name"], "Study");
+    assert_eq!(&after["frames"][1]["link_id"], link);
+    Ok(())
+}
+
+#[test]
 fn actual_pull_reuses_household_preview_and_render_then_records_feedback() -> Test {
     let dir = tempdir()?;
     let db = dir.path().join("db");

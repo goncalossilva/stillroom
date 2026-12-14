@@ -7,6 +7,12 @@ const appearances = count => `${count} ${count === 1 ? 'appearance' : 'appearanc
 const appearanceIds = list => list.map(region => region.id);
 // Background refreshes reuse the gallery root; revisiting Subjects gets a new one.
 const skippedRecommendations = new WeakMap();
+const subjectDialogs = new WeakMap();
+
+function openLinkedSubject(params) {
+  const root = $('.subjects', workspace);
+  return subjectDialogs.get(root)?.(params);
+}
 
 // Match the catalog’s SQLite NOCASE collation.
 function sameName(a, b) {
@@ -16,17 +22,20 @@ function sameName(a, b) {
 
 async function loadSubjects(root) {
   const loading = root.firstElementChild;
+  // Wait for this view's current members before resolving a shared review.
+  subjectDialogs.set(root, () => { root.dataset.openLink = 'true'; return true; });
   try {
     const subjects = await fetchSubjects();
-    if (loading.isConnected) showSubjects(root, subjects);
+    if (!loading.isConnected) return;
+    showSubjects(root, subjects);
   } catch (error) {
     if (!loading.isConnected) return;
-    root.innerHTML = empty('Could not open subjects', html(error.message), location.hash.split('/')[2] ? link('All subjects', '#library/subjects') : button('Try again', 'subjects-retry'));
+    root.innerHTML = empty('Could not open subjects', html(error.message), pageHash().split('/')[2] ? link('All subjects', '#library/subjects') : button('Try again', 'subjects-retry'));
   }
 }
 
 async function fetchSubjects() {
-  const id = location.hash.split('/')[2];
+  const id = pageHash().split('/')[2];
   const [groups, detail] = await Promise.all([api('subjects'), id && api(`subjects/${id}`)]);
   const group = detail && groups.find(g => g.key === detail.key);
   if (detail && group?.count !== detail.members.length) throw new Error('This group changed. Open it again from Subjects.');
@@ -34,12 +43,17 @@ async function fetchSubjects() {
 }
 
 function showSubjects(root, { groups, group, detail }) {
+  subjectDialogs.delete(root);
   if (!groups.length) {
     root.innerHTML = empty('No subjects yet', 'People and cats will appear here as photos are analyzed.', link('Go to photos', '#library', 'arrow'));
   } else if (detail) {
     showSubject(root, groups, group, detail);
   } else {
     showSubjectGallery(root, groups);
+  }
+  if (root.dataset.openLink) {
+    delete root.dataset.openLink;
+    openLinkedDialog();
   }
 }
 
@@ -71,6 +85,16 @@ function showSubjectGallery(root, groups) {
       <div class="recommended-portraits">${pair.map(group => `<div>${portraitImage(group.cover)}<p class="help">${appearances(group.count)}</p></div>`).join('')}</div>`;
   };
   showPair();
+  subjectDialogs.set(root, params => {
+    // Never open whichever pair happens to occupy an old recommendation's rank.
+    const op = params.has('separate') ? 'separate' : 'merge';
+    const selected = pairs.findIndex(([a, b]) => a.cover.id === params.get(op) && b.cover.id === params.get('with'));
+    if (selected < 0 || !card.isConnected) return false;
+    index = selected;
+    showPair();
+    reviewRecommendation(card, pairs[index], op);
+    return true;
+  });
   $('[data-action="recommended-skip"]', card).onclick = () => {
     if (pairs.length > 1) {
       index = (index + 1) % pairs.length;
@@ -108,6 +132,7 @@ function recommendedMerges(groups) {
 const matchQuestion = group => `Same ${kindLabel(group.kind).toLowerCase()}?`;
 
 async function reviewRecommendation(card, [group, target], op) {
+  linkDialog({ [op]: group.cover.id, with: target.cover.id });
   const title = matchQuestion(group);
   const separate = op === 'separate';
   function changed() {
@@ -229,11 +254,19 @@ function showSubject(root, groups, group, detail) {
       ${button(crops ? 'Show photos' : 'Show crops', 'subject-toggle', plain)}</div>${appearanceGrid(members, crops)}</section>`;
 
   const edit = (op, fields, message, follow) => saveSubject(group, op, { ids: appearanceIds(members), ...fields }, message, follow);
-  $('[data-action="subject-name"]', root).onclick = () => nameSubject(group, others, edit);
-  const merge = $('[data-action="subject-merge"]', root);
-  if (merge) merge.onclick = () => mergeSubject(group, others, edit, detail.likely_matches);
-  const split = $('[data-action="subject-split"]', root);
-  if (split) split.onclick = () => splitSubject(members, edit);
+  const name = () => nameSubject(group, others, edit);
+  const merge = target => mergeSubject(group, others, edit, detail.likely_matches, target);
+  const split = () => splitSubject(members, edit);
+  $('[data-action="subject-name"]', root).onclick = name;
+  if (others.length) $('[data-action="subject-merge"]', root).onclick = () => merge();
+  if (members.length > 1) $('[data-action="subject-split"]', root).onclick = split;
+  subjectDialogs.set(root, params => {
+    if (params.has('name')) name();
+    else if (params.has('split') && members.length > 1) split();
+    else if (params.has('merge') && others.length) merge(params.get('merge'));
+    else return false;
+    return true;
+  });
   const toggle = $('[data-action="subject-toggle"]', root);
   toggle.onclick = () => {
     crops = !crops;
@@ -275,6 +308,7 @@ function reviewMatches(section, edit) {
 }
 
 function nameSubject(group, others, edit) {
+  linkDialog('name');
   const impact = group.name ? 'This also updates calendar rules that use this name.' : `This confirms the name for ${appearances(group.count)}.`;
   dialog(group.name ? `Rename ${group.name}` : `Name this ${kindLabel(group.kind).toLowerCase()}`, `<form class="stack">
     <p>${impact}</p>${nameInput(group.name, others.map(g => g.name).filter(Boolean))}
@@ -289,16 +323,23 @@ function nameSubject(group, others, edit) {
   });
 }
 
-function mergeSubject(group, others, edit, matches) {
-  dialog(`Merge ${group.name || 'subject'} with…`, `<div class="subjects merge-picker">${subjectGallery(others, true, matches)}</div>`, true);
+function mergeSubject(group, others, edit, matches, linkedTarget) {
+  const target = others.find(g => g.cover.id === linkedTarget);
+  if (target) {
+    linkDialog({ merge: target.cover.id });
+    dialog('Merge subjects?', loadingSkeleton('Loading appearances…', 'stack', `<div class="merge-pair">${skeletonPortrait.repeat(2)}</div>`));
+    const body = $('.dialog-body', modal);
+    return run(null, () => confirmMerge(body, group, target, edit), error => {
+      if (modal.open && body.isConnected) body.innerHTML = `<p class="alert" role="alert">${html(error.message)}</p>`;
+    });
+  }
+  linkDialog('merge');
+  dialog(`Merge ${group.name || 'subject'} with…`, `<div class="subjects merge-picker">${formErrorMarkup()}${subjectGallery(others, true, matches)}</div>`, true);
   const picker = $('.merge-picker', modal);
+  if (linkedTarget) formError(picker, 'This match is no longer available.');
   picker.onclick = event => {
     const control = event.target.closest('[data-merge]');
-    if (!control) return;
-    const target = others.find(g => g.cover.id === control.dataset.merge);
-    run(control, () => confirmMerge(picker, group, target, edit), error => {
-      if (picker.isConnected) picker.textContent = error.message;
-    });
+    if (control) mergeSubject(group, others, edit, matches, control.dataset.merge);
   };
 }
 
@@ -306,6 +347,7 @@ async function confirmMerge(source, group, target, edit) {
   const detail = await api(`subjects/${encodeURIComponent(target.cover.id)}`);
   if (!source.isConnected || !modal.open) return;
   if (detail.key !== target.key || detail.members.length !== target.count) throw new Error('This group changed. Open it again from Subjects.');
+  linkDialog({ merge: target.cover.id });
   const name = target.name || group.name;
   const message = group.name && target.name ? `Merge ${html(group.name)} into ${html(name)} across photos and calendar rules.`
     : name ? `Confirm ${html(name)} for ${appearances(group.name ? target.count : group.count)}.` : 'Keep these appearances together as one unnamed subject.';
@@ -315,6 +357,7 @@ async function confirmMerge(source, group, target, edit) {
 }
 
 function splitSubject(members, edit) {
+  linkDialog('split');
   dialog('Split subject', `<form class="stack"><p>Select the appearances that belong together in a new, unnamed subject.</p>
     <div class="split-grid">${members.map((item, i) => `<label>${portraitImage(item)}<input type="checkbox" name="region" value="${html(item.id)}" aria-label="Select appearance ${i + 1}"></label>`).join('')}</div>
     ${formEnd('Split off')}</form>`, true);
@@ -334,13 +377,13 @@ function splitSubject(members, edit) {
 
 function saveSubject(group, op, fields, message, follow) {
   return updateWorkspace(async () => {
-    const routeBefore = location.hash;
+    const routeBefore = pageHash();
     const body = $('.dialog-body', modal);
     await api('subjects', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op, key: group.key, ...fields }) });
     try {
       await readState();
-      if (location.hash !== routeBefore) return;
-      if (follow && location.hash !== subjectUrl(follow)) location.hash = subjectUrl(follow);
+      if (pageHash() !== routeBefore) return;
+      if (follow && pageHash() !== subjectUrl(follow)) location.hash = subjectUrl(follow);
       else render();
       flash(message);
     } catch (error) {
