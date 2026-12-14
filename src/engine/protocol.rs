@@ -45,12 +45,21 @@ fn record_pull(
     let now = Timestamp::now();
     let mut c = connect(db)?;
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let (frame, scheduled, width, height, orientation): (String, String, u32, u32, String) = tx
+    let (frame, scheduled, width, height, orientation, smart_enhance) = tx
         .query_row(
-            "SELECT id,next_wake,width,height,orientation FROM frames
-         WHERE token=? AND (device_id IS NULL OR device_id=?)",
+            "SELECT id,next_wake,width,height,orientation,smart_enhance FROM frames
+             WHERE token=? AND (device_id IS NULL OR device_id=?)",
             params![token, device_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, u32>(2)?,
+                    r.get::<_, u32>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, bool>(5)?,
+                ))
+            },
         )
         .optional()?
         .ok_or("Unknown frame")?;
@@ -92,15 +101,15 @@ fn record_pull(
         let filename = photo
             .as_ref()
             .map(|_| format!("{}_{suffix}.jpg", Uuid::new_v4().simple()));
-        // Freeze the framing at offer time. A later subject edit must not change this
-        // delivery between the pull, the JPEG download and display history.
+        // Freeze the rendition at offer time. Subject and frame edits must not change
+        // the delivery between the pull, the JPEG download and display history.
         let crop = photo
             .as_deref()
             .map(|id| photo_crop(&tx, id, width, height, &orientation))
             .transpose()?;
         tx.execute(
             "INSERT INTO deliveries(frame_id,slot,pull_id,photo_id,offered_at,next_wake,filename,
-             expires_at,reason,width,height,orientation,crop) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+             expires_at,reason,width,height,orientation,crop,smart_enhance) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             params![
                 frame,
                 slot,
@@ -114,7 +123,8 @@ fn record_pull(
                 width,
                 height,
                 orientation,
-                crop.map(|rect| json!(rect).to_string())
+                crop.map(|rect| json!(rect).to_string()),
+                smart_enhance
             ],
         )?;
         tx.execute("DELETE FROM plans WHERE frame_id=?", [&frame])?;
@@ -174,7 +184,8 @@ pub fn image(db: &Path, filename: &str) -> Result<PathBuf> {
 fn render_image(db: &Path, filename: &str) -> StoreResult<PathBuf> {
     let c = connect(db)?;
     let mut statement = c.prepare(
-        "SELECT p.source,d.width,d.height,d.orientation,d.crop,p.id FROM deliveries d JOIN photos p ON d.photo_id=p.id
+        "SELECT p.source,d.width,d.height,d.orientation,d.crop,p.id,d.smart_enhance
+         FROM deliveries d JOIN photos p ON d.photo_id=p.id
          WHERE d.filename=? AND d.expires_at>? AND p.available AND NOT p.excluded",
     )?;
     let mut rows = statement.query(params![filename, stamp(Timestamp::now())])?;
@@ -185,6 +196,7 @@ fn render_image(db: &Path, filename: &str) -> StoreResult<PathBuf> {
         Some(json) => serde_json::from_str(&json)?,
         None => photo_crop(&c, &row.get::<_, String>(5)?, width, height, &orientation)?,
     };
+    let smart_enhance = row.get(6)?;
     drop(rows);
     let out = db
         .parent()
@@ -198,6 +210,7 @@ fn render_image(db: &Path, filename: &str) -> StoreResult<PathBuf> {
         height,
         &orientation,
         crop,
+        smart_enhance,
     )?;
     Ok(out)
 }
@@ -306,7 +319,7 @@ mod tests {
         let preview = photo_crop(&c, "photo", 120, 180, "portrait")?;
         assert!(preview.x > 0.5);
         assert_eq!(preview.h, 1.0);
-        device::render(&source, &out, 120, 180, "portrait", preview)?;
+        device::render(&source, &out, 120, 180, "portrait", preview, false)?;
         let rendered = image::open(out)?.into_rgb8();
         assert_eq!(rendered.dimensions(), (120, 180));
         assert!(rendered.pixels().all(|pixel| pixel[1] > 170));

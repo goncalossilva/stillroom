@@ -244,6 +244,7 @@ legend { padding-inline: .25rem; }
 @media (forced-colors: active) { .orientation input { appearance: auto; } }
 .check-list { gap: .15rem .9rem; }
 .check { display: inline-flex; align-items: center; gap: .45rem; min-height: 34px; }
+.check.enhance { min-height: 44px; cursor: pointer; gap: .65rem; }
 .form-footer { justify-content: end; }
 .time-list { display: grid; gap: .45rem; margin-top: .4rem; }
 .time-list .time-list { margin: 0; }

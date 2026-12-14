@@ -57,7 +57,7 @@ pub fn action(path: &Path, origin: &str, input: &Value) -> Result<Value> {
     }
     transact(path, |tx| {
         catalog::mutate(tx, input)?;
-        // The label, address and orientation don't change which photo was picked.
+        // Editing a frame doesn't change which photo was picked.
         if input["op"] != "frame_update" {
             tx.execute("DELETE FROM plans", [])?;
         }

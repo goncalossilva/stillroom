@@ -384,15 +384,35 @@ async fn image(Params(name): Params<String>) -> laravel::Result<Response> {
 async fn snapshot(Params(id): Params<String>) -> laravel::Result<Response> {
     let image =
         laravel::task::spawn_blocking(move || engine::snapshot(&database_path(), &id)).await?;
-    Ok(match image {
-        Ok(bytes) => bytes.with_header("content-type", "image/jpeg"),
-        Err(_) => failure(StatusCode::NOT_FOUND, "Image not available"),
-    })
+    Ok(jpeg_bytes(image))
 }
 
-async fn thumb(Params(id): Params<String>) -> laravel::Result<Response> {
-    let path = laravel::task::spawn_blocking(move || engine::thumb(&database_path(), &id)).await?;
-    Ok(jpeg(path))
+#[derive(Deserialize)]
+struct Thumbnail {
+    #[serde(default)]
+    smart_enhance: bool,
+}
+
+async fn thumb(
+    Params(id): Params<String>,
+    Query(options): Query<Thumbnail>,
+) -> laravel::Result<Response> {
+    Ok(laravel::task::spawn_blocking(move || {
+        let path = engine::thumb(&database_path(), &id);
+        if options.smart_enhance {
+            jpeg_bytes(path.and_then(|path| crate::device::enhanced_thumbnail(&path)))
+        } else {
+            jpeg(path)
+        }
+    })
+    .await?)
+}
+
+fn jpeg_bytes(image: Result<Vec<u8>, String>) -> Response {
+    match image {
+        Ok(bytes) => bytes.with_header("content-type", "image/jpeg"),
+        Err(_) => failure(StatusCode::NOT_FOUND, "Image not available"),
+    }
 }
 
 fn jpeg(path: Result<PathBuf, String>) -> Response {

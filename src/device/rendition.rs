@@ -1,11 +1,11 @@
 use std::cmp::Ordering;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{BufWriter, ErrorKind, Write};
 use std::path::Path;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::{self, FilterType};
-use image::{DynamicImage, ImageDecoder, ImageReader, Limits, Rgb, RgbImage};
+use image::{DynamicImage, ImageDecoder, ImageReader, Limits, Pixel, Rgb, RgbImage};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -67,6 +67,7 @@ pub(crate) fn render(
     height: u32,
     orientation: &str,
     crop: CropRect,
+    smart_enhance: bool,
 ) -> Result<(), String> {
     let (width, height, landscape) = layout(width, height, orientation)?;
     let suffix = if landscape { "_L.jpg" } else { "_P.jpg" };
@@ -87,7 +88,10 @@ pub(crate) fn render(
         Err(err) => return Err(format!("Cannot read the rendition cache: {err}")),
     }
 
-    let source = flatten_on_white(decode(source)?);
+    let mut source = flatten_on_white(decode(source)?);
+    if smart_enhance {
+        enhance(&mut source);
+    }
     let (x, w) = pixel_span(crop.x, crop.w, source.width());
     let (y, h) = pixel_span(crop.y, crop.h, source.height());
     let region = imageops::crop_imm(&source, x, y, w, h);
@@ -97,6 +101,56 @@ pub(crate) fn render(
         frame = imageops::rotate90(&frame);
     }
     save_atomic(out, &frame)
+}
+
+/// Use the same treatment before cropping the preview. Never alter the library thumbnail.
+pub(crate) fn enhanced_thumbnail(path: &Path) -> Result<Vec<u8>, String> {
+    let mut photo = flatten_on_white(decode(path)?);
+    if !enhance(&mut photo) {
+        return fs::read(path).map_err(|err| err.to_string());
+    }
+    let mut bytes = Vec::new();
+    encode_jpeg(&mut bytes, &photo)?;
+    Ok(bytes)
+}
+
+/// Stillroom's own shadow and color curve for reflective displays. Judge the whole
+/// photo so changing the orientation doesn't change the strength of the correction.
+fn enhance(photo: &mut RgbImage) -> bool {
+    let mut light = 0_u64;
+    let mut shadows = 0_u64;
+    for pixel in photo.pixels() {
+        let y = pixel.to_luma()[0];
+        light += u64::from(y);
+        shadows += u64::from(128_u8.saturating_sub(y));
+    }
+    // Skip bright scenes (mean luma ≥ 180) and those with little shadow
+    // (mean deficit below middle gray ≤ 4). Ease in rather than switching abruptly.
+    let n = photo.pixels().len() as f32;
+    let strength = ((180.0 - light as f32 / n) / 52.0)
+        .min((shadows as f32 / n - 4.0) / 32.0)
+        .clamp(0.0, 1.0);
+    if strength == 0.0 {
+        return false;
+    }
+
+    // Lift dark tones by up to 28 levels without raising black. A small
+    // chroma boost counters washout. Both taper to zero in the highlights.
+    let curve: [_; 256] = std::array::from_fn(|level| {
+        let y = level as f32;
+        let fade = (1.0 - y / 224.0).max(0.0);
+        let lift = strength * 0.85 * y * fade * fade;
+        let saturation = strength * 0.16 * fade;
+        // Scale each channel's distance from luma, leaving neutral tones neutral.
+        (1.0 + saturation, lift - y * saturation)
+    });
+    for pixel in photo.pixels_mut() {
+        let (scale, offset) = curve[usize::from(pixel.to_luma()[0])];
+        // Round to the nearest level; conversion saturates at 0 and 255.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        pixel.apply(|c| (f32::from(c) * scale + offset + 0.5) as u8);
+    }
+    true
 }
 
 fn layout(width: u32, height: u32, orientation: &str) -> Result<(u32, u32, bool), String> {
@@ -240,7 +294,7 @@ fn save_atomic(out: &Path, frame: &RgbImage) -> Result<(), String> {
         .create_new(true)
         .open(&tmp)
         .map_err(|err| format!("Cannot open a cache temporary file: {err}"))?;
-    let result = encode_jpeg(file, frame).and_then(|()| {
+    let result = encode_jpeg(BufWriter::new(file), frame).and_then(|()| {
         fs::rename(&tmp, out).map_err(|err| format!("Cannot publish frame JPEG: {err}"))
     });
     if result.is_err() {
@@ -249,8 +303,7 @@ fn save_atomic(out: &Path, frame: &RgbImage) -> Result<(), String> {
     result
 }
 
-fn encode_jpeg(file: File, frame: &RgbImage) -> Result<(), String> {
-    let mut writer = BufWriter::new(file);
+fn encode_jpeg(mut writer: impl Write, frame: &RgbImage) -> Result<(), String> {
     JpegEncoder::new_with_quality(&mut writer, JPEG_QUALITY)
         .encode_image(frame)
         .map_err(|err| format!("Cannot encode frame JPEG: {err}"))?;

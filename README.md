@@ -34,6 +34,8 @@ curl -fsSL https://raw.githubusercontent.com/goncalossilva/stillroom/main/.env.e
 
 **Frames** shows low battery at 20% or less and flags a wake that’s over five minutes late. Open a frame for its last contact, battery, firmware and display history. **Sync now** reads an awake frame without changing its settings. Until the first confirmed display, Stillroom can show a thumbnail of the frame’s previous gallery picture if the device makes it available.
 
+Enable **Smart Enhance** when adding or editing a frame to lift shadows and boost color in darker photos. It’s off by default. Stillroom applies its own adjustment to Preview, scheduled pictures and **Show now**, not to your library or the frame’s settings. It doesn’t sync with the mobile app.
+
 Only a display acknowledgement confirms a scheduled picture. A download or an accepted **Show now** upload isn’t confirmation. Retries for the same wake reuse the same offer.
 
 The highest-priority rule for the frame and local date wins. When a rule specifies both names and themes, a photo needs at least one match from **each** list. Stillroom ranks only eligible photos and uses capture dates for variety, not to infer age.

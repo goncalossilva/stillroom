@@ -16,12 +16,12 @@ pub(super) fn list(c: &Connection) -> StoreResult<Vec<Value>> {
     // current IP address or position in the alphabetical list.
     let mut query = c.prepare(
         "SELECT f.id,f.name,f.host,f.orientation,f.width,f.height,f.battery,f.last_seen,f.next_wake,
-                p.photo_id,p.reason,f.version,f.snapshot IS NOT NULL,f.rowid
+                p.photo_id,p.reason,f.version,f.snapshot IS NOT NULL,f.rowid,f.smart_enhance
          FROM frames f JOIN plans p ON p.frame_id=f.id ORDER BY f.name,f.id",
     )?;
     let mut history = c.prepare(
         "SELECT CASE WHEN p.available THEN d.photo_id END, d.offered_at, d.confirmed, d.crop,
-                d.immediate,d.width,d.height,d.orientation
+                d.immediate,d.width,d.height,d.orientation,d.smart_enhance
          FROM deliveries d JOIN photos p ON p.id=d.photo_id
          WHERE d.rowid IN (SELECT rowid FROM deliveries WHERE frame_id=?1 AND photo_id IS NOT NULL
                          ORDER BY offered_at DESC,rowid DESC LIMIT 8)
@@ -44,14 +44,15 @@ pub(super) fn list(c: &Connection) -> StoreResult<Vec<Value>> {
             "photo_id": entry.get::<_,Option<String>>(0)?, "offered_at": entry.get::<_,String>(1)?,
             "confirmed": entry.get::<_,Option<bool>>(2)?, "crop": catalog::read_json(entry, 3)?,
             "immediate": entry.get::<_,bool>(4)?, "width": entry.get::<_,u32>(5)?,
-            "height": entry.get::<_,u32>(6)?, "orientation": entry.get::<_,String>(7)?
+            "height": entry.get::<_,u32>(6)?, "orientation": entry.get::<_,String>(7)?,
+            "smart_enhance": entry.get::<_,bool>(8)?
         })))?.collect::<rusqlite::Result<Vec<_>>>()?;
         frames.push(json!({
             "id": id, "name": r.get::<_,String>(1)?, "host": r.get::<_,String>(2)?,
             "orientation": orientation, "width": width, "height": height,
             "battery": r.get::<_,Option<u8>>(6)?, "last_seen": r.get::<_,Option<String>>(7)?, "next_wake":r.get::<_,String>(8)?,
             "version": r.get::<_,Option<String>>(11)?, "snapshot": r.get::<_,bool>(12)?,
-            "link_id": r.get::<_,i64>(13)?,
+            "link_id": r.get::<_,i64>(13)?, "smart_enhance": r.get::<_,bool>(14)?,
             "preview": {"photo_id": photo, "reason": r.get::<_,String>(10)?, "crop": crop}, "history": history
         }));
     }
@@ -72,17 +73,19 @@ pub fn snapshot(db: &Path, id: &str) -> Result<Vec<u8>> {
 
 pub(super) fn add(path: &Path, origin: &str, input: &Value) -> StoreResult<Value> {
     let host = catalog::text(input, "host", 128)?;
-    let (name, orientation) = catalog::frame_details(input)?;
+    let (name, orientation, smart_enhance) = catalog::frame_details(input)?;
     let panel = device::probe(host)?;
     let snapshot = first_picture(path, &panel)?;
     let wake = stamp(Timestamp::now() + SignedDuration::from_mins(1));
     // Persist credentials before contacting the frame, so an interrupted request can be retried.
     let token: String = transact(path, |tx| {
         tx.execute(
-            "INSERT INTO frames(id,name,host,orientation,width,height,token,next_wake) VALUES(?,?,?,?,?,?,?,?)
+            "INSERT INTO frames(id,name,host,orientation,width,height,token,next_wake,smart_enhance)
+             VALUES(?,?,?,?,?,?,?,?,COALESCE(?9,0))
              ON CONFLICT(id) DO UPDATE SET host=excluded.host, name=excluded.name, width=excluded.width,
-             height=excluded.height, orientation=excluded.orientation, next_wake=excluded.next_wake",
-            params![panel.id,name,panel.host,orientation,panel.width,panel.height,Uuid::new_v4().simple().to_string(),wake],
+             height=excluded.height, orientation=excluded.orientation, next_wake=excluded.next_wake,
+             smart_enhance=COALESCE(?9,frames.smart_enhance)",
+            params![panel.id,name,panel.host,orientation,panel.width,panel.height,Uuid::new_v4().simple().to_string(),wake,smart_enhance],
         )?;
         save_status(tx, &panel, snapshot)?;
         let token = tx.query_row("SELECT token FROM frames WHERE id=?", [&panel.id], |r| {
@@ -162,6 +165,7 @@ pub(super) fn show(path: &Path, input: &Value) -> StoreResult<Value> {
         pick.height,
         &pick.orientation,
         pick.crop,
+        pick.smart_enhance,
     )?;
     let panel = device::verified_panel(&pick.host, id)?;
     // Rendering and probing take time. Recheck the reviewed proposal immediately
@@ -177,14 +181,27 @@ pub(super) fn show(path: &Path, input: &Value) -> StoreResult<Value> {
         let slot = format!("now:{}", Uuid::new_v4().simple());
         tx.execute(
             "INSERT INTO deliveries(frame_id,slot,pull_id,photo_id,offered_at,next_wake,expires_at,
-                reason,width,height,orientation,crop,immediate) VALUES(?1,?2,?2,?3,?4,?5,?4,?6,?7,?8,?9,?10,1)",
-            params![id, slot, photo, stamp(Timestamp::now()), input["next_wake"].as_str(), current.reason,
-                    pick.width, pick.height, pick.orientation, json!(pick.crop).to_string()],
+                reason,width,height,orientation,crop,immediate,smart_enhance)
+             VALUES(?1,?2,?2,?3,?4,?5,?4,?6,?7,?8,?9,?10,1,?11)",
+            params![
+                id,
+                slot,
+                photo,
+                stamp(Timestamp::now()),
+                input["next_wake"].as_str(),
+                current.reason,
+                pick.width,
+                pick.height,
+                pick.orientation,
+                json!(pick.crop).to_string(),
+                pick.smart_enhance
+            ],
         )?;
         save_status(tx, &panel, None)?;
         tx.execute("DELETE FROM plans WHERE frame_id=?", [id])?;
         Ok(())
-    }).map_err(|_| "The frame accepted the photo, but Stillroom could not save the delivery.")?;
+    })
+    .map_err(|_| "The frame accepted the photo, but Stillroom could not save the delivery.")?;
     Ok(json!({"ok":true}))
 }
 
@@ -198,20 +215,26 @@ struct Preview {
     source: String,
     reason: String,
     crop: device::CropRect,
+    smart_enhance: bool,
 }
 
 fn preview(c: &Connection, id: &str, photo: &str, input: &Value) -> StoreResult<Preview> {
+    let smart_enhance = catalog::optional_boolean(input, "smart_enhance")
+        .map_err(|_| CHANGED)?
+        .unwrap_or(false);
     Planner::new(c)?.ensure_plans(Timestamp::now())?;
     let mut query = c.prepare(
         "SELECT f.host,f.width,f.height,f.orientation,p.source,plan.reason
          FROM frames f JOIN plans plan ON plan.frame_id=f.id JOIN photos p ON p.id=plan.photo_id
-         WHERE f.id=? AND p.id=? AND f.next_wake=? AND f.orientation=? AND p.available AND NOT p.excluded",
+         WHERE f.id=? AND p.id=? AND f.next_wake=? AND f.orientation=? AND f.smart_enhance=?
+           AND p.available AND NOT p.excluded",
     )?;
     let mut rows = query.query(params![
         id,
         photo,
         input["next_wake"].as_str(),
-        input["orientation"].as_str()
+        input["orientation"].as_str(),
+        smart_enhance
     ])?;
     let row = rows.next()?.ok_or(CHANGED)?;
     let (width, height, orientation): (_, _, String) = (row.get(1)?, row.get(2)?, row.get(3)?);
@@ -233,5 +256,36 @@ fn preview(c: &Connection, id: &str, photo: &str, input: &Value) -> StoreResult<
         source: row.get(4)?,
         reason: row.get(5)?,
         crop,
+        smart_enhance,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn show_now_accepts_legacy_previews_only_with_enhancement_off() -> StoreResult<()> {
+        let c = Connection::open_in_memory()?;
+        c.execute_batch(include_str!("../schema.sql"))?;
+        let wake = stamp(Timestamp::now());
+        c.execute(
+            "INSERT INTO frames(id,name,host,orientation,width,height,token,next_wake)
+             VALUES('hall','Hall','offline','portrait',10,20,'token',?)",
+            [&wake],
+        )?;
+        c.execute(
+            "INSERT INTO photos(id,width,height,source,thumb) VALUES('photo',10,20,'source','thumb')",
+            [],
+        )?;
+        let mut input =
+            json!({"next_wake":wake, "orientation":"portrait", "crop":{"x":0,"y":0,"w":1,"h":1}});
+        let check = |input: &Value| preview(&c, "hall", "photo", input);
+        assert!(!check(&input)?.smart_enhance);
+        c.execute("UPDATE frames SET smart_enhance=1", [])?;
+        assert!(matches!(check(&input), Err(e) if e.to_string() == CHANGED));
+        input["smart_enhance"] = json!(true);
+        assert!(check(&input)?.smart_enhance);
+        Ok(())
+    }
 }

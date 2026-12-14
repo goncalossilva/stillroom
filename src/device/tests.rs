@@ -222,7 +222,7 @@ fn landscape_file_contains_clockwise_pixels_and_fills_panel_in_baseline_jpeg() -
     let photo = photo();
     photo.save(&source)?;
     let crop = cover_crop(photo.dimensions(), (120, 180), "landscape", &[])?;
-    render(&source, &out, 120, 180, "landscape", crop)?;
+    render(&source, &out, 120, 180, "landscape", crop, false)?;
     let bytes = fs::read(&out)?;
     // Baseline SOF0, 8-bit precision, 180 rows, 120 columns, 3 components.
     let sof = bytes
@@ -240,7 +240,7 @@ fn landscape_file_contains_clockwise_pixels_and_fills_panel_in_baseline_jpeg() -
 
     // Repeated requests serve the completed cache entry without reading the source again.
     fs::remove_file(&source)?;
-    render(&source, &out, 120, 180, "landscape", crop)?;
+    render(&source, &out, 120, 180, "landscape", crop, false)?;
     assert_eq!(fs::read(out)?, bytes);
     Ok(())
 }
@@ -263,7 +263,7 @@ fn normalized_raster_is_not_reoriented_and_metadata_is_stripped() -> TestResult 
         ],
     );
     fs::write(&source, jpeg)?;
-    render(&source, &out, 120, 180, "portrait", crop)?;
+    render(&source, &out, 120, 180, "portrait", crop, false)?;
     let pixels = image::open(&out)?.into_rgb8();
     assert_color(*pixels.get_pixel(15, 90), [200, 30, 30]);
     assert_color(*pixels.get_pixel(105, 90), [30, 185, 40]);
@@ -286,15 +286,49 @@ fn transparent_png_is_composited_over_white_and_failed_output_not_cached() -> Te
     });
     let crop = cover_crop(photo.dimensions(), (120, 180), "portrait", &[])?;
     fs::write(&source, b"unfinished copy")?;
-    assert!(render(&source, &out, 120, 180, "portrait", crop).is_err());
+    assert!(render(&source, &out, 120, 180, "portrait", crop, false).is_err());
     assert!(!out.exists());
     photo.save(&source)?;
-    assert!(render(&source, &out, 120, 180, "landscape", crop).is_err());
-    assert!(render(&source, &out, 0, 180, "portrait", crop).is_err());
-    render(&source, &out, 120, 180, "portrait", crop)?;
+    assert!(render(&source, &out, 120, 180, "landscape", crop, false).is_err());
+    assert!(render(&source, &out, 0, 180, "portrait", crop, false).is_err());
+    render(&source, &out, 120, 180, "portrait", crop, false)?;
     let pixels = image::open(out)?.into_rgb8();
     assert_color(*pixels.get_pixel(30, 90), [255, 255, 255]);
     assert_color(*pixels.get_pixel(90, 90), [127, 127, 127]);
+    Ok(())
+}
+
+#[test]
+fn smart_enhance_lifts_shadows_without_rewriting_bright_photos_or_the_library() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("thumb.jpg");
+    let out = dir.path().join("delivery_P.jpg");
+    let photo = RgbImage::from_fn(160, 240, |x, _| match x {
+        0..32 => Rgb([0; 3]),
+        32..64 => Rgb([50; 3]),
+        64..128 => Rgb([85, 40, 35]),
+        _ => Rgb([240; 3]),
+    });
+    photo.save(&source)?;
+    let original = fs::read(&source)?;
+    let preview = enhanced_thumbnail(&source)?;
+    let pixels = image::load_from_memory(&preview)?.into_rgb8();
+    assert_color(*pixels.get_pixel(16, 120), [0; 3]);
+    let [r, g, b] = pixels.get_pixel(48, 120).0;
+    assert!(r > 60 && r == g && g == b);
+    let [r, _, b] = pixels.get_pixel(96, 120).0;
+    assert!(r > b + 50);
+    assert_color(*pixels.get_pixel(144, 120), [240; 3]);
+    let crop = cover_crop(photo.dimensions(), photo.dimensions(), "portrait", &[])?;
+    render(&source, &out, 160, 240, "portrait", crop, true)?;
+    assert_eq!(fs::read(out)?, preview);
+    assert_eq!(fs::read(&source)?, original);
+
+    for level in [155, 225] {
+        let bright = RgbImage::from_fn(160, 240, |x, _| Rgb([if x < 4 { 25 } else { level }; 3]));
+        bright.save(&source)?;
+        assert_eq!(enhanced_thumbnail(&source)?, fs::read(&source)?);
+    }
     Ok(())
 }
 

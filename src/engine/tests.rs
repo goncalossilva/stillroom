@@ -56,21 +56,74 @@ fn frame_links_follow_the_registration_when_rooms_are_reordered() -> Test {
     let dir = tempdir()?;
     let db = dir.path().join("db");
     init(&db)?;
-    let slot = stamp(Timestamp::now());
+    let slot = stamp(Timestamp::now() + SignedDuration::from_hours(1));
     register(&db, "Hall", &slot)?;
     register(&db, "Den", &slot)?;
     let before = state_page(&db, 0)?;
+    connect(&db)?.execute_batch(
+        "UPDATE plans SET reason='Cached pick' WHERE frame_id='Den';
+         UPDATE frames SET snapshot=x'1234' WHERE id='Den';",
+    )?;
     let link = &before["frames"][0]["link_id"];
     assert!(link.is_number());
     assert_ne!(link, &before["frames"][1]["link_id"]);
     action(
         &db,
         ORIGIN,
-        &json!({"op":"frame_update", "id":"Den", "name":"Study", "orientation":"landscape"}),
+        &json!({"op":"frame_update", "id":"Den", "name":"Study", "orientation":"landscape", "smart_enhance":true}),
     )?;
     let after = state_page(&db, 0)?;
     assert_eq!(after["frames"][1]["name"], "Study");
     assert_eq!(&after["frames"][1]["link_id"], link);
+    assert_eq!(after["frames"][1]["smart_enhance"], true);
+    assert_eq!(after["frames"][1]["preview"]["reason"], "Cached pick");
+    assert_eq!(super::snapshot(&db, "Den")?, [0x12, 0x34]);
+    Ok(())
+}
+
+#[test]
+fn smart_enhance_is_frozen_at_pull_not_first_download() -> Test {
+    let dir = tempdir()?;
+    let db = dir.path().join("db");
+    init(&db)?;
+    register(&db, "hall", &stamp(Timestamp::now()))?;
+    let sources = dir.path().join("sources");
+    std::fs::create_dir(&sources)?;
+    let source = sources.join("dark.png");
+    ::image::RgbImage::from_pixel(36, 24, ::image::Rgb([50; 3])).save(&source)?;
+    connect(&db)?.execute(
+        "INSERT INTO photos(id,width,height,source,thumb) VALUES('dark',36,24,?,'thumb')",
+        [source.to_str().ok_or("invalid source path")?],
+    )?;
+    let offer = |id| pull(&db, ORIGIN, "hall", "wire", id, None, None);
+    let download = |offer: &Value| -> Result<u8, Box<dyn Error>> {
+        let file = offer["data"]["image_url"]
+            .as_str()
+            .and_then(|url| url.rsplit('/').next())
+            .ok_or("no image")?;
+        let pixels = ::image::open(image(&db, file)?)?.into_luma8();
+        Ok(pixels.get_pixel(12, 18)[0])
+    };
+    let enhance = |enabled: bool| {
+        action(
+            &db,
+            ORIGIN,
+            &json!({"op":"frame_update", "id":"hall", "name":"hall", "orientation":"landscape", "smart_enhance":enabled}),
+        )
+    };
+    let first = offer("first")?;
+    enhance(true)?;
+    assert_eq!(offer("first")?, first);
+    let plain = download(&first)?;
+    assert!(plain.abs_diff(50) <= 1);
+    let second = offer("second")?;
+    enhance(false)?;
+    assert!(download(&second)? > plain);
+    let state = state_page(&db, 0)?;
+    assert_eq!(state["frames"][0]["smart_enhance"], false);
+    let history = &state["frames"][0]["history"];
+    assert_eq!(history[0]["smart_enhance"], true);
+    assert_eq!(history[1]["smart_enhance"], false);
     Ok(())
 }
 

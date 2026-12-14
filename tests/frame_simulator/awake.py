@@ -17,7 +17,7 @@ from threading import Thread
 from urllib.parse import quote, urlencode, urlsplit
 from uuid import uuid4
 
-from PIL import Image, ImageChops, ImageOps, ImageStat
+from PIL import Image, ImageChops, ImageStat
 
 ORIGIN = os.environ["APP_URL"]
 WEB = urlsplit(ORIGIN)
@@ -142,7 +142,7 @@ def jpeg_sof(data):
     raise AssertionError("missing JPEG Start of Frame")
 
 
-def check_rendition(url, crop):
+def check_rendition(url, crop, preview):
     parsed = urlsplit(url)
     assert f"{parsed.scheme}://{parsed.netloc}" == ORIGIN, url
     assert parsed.path.startswith("/eink_images/") and parsed.path.endswith("_L.jpg"), url
@@ -153,12 +153,11 @@ def check_rendition(url, crop):
     for header in ("Transfer-Encoding", "Content-Encoding", "Location"):
         assert header not in headers, headers
     assert jpeg_sof(data) == 0xC0, "expected baseline Start of Frame (SOF0)"
-    with Image.open(BytesIO(data)) as encoded, Image.open(PHOTO) as original:
+    with Image.open(BytesIO(data)) as encoded, Image.open(BytesIO(preview)) as source:
         assert encoded.size == (WIDTH, HEIGHT) and encoded.mode == "RGB"
-        # Undo the wire rotation as the frame would. Compare against the actual source's
-        # landscape projection, allowing JPEG/resampling error but not a reversed rotation.
+        # Undo the wire rotation as the frame would. Compare against the dashboard's
+        # enhanced landscape projection, allowing JPEG/resampling error.
         displayed = encoded.transpose(Image.Transpose.ROTATE_90)
-        source = ImageOps.exif_transpose(original).convert("RGB")
         x, y, w, h = (crop[k] for k in ("x", "y", "w", "h"))
         assert abs(w * source.width / (h * source.height) - HEIGHT / WIDTH) < 0.001
         expected = source.crop(
@@ -226,11 +225,36 @@ def run_flow(ip):
     assert Canvas.snapshots == 1 and Canvas.settings == settings
     wait_for(lambda: state()["photos"][0]["analyzed"], 100, "worker did not finish")
     (frame,) = state()["frames"]
+    assert not frame["smart_enhance"]
     crop = frame["preview"]["crop"]
-    show = {
-        "op": "frame_show", "id": SERIAL, "photo_id": photo_id, "orientation": "landscape",
-        "next_wake": slot, "crop": crop,
+    update = {
+        "op": "frame_update",
+        "id": SERIAL,
+        "name": frame["name"],
+        "orientation": "landscape",
+        "smart_enhance": True,
     }
+    probes = Canvas.info_requests
+    request("/api/action", body=update, headers={"Origin": ORIGIN})
+    assert Canvas.info_requests == probes and Canvas.settings == settings
+    thumb = f"/api/thumb/{photo_id}"
+    _, plain = request(thumb)
+    _, preview = request(f"{thumb}?smart_enhance=true")
+    with Image.open(BytesIO(plain)) as before, Image.open(BytesIO(preview)) as after:
+        original_light = ImageStat.Stat(before.convert("L")).mean[0]
+        assert ImageStat.Stat(after.convert("L")).mean[0] > original_light + 3
+    assert request(thumb)[1] == plain
+    show = {
+        "op": "frame_show",
+        "id": SERIAL,
+        "photo_id": photo_id,
+        "orientation": "landscape",
+        "next_wake": slot,
+        "crop": crop,
+        "smart_enhance": True,
+    }
+    stale = {**show, "smart_enhance": False}
+    request("/api/action", body=stale, headers={"Origin": ORIGIN}, status=409)
     stale = {**show, "crop": {**crop, "h": 0}}
     request("/api/action", body=stale, headers={"Origin": ORIGIN}, status=409)
     assert Canvas.upload is None
@@ -238,6 +262,7 @@ def run_flow(ip):
     (frame,) = state()["frames"]
     (upload,) = frame["history"]
     assert Canvas.upload and upload["immediate"] and upload["confirmed"] is None
+    assert frame["smart_enhance"] and upload["smart_enhance"]
     assert frame["next_wake"] == slot and frame["snapshot"] and Canvas.settings == settings
     print("Initial picture synced once. Show now uploaded without confirming or changing the wake.")
     wait_for(lambda: datetime.now(UTC) >= cron, 75, "scheduled wake did not arrive")
@@ -261,7 +286,7 @@ def run_flow(ip):
     assert (first["status"], first["type"]) == (200, "SHOW"), first
     next_wake = first["data"]["next_cron_time"]
     assert next_wake.endswith("Z") and datetime.fromisoformat(next_wake) > cron, next_wake
-    check_rendition(first["data"]["image_url"], crop)
+    check_rendition(first["data"]["image_url"], crop, preview)
 
     retry_id = str(uuid4())
     retry = json.loads(request(pull_path(retry_id, 83), headers=access)[1])
@@ -275,7 +300,7 @@ def run_flow(ip):
     assert frame["id"] == SERIAL and frame["battery"] == 83 and frame["next_wake"] == next_wake
     delivery, previous = frame["history"]
     assert delivery["confirmed"] is True and delivery["photo_id"] == photo_id, delivery
-    assert previous == upload and not frame["snapshot"]
+    assert delivery["smart_enhance"] and previous == upload and not frame["snapshot"]
     request(snapshot, status=404)
     print(
         "Same slot with a new UUID returned the same JPEG URL and wake time; "

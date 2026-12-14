@@ -56,8 +56,10 @@ fn catalog_upgrade_preserves_photos_and_reviews_without_mount_state() -> Test {
         ALTER TABLE regions DROP COLUMN cluster_id;
         ALTER TABLE frames DROP COLUMN version;
         ALTER TABLE frames DROP COLUMN snapshot;
+        ALTER TABLE frames DROP COLUMN smart_enhance;
         ALTER TABLE deliveries DROP COLUMN crop;
         ALTER TABLE deliveries DROP COLUMN immediate;
+        ALTER TABLE deliveries DROP COLUMN smart_enhance;
         CREATE TABLE worker_mount(slot INTEGER PRIMARY KEY,identity TEXT NOT NULL);
         CREATE TABLE paths (path TEXT PRIMARY KEY, photo_id TEXT NOT NULL REFERENCES photos(id));
         CREATE TABLE worker_stats (path TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, ctime INTEGER, inode INTEGER);
@@ -74,6 +76,10 @@ fn catalog_upgrade_preserves_photos_and_reviews_without_mount_state() -> Test {
         CREATE TABLE worker_theme_text(id INTEGER PRIMARY KEY, prompt TEXT, model TEXT, embedding BLOB);
         INSERT INTO frames(id,name,host,orientation,width,height,token,next_wake) VALUES('f','Hall','host','portrait',10,20,'token','slot');
         INSERT INTO plans(frame_id,slot,photo_id,reason) VALUES('f','slot','photo','old pick');
+        INSERT INTO deliveries(frame_id,slot,pull_id,photo_id,offered_at,next_wake,confirmed,filename,expires_at,reason,width,height,orientation) VALUES
+            ('f','first','one','photo','before','second',1,NULL,'expired','shown',10,20,'portrait'),
+            ('f','second','two','photo','now','slot',NULL,'offer_P.jpg','later','pending',10,20,'portrait');
+        INSERT INTO receipts VALUES('f','retry','second');
     ")?;
     migrate(data.path())?;
     assert_eq!(db.query_row("SELECT filename FROM photos WHERE id='photo' AND available AND source='s' AND thumb='t'", [], |r| r.get::<_, String>(0))?, "copy.jpg");
@@ -85,6 +91,17 @@ fn catalog_upgrade_preserves_photos_and_reviews_without_mount_state() -> Test {
     assert_eq!(annotation, (true, "Ana".into(), "CAFE".into(), false));
     let stale: i64 = db.query_row("SELECT (SELECT count(*) FROM theme_scores) + (SELECT count(*) FROM plans) + (SELECT count(*) FROM sqlite_master WHERE name IN ('worker_theme_text','worker_stats','worker_mount','paths','sessions'))", [], |r| r.get(0))?;
     assert_eq!(stale, 0);
+    let offers_preserved: bool = db.query_row(
+        "SELECT f.smart_enhance=0 AND d.smart_enhance=0 AND d.filename='offer_P.jpg'
+             AND d.confirmed IS NULL AND shown.smart_enhance=0 AND shown.confirmed=1
+         FROM frames f JOIN receipts r ON r.frame_id=f.id
+         JOIN deliveries d ON d.frame_id=f.id AND d.slot=r.slot
+         JOIN deliveries shown ON shown.frame_id=f.id AND shown.slot='first'
+         WHERE f.token='token' AND r.pull_id='retry'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(offers_preserved);
     // A routine deployment after this one must not trigger another full reindex.
     db.execute(
         "INSERT INTO theme_scores SELECT 'photo',id,0.75 FROM themes WHERE name='Sunsets'",

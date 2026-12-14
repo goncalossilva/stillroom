@@ -139,7 +139,7 @@ fn save_settings(c: &Connection, input: &Value) -> Result<(), String> {
 
 fn update_frame(c: &Connection, input: &Value) -> Result<(), String> {
     let id = text(input, "id", ID_LIMIT)?;
-    let (name, orientation) = frame_details(input)?;
+    let (name, orientation, smart_enhance) = frame_details(input)?;
     let host = optional_text(input, "host", 128)?;
     if let Some(host) = host {
         // A sleeping frame can change leases. Verify the serial on the next live operation.
@@ -147,17 +147,19 @@ fn update_frame(c: &Connection, input: &Value) -> Result<(), String> {
     }
     require_change(
         c.execute(
-            "UPDATE frames SET name = ?1, orientation = ?2, host = COALESCE(?3, host) WHERE id = ?4",
-            params![name, orientation, host, id],
+            "UPDATE frames SET name = ?1, orientation = ?2, host = COALESCE(?3, host),
+             smart_enhance = COALESCE(?4, smart_enhance) WHERE id = ?5",
+            params![name, orientation, host, smart_enhance, id],
         ),
         "Frame",
     )
 }
 
-pub(crate) fn frame_details(input: &Value) -> Result<(&str, &str), String> {
+pub(crate) fn frame_details(input: &Value) -> Result<(&str, &str, Option<bool>), String> {
     let name = text(input, "name", NAME_LIMIT)?;
+    let smart_enhance = optional_boolean(input, "smart_enhance")?;
     match text(input, "orientation", 10)? {
-        orientation @ ("portrait" | "landscape") => Ok((name, orientation)),
+        orientation @ ("portrait" | "landscape") => Ok((name, orientation, smart_enhance)),
         _ => Err("Orientation must be portrait or landscape".into()),
     }
 }
@@ -585,6 +587,10 @@ fn optional_integer(input: &Value, key: &str, min: i64, max: i64) -> Result<Opti
     }
 }
 
+pub(crate) fn optional_boolean(input: &Value, key: &str) -> Result<Option<bool>, String> {
+    input.get(key).map(|_| boolean(input, key)).transpose()
+}
+
 fn boolean(input: &Value, key: &str) -> Result<bool, String> {
     input[key]
         .as_bool()
@@ -694,14 +700,19 @@ mod tests {
         input["host"] = json!("127.0.0.1");
         assert!(mutate(&c, &input).is_err());
         input["host"] = json!(" 192.168.1.55 ");
+        for invalid in [json!(null), json!(1), json!("false")] {
+            input["smart_enhance"] = invalid;
+            assert!(mutate(&c, &input).is_err(), "accepted {input}");
+        }
+        input["smart_enhance"] = json!(true);
         mutate(&c, &input)?;
-        // A label edit from another open tab must not restore the old IP.
+        // A label edit from another open tab must not reset the address or enhancement.
         mutate(
             &c,
             &json!({"op":"frame_update", "id":"serial", "name":"Den", "orientation":"landscape"}),
         )?;
         let frame = c.query_row(
-            "SELECT json_array(name,orientation,host,width,height,token,next_wake) FROM frames WHERE id='serial'",
+            "SELECT json_array(name,orientation,host,width,height,token,next_wake,smart_enhance) FROM frames WHERE id='serial'",
             [], |row| read_json(row, 0),
         )?;
         assert_eq!(
@@ -713,7 +724,8 @@ mod tests {
                 480,
                 800,
                 "existing-token",
-                "2026-06-24T08:00:00Z"
+                "2026-06-24T08:00:00Z",
+                1
             ])
         );
         Ok(())

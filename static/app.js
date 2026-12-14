@@ -32,7 +32,7 @@ const itemById = (list, id) => list.find(item => String(item.id) === String(id))
 const field = (form, name) => form.elements.namedItem(name);
 const value = (form, name) => field(form, name).value.trim();
 const values = (form, name) => new FormData(form).getAll(name);
-const thumbUrl = id => `/api/thumb/${encodeURIComponent(id)}`;
+const thumbUrl = (id, enhance = false) => `/api/thumb/${encodeURIComponent(id)}${enhance ? '?smart_enhance=true' : ''}`;
 const kindLabel = kind => kind === 'cat' ? 'Cat' : 'Person';
 
 async function api(path, options) {
@@ -280,8 +280,8 @@ function formatDate(raw, style = 'date') {
   }
 }
 
-function media(id, className = '', crop) {
-  return imageMedia(id == null ? '' : picture(thumbUrl(id), crop), className);
+function media(id, className = '', delivery) {
+  return imageMedia(id == null ? '' : picture(thumbUrl(id, delivery?.smart_enhance), delivery?.crop), className);
 }
 
 function imageMedia(image, className) {
@@ -333,7 +333,7 @@ function renderFrames() {
     const snapshot = frame.snapshot === true ? `/api/frames/${encodeURIComponent(frame.id)}/snapshot` : '';
     const missing = last ? 'Confirmed picture unavailable' : 'No confirmed display';
     const label = confirmedPhoto ? 'Display confirmed' : snapshot ? 'Last known picture' : missing;
-    const src = confirmedPhoto ? thumbUrl(last.photo_id) : snapshot;
+    const src = confirmedPhoto ? thumbUrl(last.photo_id, last.smart_enhance) : snapshot;
     const panel = confirmedPhoto ? deliveryPanel(frame, last) : frame;
     const image = picture(src, confirmedPhoto ? last.crop : null, ` data-picture-unavailable="${missing}"`);
     const battery = frame.battery == null ? '' : frame.battery <= 20
@@ -400,7 +400,7 @@ function previewImage(frame, context = 'preview') {
   const { photo_id: photo, crop, reason } = frame.preview || {};
   if (photo == null) return `<div class="frame-screen"><p class="help">${html(reason || 'No photo is predicted yet.')}</p></div>`;
   const id = `${context}-reason-${encodeURIComponent(frame.id)}`;
-  return `<div class="preview-image">${frameScreen(frame, picture(thumbUrl(photo), crop))}
+  return `<div class="preview-image">${frameScreen(frame, picture(thumbUrl(photo, frame.smart_enhance), crop))}
     <div class="pick-help"><button type="button" data-frame-reason="${html(frame.id)}" aria-label="Why this photo?" aria-describedby="${id}"><span aria-hidden="true">?</span></button>
       <p role="tooltip" id="${id}" hidden>${html(reason)}</p></div></div>`;
 }
@@ -430,7 +430,7 @@ function frameHistory(frame) {
   const list = (frame.history || []).map(entry => {
     const confirmed = entry.confirmed === true;
     const status = confirmed ? 'Confirmed' : entry.confirmed === false ? 'Display failed' : entry.immediate ? 'Uploaded, unconfirmed' : 'Offered';
-    const thumb = `<span class="history-image" style="--history-aspect:${panelAspect(deliveryPanel(frame, entry))}">${media(entry.photo_id, 'history-thumb', entry.crop)}</span>`;
+    const thumb = `<span class="history-image" style="--history-aspect:${panelAspect(deliveryPanel(frame, entry))}">${media(entry.photo_id, 'history-thumb', entry)}</span>`;
     return `<li><div class="history-entry">${thumb}<div>${html(status)}<p class="help">${html(formatDate(entry.offered_at, 'timestamp'))}</p></div></div></li>`;
   }).join('');
   return `<div><h3>Display history</h3>${list ? `<ul class="log">${list}</ul>` : '<p class="muted">No pictures have been offered yet.</p>'}</div>`;
@@ -439,7 +439,7 @@ function frameHistory(frame) {
 function openFrame(frame) {
   linkDialog({ frame: frame.link_id });
   dialog(frame.name, `<div class="stack">
-    <div><div class="spread frame-modal-tools"><p class="caption">${html(frame.orientation || 'Canvas')}</p><div class="actions">${button('Sync now', 'frame-sync', { id: frame.id, plain: true })}${button('Edit frame', 'frame-edit', { id: frame.id, plain: true })}</div></div>
+    <div><div class="spread frame-modal-tools"><p class="caption">${html(frame.orientation || 'Canvas')}${frame.smart_enhance ? ' · Smart Enhance' : ''}</p><div class="actions">${button('Sync now', 'frame-sync', { id: frame.id, plain: true })}${button('Edit frame', 'frame-edit', { id: frame.id, plain: true })}</div></div>
     <p class="frame-action-status help" data-frame-sync-status role="status"></p></div>
     <div class="stack" data-frame-facts>${frameFacts(frame)}</div></div>`);
   bindPickHelp(modal);
@@ -456,12 +456,17 @@ function frameEditor(frame, candidate) {
     <fieldset class="orientation"><legend>Orientation</legend>
       ${orientations.map(option => `<label><input type="radio" name="orientation" value="${option}"${option === (frame?.orientation ?? orientations[0]) ? ' checked' : ''}>${option[0].toUpperCase() + option.slice(1)}</label>`).join('')}
     </fieldset>
+    <label class="check enhance"><input type="checkbox" name="smart_enhance"${frame?.smart_enhance ? ' checked' : ''}>
+      <span>Smart Enhance<br><span class="help">Lift shadows and boost color in darker photos.</span></span>
+    </label>
     ${formEnd(existing ? 'Save' : 'Register frame')}
   </form>`);
   const form = $('.dialog-body form', modal);
+  const enhance = field(form, 'smart_enhance');
   bindForm(form, () => save(existing ? 'frame_update' : 'frame_add', {
     name: value(form, 'name'), orientation: value(form, 'orientation'),
     id: frame?.id, host: value(form, 'host') === frame?.host ? undefined : value(form, 'host'),
+    smart_enhance: enhance.checked === enhance.defaultChecked ? undefined : enhance.checked,
   }, existing ? 'Frame updated.' : 'Frame registered.', { close: true }));
 }
 
@@ -493,7 +498,7 @@ function showFrameNow(control, frame) {
   if (frame.preview?.photo_id == null) return;
   return runFrameAction(control, 'frame_show', {
     id: frame.id, photo_id: frame.preview.photo_id, next_wake: frame.next_wake,
-    orientation: frame.orientation, crop: frame.preview.crop,
+    orientation: frame.orientation, crop: frame.preview.crop, smart_enhance: frame.smart_enhance,
   }, {
     pending: 'Uploading to the frame…',
     success: 'Photo uploaded. Display isn’t confirmed. The wake schedule hasn’t changed.',
