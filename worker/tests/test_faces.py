@@ -60,6 +60,21 @@ class RealFaceRecoveryTest(unittest.TestCase):
         with patch.object(self.analysis, "_face_vector", side_effect=disagreement):
             self.assertEqual(self.analysis.recover_faces(dim, [missing]), [missing])
 
+    def test_tilted_faces_in_either_direction_keep_their_saved_box(self) -> None:
+        missing = replace(self.reference, model=FACE_ONLY_MODEL, embedding=None)
+        x, y, w, h = missing.box
+        center = (x + w / 2) * self.portrait.width, (y + h / 2) * self.portrait.height
+        for angle in (-50, 50):
+            with self.subTest(angle=angle):
+                photo = self.portrait.rotate(angle, Image.Resampling.BICUBIC, center=center)
+                (face,) = self.analysis.recover_faces(photo, [missing])
+                self.assert_matches_reference(face)
+                self.assertEqual(face.box, missing.box)
+                claimed = replace(missing, model="manual")
+                self.assertEqual(
+                    self.analysis.recover_faces(photo, [missing, claimed]), [missing, claimed]
+                )
+
     def test_upscaling_does_not_make_a_tiny_face_usable(self) -> None:
         missing = replace(self.reference, model=FACE_ONLY_MODEL, embedding=None)
         tiny = self.portrait.resize((80, 80))

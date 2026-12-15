@@ -43,12 +43,14 @@ LEGACY_FACE_MISSES = {
     "yolox22-person:v2": BODY_MODEL,
     "yunet23:v1": FACE_ONLY_MODEL,
     "yunet23:v2": FACE_ONLY_MODEL,
+    "yunet23:v3": FACE_ONLY_MODEL,
     PERSON_MODEL: FACE_ONLY_MODEL,
 }
-FACE_RETRYABLE = f"""r.embedding IS NULL
+# A confirmed face may gain a vector for the same box. Never reinterpret a named body.
+FACE_RETRYABLE = f"""r.embedding IS NULL AND (NOT r.background OR r.model GLOB 'yolox22-person:*')
     AND r.model IN ({",".join("?" for _ in LEGACY_FACE_MISSES)})
     AND r.suggested_name IS NULL AND COALESCE(r.cluster_id,'') NOT GLOB 'manual:*'
-    AND NOT EXISTS(SELECT 1 FROM labels WHERE region_id=r.id)
+    AND (l.name IS NULL OR r.model GLOB 'yunet*')
     AND NOT EXISTS(SELECT 1 FROM rejections WHERE region_id=r.id)
     AND NOT EXISTS(SELECT 1 FROM subject_separations WHERE region_id=r.id)"""
 
@@ -161,9 +163,10 @@ def recover_faces(db: sqlite3.Connection, analysis: Analyzer) -> None:
     last = ""
     while True:
         batch = db.execute(
-            f"""SELECT p.id,p.source FROM photos p WHERE p.id>? AND p.available AND EXISTS(
-                    SELECT 1 FROM regions r WHERE r.photo_id=p.id AND r.kind='person'
-                    AND {FACE_RETRYABLE}) ORDER BY p.id LIMIT 32""",
+            f"""SELECT p.id,p.source FROM photos p WHERE p.id>? AND p.available AND NOT p.excluded
+                AND EXISTS(SELECT 1 FROM classified_regions r LEFT JOIN labels l ON l.region_id=r.id
+                    WHERE r.photo_id=p.id AND r.kind='person' AND {FACE_RETRYABLE})
+                ORDER BY p.id LIMIT 32""",
             (last, *LEGACY_FACE_MISSES),
         ).fetchall()
         if not batch:
@@ -174,9 +177,11 @@ def recover_faces(db: sqlite3.Connection, analysis: Analyzer) -> None:
 
 
 def retry_photo_faces(db: sqlite3.Connection, analysis: Analyzer, pid: str, source: str) -> None:
-    context = f"""SELECT r.id,r.model,r.x,r.y,r.w,r.h,r.embedding,({FACE_RETRYABLE})
-                  FROM regions r JOIN photos p ON p.id=r.photo_id
-                  WHERE p.id=? AND p.available AND p.source=? AND r.kind='person' ORDER BY r.id"""
+    context = f"""SELECT r.id,r.model,r.x,r.y,r.w,r.h,r.embedding,l.name,({FACE_RETRYABLE})
+                  FROM classified_regions r JOIN photos p ON p.id=r.photo_id
+                  LEFT JOIN labels l ON l.region_id=r.id
+                  WHERE p.id=? AND p.available AND NOT p.excluded AND p.source=?
+                  AND r.kind='person' ORDER BY r.id"""
     key = (*LEGACY_FACE_MISSES, pid, source)
     rows = db.execute(context, key).fetchall()
     skip = {i for i, row in enumerate(rows) if not row[-1]}
@@ -185,7 +190,7 @@ def retry_photo_faces(db: sqlite3.Connection, analysis: Analyzer, pid: str, sour
 
     # Normalize old tags even on context-only rows so they still claim faces.
     people = []
-    for _, model, x, y, w, h, blob, _ in rows:
+    for _, model, x, y, w, h, blob, _, _ in rows:
         if blob is None or model != PERSON_MODEL:
             model = LEGACY_FACE_MISSES.get(model, model)
         vector = np.frombuffer(blob, "<f4") if blob is not None else None
@@ -205,7 +210,10 @@ def retry_photo_faces(db: sqlite3.Connection, analysis: Analyzer, pid: str, sour
             # Stamp misses too, without changing their boxes.
             misses.append((people[i].model, row[0]))
         else:
-            hits.append((*face.box, face.model, face.embedding.tobytes(), row[0]))
+            # Only a body-to-face upgrade needs new geometry. Preserve existing
+            # face boxes, their reviews and the prominence of nearby people.
+            box = face.box if people[i].model == BODY_MODEL else people[i].box
+            hits.append((*box, face.model, face.embedding.tobytes(), row[0]))
     with write_snapshot(db):
         # An edit may protect a target or change who owns a face. Discard the whole photo's
         # retry if its source, ownership context, or eligibility changed during inference.

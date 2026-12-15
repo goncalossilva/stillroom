@@ -454,7 +454,7 @@ class ConcurrentEditsTest(unittest.TestCase):
             run(self.data)
         self.assertEqual(self.db.execute("SELECT id FROM regions").fetchall(), [("drawn",)])
 
-    def test_worker_retries_only_old_unreviewed_misses_in_place(self) -> None:
+    def test_worker_retries_misses_in_place_without_reinterpreting_named_bodies(self) -> None:
         worker_tables(self.db)
         blob = self.vector.tobytes()
         with self.db:
@@ -466,13 +466,17 @@ class ConcurrentEditsTest(unittest.TestCase):
                 [
                     ("body", 0.1, "yolox22-person:v2", None),
                     ("weak", 0.2, PERSON_MODEL, None),
-                    ("confirmed", 0.3, "yunet23:v1", None),
+                    ("confirmed", 0.3, "yunet23:v3", None),
+                    ("named-body", 0.7, "yolox22-person:v2", None),
                     ("manual", 0.4, "manual", None),
                     ("current", 0.5, BODY_MODEL, None),
                     ("embedded", 0.6, PERSON_MODEL, blob),
                 ],
             )
-            self.db.execute("INSERT INTO labels VALUES('confirmed','Rose'),('manual','Fern')")
+            self.db.execute(
+                "INSERT INTO labels VALUES('confirmed','Rose'),('manual','Fern'),"
+                "('named-body','Ivy')"
+            )
         query = "SELECT id,model,x,y,w,h,embedding FROM regions"
         before = {rid: fields for rid, *fields in self.db.execute(query)}
         hit = Region("person", (0.13, 0.1, 0.08, 0.09), PERSON_MODEL, self.vector)
@@ -480,13 +484,13 @@ class ConcurrentEditsTest(unittest.TestCase):
         def retry(image: Image.Image, people: list[Region], *, skip: set[int]) -> list[Region]:
             self.assertEqual(
                 {p.box[0]: p.model for i, p in enumerate(people) if i not in skip},
-                {0.1: BODY_MODEL, 0.2: FACE_ONLY_MODEL},
+                {0.1: BODY_MODEL, 0.2: FACE_ONLY_MODEL, 0.3: FACE_ONLY_MODEL},
             )
             self.assertEqual(
                 {p.box[0]: p.model for i, p in enumerate(people) if i in skip},
-                {0.3: FACE_ONLY_MODEL, 0.4: "manual", 0.5: BODY_MODEL, 0.6: PERSON_MODEL},
+                {0.4: "manual", 0.5: BODY_MODEL, 0.6: PERSON_MODEL, 0.7: BODY_MODEL},
             )
-            return [hit if p.box[0] == 0.1 else p for p in people]
+            return [hit if p.box[0] in (0.1, 0.3) else p for p in people]
 
         self.analysis.recover_faces.side_effect = retry
         with patch("worker.index.Analyzer", return_value=self.analysis), patch("builtins.print"):
@@ -501,11 +505,12 @@ class ConcurrentEditsTest(unittest.TestCase):
             | {
                 "body": [PERSON_MODEL, *hit.box, blob],
                 "weak": [FACE_ONLY_MODEL, *before["weak"][1:]],
+                "confirmed": [PERSON_MODEL, *before["confirmed"][1:5], blob],
             },
         )
         self.assertEqual(
             dict(self.db.execute("SELECT region_id,name FROM labels")),
-            {"confirmed": "Rose", "manual": "Fern"},
+            {"confirmed": "Rose", "manual": "Fern", "named-body": "Ivy"},
         )
 
     def test_face_retry_drops_a_neighbor_label_but_preserves_manual_review(self) -> None:

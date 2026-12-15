@@ -21,7 +21,7 @@ Box = tuple[float, float, float, float]
 EMBEDDING_SIZE = 768
 CPU_THREADS = 2
 PERSON_MODEL = "yunet23-sface21:v1"
-FACE_ONLY_MODEL = "yunet23:v3"
+FACE_ONLY_MODEL = "yunet23:v4"
 # This key identifies compatible Pet Recognition Small vectors, including older YOLOX crops.
 CAT_MODEL = "yolox22-pet-small-9dd4c91:v1"
 BODY_MODEL = "yolox22-person:v3"
@@ -85,18 +85,40 @@ def _position_in_body(face: Box, body: Box) -> tuple[float, float]:
     return (fx + fw / 2 - x) / w, (fy + fh / 2 - y) / h
 
 
+def _tilted_crop(
+    bgr: np.ndarray, center: tuple[float, float], extent: int, angle: int
+) -> tuple[np.ndarray, np.ndarray]:
+    # Center on the detected face, not the padded crop: it can be cut off at a photo edge.
+    side = min(1024, extent)
+    transform = np.asarray(cv2.getRotationMatrix2D(center, angle, side / extent), dtype=np.float64)
+    transform[:, 2] += (side / 2 - center[0], side / 2 - center[1])
+    crop = cv2.warpAffine(bgr, transform, (side, side), borderValue=(127, 127, 127))
+    return crop, cv2.invertAffineTransform(transform)
+
+
 def _recovery_box(
-    face: np.ndarray, turns: int, crop: tuple[int, int, int, int], size: tuple[int, int]
+    face: np.ndarray,
+    angle: int,
+    crop: tuple[int, int, int, int],
+    size: tuple[int, int],
+    inverse: np.ndarray | None,
 ) -> Box:
-    # Undo quarter turns for ownership, but align in the detected orientation.
+    # Undo rotation for ownership, but align in the detected orientation.
     left, top, right, bottom = crop
     x, y, w, h = map(float, face[:4])
     cw, ch = right - left, bottom - top
-    if turns == 1:
+    if inverse is not None:
+        # Compare face centers and sizes without inflating the box to include
+        # the empty corners of a rotated rectangle. Never save this estimate.
+        cx, cy = inverse @ [x + w / 2, y + h / 2, 1.0]
+        scale = math.hypot(*inverse[0, :2])
+        w, h = w * scale, h * scale
+        x, y = cx - w / 2, cy - h / 2
+    elif angle == 90:
         x, y, w, h = cw - y - h, x, h, w
-    elif turns == 2:
+    elif angle == 180:
         x, y = cw - x - w, ch - y - h
-    elif turns == 3:
+    elif angle == -90:
         x, y, w, h = y, ch - x - w, h, w
     return bounded_box(x + left, y + top, w, h, *size)
 
@@ -233,14 +255,23 @@ class Analyzer:
         observed: Box | None = None
         upright: _FaceHit | None = None
         alignments: list[tuple[np.ndarray, list[_FaceHit]]] = []
-        for turns in (0, 1, 3, 2):
-            crop = np.ascontiguousarray(np.rot90(bgr, turns)) if turns else bgr
+        angles: tuple[int, ...] = (0, 90, -90, 180)
+        if not is_body:
+            angles += (45, -45)
+        for angle in angles:
+            inverse = None
+            if abs(angle) == 45:
+                center = (x + w / 2) * width - left, (y + h / 2) * height - top
+                extent = round((1 + 2 * pad) * max(w * width, h * height))
+                crop, inverse = _tilted_crop(bgr, center, extent, angle)
+            else:
+                crop = np.ascontiguousarray(np.rot90(bgr, angle // 90)) if angle else bgr
             rh, rw = crop.shape[:2]
             hits: list[_FaceHit] = []
             for i, (mirrored, faces) in enumerate(self._face_views(crop, scan_all=is_body)):
                 matched = False
                 for face in faces:
-                    box = _recovery_box(face, turns, bounds, image.size)
+                    box = _recovery_box(face, angle, bounds, image.size, inverse)
                     if min(box[2:]) <= 0:
                         continue
                     if is_body:
@@ -258,7 +289,7 @@ class Analyzer:
                     observed = observed or box
                     if upright is None and _usable_recovered_face(face, rw, rh):
                         hits.append(_FaceHit(box, face, mirrored))
-                if turns == 0 and i == 0 and hits and hits[0].face[-1] >= FACE_SCORE:
+                if angle == 0 and i == 0 and hits and hits[0].face[-1] >= FACE_SCORE:
                     upright = hits[0]
                     if not is_body:
                         vector = self._face_vector(bgr, upright.face)
@@ -269,7 +300,7 @@ class Analyzer:
             else:
                 result = self._consistent_face(crop, hits)
                 if result is not None:
-                    return result
+                    return replace(result, box=person.box) if inverse is not None else result
 
         # All body detections, even the fast upright win, are provisional until every view
         # has been checked for a second face. Don't embed candidates that may still be vetoed.
