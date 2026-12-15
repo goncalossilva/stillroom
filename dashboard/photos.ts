@@ -759,7 +759,7 @@ export function createPhotos({
     dialog(
       `${label}?`,
       `<form class="stack"><div id="photo-delete-description" class="stack">${preview}
-      <p>This permanently deletes ${ids.length === 1 ? 'the photo and its annotations' : 'these photos and their annotations'} from Stillroom. Original files on your device are not affected.</p></div>
+      <p>This permanently deletes ${ids.length === 1 ? 'the photo and its annotations' : 'these photos and their annotations'} from Stillroom.</p></div>
     <p id="photo-delete-progress" class="help" role="status" hidden></p>${formErrorMarkup()}<div class="form-footer">${cancel}<button type="submit" class="button danger">${label}</button></div></form>`,
     );
     modal.setAttribute('aria-describedby', 'photo-delete-description');
