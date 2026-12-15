@@ -1151,8 +1151,10 @@ function recognitionHint(region, excluded) {
   if (excluded) return 'Excluded photos don’t count toward name suggestions.';
   if (region.manual) return 'Drawn regions don’t count toward name suggestions.';
   if (region.recognizable) return '';
-  if (region.kind === 'cat') return 'This crop doesn’t show enough of the cat for matching.';
-  return region.body_only ? 'No clear face was found for this person.' : 'This face is too small or unclear for matching.';
+  if (region.body_only) return 'No face was detected for this person.';
+  return region.kind === 'cat'
+    ? 'Stillroom couldn’t use this cat crop for matching.'
+    : 'Stillroom couldn’t use this face for matching.';
 }
 
 function renderRegion(region, index, excluded) {
