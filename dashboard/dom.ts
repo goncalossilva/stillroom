@@ -129,8 +129,14 @@ export function formatDate(
 }
 
 export function replacementControl(trigger: Element | null | undefined) {
-  if (trigger instanceof HTMLAnchorElement)
-    return [...$('#workspace').querySelectorAll('a')].find(link => link.href === trigger.href);
+  if (trigger instanceof HTMLAnchorElement) {
+    const { href, dataset } = trigger;
+    const source = dataset['photoSource'];
+    if (!source) return [...$('#workspace').querySelectorAll('a')].find(link => link.href === href);
+    const photo = find(`.frame-photo[href][data-photo-source="${CSS.escape(source)}"]`, $('#workspace'));
+    if (photo) return photo;
+    trigger = trigger.closest('article')?.querySelector('.frame-title');
+  }
   if (!(trigger instanceof HTMLElement)) return undefined;
   if (trigger.matches('.frame-help button')) return document.getElementById(trigger.id);
   const { action, id } = trigger.dataset;

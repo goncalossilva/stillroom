@@ -1,5 +1,5 @@
 import { action, ApiError, discover, getState, type Action, type Save } from './api.js';
-import { orientation, type Crop, type Frame, type Orientation, type State } from './contracts.js';
+import { isRecord, orientation, type Crop, type Frame, type Orientation, type State } from './contracts.js';
 import {
   bindForm,
   dialog,
@@ -27,7 +27,7 @@ import {
 } from './dom.js';
 import { refreshFramePictures } from './ink.js';
 import { imageMedia, media, picture, thumbUrl } from './portraits.js';
-import { route } from './routing.js';
+import { frameDialogHash, pageHash, route } from './routing.js';
 import { scheduleLabel } from './schedule.js';
 
 const orientations: readonly Orientation[] = ['landscape', 'portrait'];
@@ -35,7 +35,7 @@ const wakeGrace = 5 * 60 * 1000;
 let wakeTimer: number | undefined;
 
 type Panel = Pick<Frame, 'width' | 'height' | 'orientation'>;
-type FramePicture = { panel: Panel; src: string; crop?: Crop | null };
+type FramePicture = { panel: Panel; src: string; photoId: string | null; crop?: Crop | null };
 type CurrentPicture = FramePicture & { label: string; missing: string };
 type FrameActionOptions = {
   pending: string;
@@ -60,7 +60,7 @@ export function createFrames({
   document.addEventListener('error', hideFailedMedia, true);
   document.addEventListener('visibilitychange', updateWakeAlerts);
 
-  return { mount, dispatch, openLinked };
+  return { mount, dispatch, openLinked, rememberPhotoOrigin };
 
   function mount(preview: boolean): void {
     workspace.innerHTML = renderFrames(state(), preview);
@@ -108,7 +108,22 @@ export function createFrames({
     }
   }
 
-  function openLinked(params: URLSearchParams): boolean {
+  function rememberPhotoOrigin(link: HTMLAnchorElement) {
+    const frameHash = frameDialogHash();
+    const source = link.dataset['photoSource'];
+    if (!frameHash || !source || !modal.contains(link)) return;
+    const framePhotoOrigin = {
+      frameHash,
+      source,
+      scroll: modal.scrollTop,
+      sections: Array.from(modal.querySelectorAll('details'), section => section.open),
+    };
+    // Save on the parent entry before pushing the photo, even if another entry has the same URL.
+    const entry: unknown = history.state;
+    history.replaceState({ ...(isRecord(entry) ? entry : {}), framePhotoOrigin }, '');
+  }
+
+  function openLinked(params: URLSearchParams, restore = false): boolean {
     if (params.has('add-frame')) {
       void discoverFrames(false);
       return true;
@@ -121,9 +136,31 @@ export function createFrames({
     const { frames, settings } = state();
     const frame = frames.find(item => String(item.link_id) === id);
     if (!frame) return false;
-    if (params.has('frame')) openFrame(frame, settings.timezone);
-    else frameEditor(frame);
+    if (params.has('frame')) {
+      openFrame(frame, settings.timezone);
+      if (restore) restorePhotoOrigin();
+    } else frameEditor(frame);
     return true;
+  }
+
+  function restorePhotoOrigin() {
+    const entry: unknown = history.state;
+    if (!isRecord(entry) || !isRecord(entry['framePhotoOrigin'])) return;
+    const { frameHash, source, scroll, sections } = entry['framePhotoOrigin'];
+    if (
+      frameHash !== frameDialogHash() ||
+      typeof source !== 'string' ||
+      typeof scroll !== 'number' ||
+      !Array.isArray(sections)
+    )
+      return;
+    modal.querySelectorAll('details').forEach((section, index) => {
+      section.open = sections[index] === true;
+    });
+    find(`.frame-photo[href][data-photo-source="${CSS.escape(source)}"]`, modal)?.focus({
+      preventScroll: true,
+    });
+    modal.scrollTop = scroll;
   }
 
   function frameEditor(frame?: Frame, candidate?: { host: string | undefined; name: string | undefined }) {
@@ -307,7 +344,11 @@ export function createFrames({
 export function switchFrameView(gallery: HTMLElement, preview: boolean): void {
   if (gallery.classList.contains('previewing') === preview) return;
   const control = $('.frame-switch', gallery);
-  if (document.activeElement?.matches('.frame-help button, [data-action="frame-show"]')) {
+  if (
+    document.activeElement?.matches(
+      '.frame-help button, .frame-pair .frame-photo, [data-action="frame-show"]',
+    )
+  ) {
     control.focus({ preventScroll: true });
   }
   gallery.classList.toggle('previewing', preview);
@@ -384,9 +425,15 @@ function frameCard(
     frame.battery != null && frame.battery >= 0 && frame.battery <= 20
       ? frameHelp(frame, 'battery', icon('battery'), `Low battery · ${frame.battery}%`)
       : '';
+  const link = photoLink(
+    current.photoId,
+    `Photo details: current photo on ${frame.name}`,
+    `current-${frame.id}`,
+    '#frames',
+  );
   return `<article>
     <div class="frame-pair">
-      ${frameScreen(panel, picture(src, crop, ` data-picture-unavailable="${missing}"`), battery)}
+      ${frameScreen(panel, picture(src, crop, ` data-picture-unavailable="${missing}"`), battery, link)}
       ${previewImage(frame, next)}
     </div>
     <div>
@@ -406,18 +453,24 @@ function currentPicture(frame: Frame): CurrentPicture {
   if (last)
     return {
       panel: last,
+      photoId: last.photo_id,
       crop: last.crop,
       src: last.photo_id == null ? '' : thumbUrl(last.photo_id, last.smart_enhance),
       label: '',
       missing: 'Confirmed picture unavailable',
     };
   const src = frame.snapshot ? `/api/frames/${encodeURIComponent(frame.id)}/snapshot` : '';
-  return { panel: frame, src, label: 'Last known picture', missing: 'No confirmed display' };
+  return { panel: frame, src, photoId: null, label: 'Last known picture', missing: 'No confirmed display' };
 }
 
 function nextPicture(frame: Frame): FramePicture {
   const { photo_id, crop } = frame.preview;
-  return { panel: frame, src: photo_id == null ? '' : thumbUrl(photo_id, frame.smart_enhance), crop };
+  return {
+    panel: frame,
+    photoId: photo_id,
+    src: photo_id == null ? '' : thumbUrl(photo_id, frame.smart_enhance),
+    crop,
+  };
 }
 
 function framePrints(pictures: FramePicture[]) {
@@ -431,13 +484,13 @@ function framePrints(pictures: FramePicture[]) {
     .join('')}</span>`;
 }
 
-function frameScreen(panel: Panel, image: string, help = '') {
+function frameScreen(panel: Panel, image: string, help = '', link?: PhotoLink) {
   const portrait = panel.orientation === 'portrait';
   const canvas285 =
     Math.min(panel.width, panel.height) === 2160 && Math.max(panel.width, panel.height) === 3060;
-  return `<div class="frame-image">
-    <div class="frame-screen${portrait ? ' portrait' : ''}${canvas285 ? ' canvas-285' : ''}" style="--panel-aspect:${panelAspect(panel)}"><span class="mat">${imageMedia(image, 'frame-picture')}</span></div>
-    ${help}</div>`;
+  const classes = `frame-screen${portrait ? ' portrait' : ''}${canvas285 ? ' canvas-285' : ''}`;
+  const content = `<span class="mat">${imageMedia(image, 'frame-picture')}</span>`;
+  return `<div class="frame-image">${photoSurface('div', classes, `--panel-aspect:${panelAspect(panel)}`, content, link)}${help}</div>`;
 }
 
 function panelAspect({ width, height, orientation }: Panel) {
@@ -499,14 +552,27 @@ function frameHistory(frame: Frame, timezone: string) {
           : entry.immediate
             ? 'Uploaded, unconfirmed'
             : 'Offered';
-      const thumb = `<span class="history-image" style="--history-aspect:${panelAspect(entry)}">${media(entry.photo_id, 'history-thumb', entry)}</span>`;
-      return `<li><div class="history-entry">${thumb}<div>${html(status)}<p class="help">${html(formatDate(entry.offered_at, 'timestamp', timezone))}</p></div></div></li>`;
+      const date = formatDate(entry.offered_at, 'timestamp', timezone);
+      const link = photoLink(
+        entry.photo_id,
+        `Open photo from ${date} · ${status}`,
+        `history-${entry.offered_at}`,
+        frame,
+      );
+      const thumb = photoSurface(
+        'span',
+        'history-image',
+        `--history-aspect:${panelAspect(entry)}`,
+        media(entry.photo_id, 'history-thumb', entry),
+        link,
+      );
+      return `<li><div class="history-entry">${thumb}<div>${html(status)}<p class="help">${html(date)}<span data-history-unavailable${link ? ' hidden' : ''}> · Photo unavailable</span></p></div></div></li>`;
     })
     .join('');
   return `<div><h3>Display history</h3>${list ? `<ul class="log">${list}</ul>` : '<p class="muted">No pictures have been offered yet.</p>'}</div>`;
 }
 
-function previewImage(frame: Frame, { src, crop }: FramePicture, context = 'preview') {
+function previewImage(frame: Frame, { src, crop, photoId }: FramePicture, context = 'preview') {
   const { reason } = frame.preview;
   if (!src)
     return `<div class="frame-screen"><p class="help">${html(reason || 'No photo is predicted yet.')}</p></div>`;
@@ -517,7 +583,45 @@ function previewImage(frame: Frame, { src, crop }: FramePicture, context = 'prev
     'Why this photo?',
     reason,
   );
-  return frameScreen(frame, picture(src, crop), help);
+  const link = photoLink(
+    photoId,
+    `Photo details: next photo for ${frame.name}`,
+    `${context}-${frame.id}`,
+    context === 'detail' ? frame : '#frames/preview',
+  );
+  return frameScreen(frame, picture(src, crop), help, link);
+}
+
+type PhotoLink = { href: string; label: string; source: string };
+
+function photoLink(
+  photo: string | null,
+  label: string,
+  source: string,
+  parent: '#frames' | '#frames/preview' | Frame,
+): PhotoLink | undefined {
+  if (photo == null) return;
+  // Both gallery views stay mounted. Only modal links inherit the current view.
+  const query = new URLSearchParams({
+    ...(typeof parent === 'string' ? {} : { frame: String(parent.link_id) }),
+    photo,
+  });
+  return { href: `${typeof parent === 'string' ? parent : pageHash()}?${query}`, label, source };
+}
+
+function photoSurface(
+  tag: 'div' | 'span',
+  classes: string,
+  style: string,
+  content: string,
+  link?: PhotoLink,
+) {
+  if (!link) return `<${tag} class="${classes}" style="${style}">${content}</${tag}>`;
+  const hint =
+    tag === 'div'
+      ? `<span class="frame-photo-label" aria-hidden="true">Photo details${icon('chevron')}</span>`
+      : '';
+  return `<a class="${classes} frame-photo" style="${style}" href="${html(link.href)}" aria-label="${html(link.label)}" data-photo-source="${html(link.source)}">${content}${hint}</a>`;
 }
 
 function frameHelp(frame: Frame, kind: string, symbol: string, label: string, description?: string) {
@@ -577,6 +681,15 @@ function hideFailedMedia(event: Event) {
   if (prints) {
     img.closest('.frame-prints > span')?.remove();
     if (!prints.childElementCount) prints.remove();
+  }
+  const historyEntry = img.closest('.history-entry');
+  if (historyEntry) $('[data-history-unavailable]', historyEntry).hidden = false;
+  const link = img.closest('.frame-photo[href]');
+  if (link) {
+    if (document.activeElement === link)
+      (find('.frame-title', article ?? modal) ?? $('#modal-title', modal)).focus({ preventScroll: true });
+    link.removeAttribute('href');
+    link.removeAttribute('aria-label');
   }
   img.hidden = true;
 }

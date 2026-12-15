@@ -7,6 +7,7 @@ import {
   decodeSubjects,
   parseUpdate,
 } from '../contracts.js';
+import { frameDialogHash, photoDialogParams } from '../routing.js';
 
 // A small household in the shape returned by engine::state_page. Older confirmed
 // deliveries lack a crop; the next scheduled pick always has one if there's a photo.
@@ -99,6 +100,18 @@ function invalid(decode: () => unknown) {
 const workspace = decodeState(state);
 check(workspace.frames[0]?.preview.crop?.h === 0.75, 'Scheduled crop lost');
 check(workspace.frames[0]?.history[0]?.crop === null, 'Legacy delivery rejected');
+check(
+  frameDialogHash(`#frames/preview?frame=1&photo=${id}&region=a`) === '#frames/preview?frame=1',
+  'Return from a photo editor to the same frame and view',
+);
+check(
+  photoDialogParams(id, 'new', `#frames?frame=1&photo=${id}`).frame === '1',
+  'Photo edits retain their frame context',
+);
+check(
+  !photoDialogParams(id, null, '#photos?frame=1').frame && !frameDialogHash('#frames/preview'),
+  'Gallery photos have no frame dialog parent',
+);
 check(workspace.photos[0]?.regions[0]?.id === 'a', 'Missing region');
 check(decodePhotos({ photo_total: 49, photos: [photo] }, 48).photos[0]?.id === id, 'Missing last page');
 invalid(() => decodePhotos({ photo_total: 49, photos: [] }, 48));

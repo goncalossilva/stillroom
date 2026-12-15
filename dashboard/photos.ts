@@ -1,4 +1,4 @@
-import { action, getPhoto, getPhotoIds, getPhotos, uploadPhoto, type Save } from './api.js';
+import { action, ApiError, getPhoto, getPhotoIds, getPhotos, uploadPhoto, type Save } from './api.js';
 import { kind, normalizedRegion, type Crop, type Photo, type Region, type State } from './contracts.js';
 import {
   bindForm,
@@ -35,7 +35,7 @@ import {
 } from './dom.js';
 import { PhotoGrid, photoPage, type GridPosition } from './grid.js';
 import { exampleHint, media, nameInput, portraitImage, sameName, subjectUrl, thumbUrl } from './portraits.js';
-import { pageHash, route } from './routing.js';
+import { pageHash, photoDialogParams, route } from './routing.js';
 
 const photoDeleteBatchSize = 800;
 const dimensions: readonly [keyof Crop, string][] = [
@@ -329,7 +329,7 @@ export function createPhotos({
     regionId?: string | null,
   ): Promise<void> {
     if (id == null) return;
-    linkDialog(regionId ? { photo: id, region: regionId } : { photo: id });
+    linkDialog(photoDialogParams(id, regionId));
     if (modal.open && activePhoto?.id === id) {
       show(activePhoto);
       return;
@@ -359,6 +359,10 @@ export function createPhotos({
       if (modal.open && body.isConnected) show(photo);
     } catch (error) {
       if (modal.open && body.isConnected) {
+        if (route().main === 'frames' && error instanceof ApiError && error.status === 404) {
+          body.innerHTML = '<p class="alert" role="alert">This photo is no longer available.</p>';
+          return;
+        }
         body.innerHTML = `<div class="stack"><p class="alert" role="alert">${html(asError(error).message)}</p><div>${button('Try again', 'retry-photo-details')}</div></div>`;
         $('button', body).addEventListener('click', () => {
           void openPhotoById(id, index, regionId);
@@ -380,7 +384,7 @@ export function createPhotos({
   }
 
   function openPhoto(photo: Photo, { focusAction, backgroundId }: OpenPhotoOptions = {}): void {
-    linkDialog(backgroundId == null ? { photo: photo.id } : { photo: photo.id, region: backgroundId });
+    linkDialog(photoDialogParams(photo.id, backgroundId));
     const regions = photo.regions.filter(region => region.labelable);
     const background = photo.regions.filter(region => !region.labelable);
     const hasBodies = background.some(region => region.body_only);
@@ -768,6 +772,8 @@ export function createPhotos({
         return;
       }
       render();
+    } else if (route().main === 'frames') {
+      render();
     }
     modal.close();
   }
@@ -826,7 +832,7 @@ export function createPhotos({
         themesOpen: !!find('.photo-themes[open]', modal),
       };
     }
-    linkDialog({ photo: photo.id, region: region?.id ?? 'new' });
+    linkDialog(photoDialogParams(photo.id, region?.id ?? 'new'));
     activePhoto = photo;
     if (region) {
       const hint = recognitionHint(region, photo.excluded);

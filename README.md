@@ -32,7 +32,7 @@ curl -fsSL https://raw.githubusercontent.com/goncalossilva/stillroom/main/.env.e
 4. In **Subjects**, check the groups and name people or cats. You can also open a photo to label someone Stillroom missed.
 5. In **Calendar**, expand **Themes** below **Special dates** to edit the six starter themes or describe your own.
 
-In **Current**, a battery icon appears at 20% or less. Hover over it, focus it or tap it to see the charge. **Frames** flags a wake that’s over five minutes late. Open a frame for its last contact, battery, firmware and display history. **Sync now** reads an awake frame without changing its settings. Until the first confirmed display, Stillroom can show a thumbnail of the frame’s previous gallery picture if the device makes it available.
+In **Current**, a battery icon appears at 20% or less. Hover over it, focus it or tap it to see the charge. **Frames** flags a wake that’s over five minutes late. Choose a frame’s name for its last contact, battery, firmware and display history. Open a current, predicted or past photo to see its details in the library. **Sync now** reads an awake frame without changing its settings. Until the first confirmed display, Stillroom can show a thumbnail of the frame’s previous gallery picture if the device makes it available.
 
 Enable **Smart Enhance** when adding or editing a frame to lift shadows and boost color in darker photos. It’s off by default. Stillroom applies its own adjustment to Preview, scheduled pictures and **Show now**, not to your library or the frame’s settings. It doesn’t sync with the mobile app.
 

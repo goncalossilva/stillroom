@@ -1,12 +1,21 @@
 import { action, ApiError, getPhoto, getState, type Save } from './api.js';
 import { createCalendar } from './calendar.js';
 import { parseUpdate, type State, type Update } from './contracts.js';
-import { bindDialogs, flash, isUpdating, modal, run, updateWorkspace, workspace } from './dialogs.js';
+import {
+  bindDialogs,
+  flash,
+  isUpdating,
+  modal,
+  pushDialog,
+  run,
+  updateWorkspace,
+  workspace,
+} from './dialogs.js';
 import { $, asError, button, find, itemById, page, replacementControl } from './dom.js';
 import { createFrames, switchFrameView, updateWakeAlerts } from './frames.js';
 import { createPhotos } from './photos.js';
 import { bindPortraits } from './portraits.js';
-import { pageHash, route } from './routing.js';
+import { dialogParams, frameDialogHash, pageHash, route } from './routing.js';
 import { createSubjects, subjectsSkeleton } from './subjects.js';
 
 $('.skip-link').addEventListener('click', event => {
@@ -200,6 +209,24 @@ function openDashboard(initial: State) {
 
   function dispatch(event: MouseEvent) {
     if (!(event.target instanceof Element)) return;
+    const link = event.target.closest('a.frame-photo[href]');
+    if (link instanceof HTMLAnchorElement) {
+      if (
+        event.defaultPrevented ||
+        event.button ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey
+      )
+        return;
+      event.preventDefault();
+      link.focus({ preventScroll: true });
+      frames.rememberPhotoOrigin(link);
+      pushDialog(link.hash);
+      openLinkedDialog({ replace: true });
+      return;
+    }
     const control = event.target.closest('[data-action]');
     if (
       !(control instanceof HTMLButtonElement) ||
@@ -217,15 +244,20 @@ function openDashboard(initial: State) {
         return;
     }
     const { main } = route();
-    if (main === 'frames') frames.dispatch(control);
+    if (main === 'frames' && !(modal.contains(control) && dialogParams().has('photo')))
+      frames.dispatch(control);
     else if (main === 'calendar') calendar.dispatch(control);
     else photos.dispatch(control); // Photos also open from subject appearances.
   }
 
   function navigate(event: HashChangeEvent) {
     if (event.newURL !== location.href) return;
-    if (modal.open) modal.close();
-    if (pageHash(new URL(event.oldURL).hash) !== pageHash()) {
+    const previous = new URL(event.oldURL).hash;
+    const frameDialog = frameDialogHash();
+    // Back/Forward between a frame and one of its photos reuses the dialog.
+    const sameFrame = frameDialog != null && frameDialog === frameDialogHash(previous);
+    if (modal.open && !sameFrame) modal.close();
+    if (pageHash(previous) !== pageHash()) {
       const { main, preview } = route();
       const gallery = find('.frame-gallery', workspace);
       if (gallery && main === 'frames') {
@@ -237,26 +269,23 @@ function openDashboard(initial: State) {
       }
     }
     subjects.syncSplitRoute();
-    openLinkedDialog();
+    const restoreFrame = sameFrame && dialogParams(previous).has('photo') && !dialogParams().has('photo');
+    if (restoreFrame) photos.closePhoto();
+    openLinkedDialog({ replace: sameFrame, restoreFrame });
   }
 
-  function openLinkedDialog() {
-    const query = location.hash.split('?')[1];
-    if (!query || modal.open) return;
-    const params = new URLSearchParams(query);
+  function openLinkedDialog({ replace = false, restoreFrame = false } = {}) {
+    if (!location.hash.includes('?') || (modal.open && !replace)) return;
+    const params = dialogParams();
     const { main } = route();
-    if (main === 'frames') {
-      if (frames.openLinked(params)) return;
-    } else if (main === 'calendar') {
-      if (calendar.openLinked(params)) return;
-    } else {
-      const photoId = params.get('photo');
-      if (photoId && /^[a-f0-9]{64}$/.test(photoId)) {
-        void photos.openPhotoById(photoId, undefined, params.get('region'));
-        return;
-      }
-      if (main === 'subjects' && subjects.openLinkedSubject(params)) return;
+    const photoId = params.get('photo');
+    if (main !== 'calendar' && photoId && /^[a-f0-9]{64}$/.test(photoId)) {
+      void photos.openPhotoById(photoId, undefined, params.get('region'));
+      return;
     }
+    if (main === 'frames' && frames.openLinked(params, restoreFrame)) return;
+    if (main === 'calendar' && calendar.openLinked(params)) return;
+    if (main === 'subjects' && subjects.openLinkedSubject(params)) return;
     history.replaceState(null, '', pageHash());
     flash('This link is no longer available.');
   }

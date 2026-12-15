@@ -1,6 +1,6 @@
 import { $, asError, button, find, html, replacementControl, required } from './dom.js';
 import { isRecord } from './contracts.js';
-import { pageHash } from './routing.js';
+import { dialogParams, frameDialogHash, pageHash } from './routing.js';
 
 export const workspace = $('#workspace');
 export const modal = required('#modal', HTMLDialogElement);
@@ -10,8 +10,8 @@ let dialogHash: string | undefined;
 let noticeTimer: number | undefined;
 let updating: Promise<void> | undefined;
 
-// One history entry per dialog, even when moving between nested editors. A
-// pasted link has no parent, so dismiss it in place instead of leaving Stillroom.
+// One entry per details view, even when moving between its editors. Opening
+// a photo from a frame dialog adds an entry so Back can revisit the frame.
 export function linkDialog(params: string | Record<string, string | number>) {
   const query =
     typeof params === 'string'
@@ -20,7 +20,11 @@ export function linkDialog(params: string | Record<string, string | number>) {
   dialogHash = `${pageHash()}?${query}`;
   if (location.hash === dialogHash) return;
   if (location.hash.includes('?')) history.replaceState(history.state, '', dialogHash);
-  else history.pushState({ dialog: true }, '', dialogHash);
+  else pushDialog(dialogHash);
+}
+
+export function pushDialog(hash: string) {
+  history.pushState({ dialog: true }, '', hash);
 }
 
 export function dialog(title: string, content: string, wide = false) {
@@ -88,11 +92,16 @@ export function bindDialogs({
   modal.addEventListener('close', () => {
     if (modal.open) return;
     if (dialogHash === location.hash) {
+      const parent = dialogParams().has('photo') ? frameDialogHash() : undefined;
       if (hasDialogEntry()) history.back();
+      else if (parent) location.replace(parent);
       else history.replaceState(null, '', pageHash());
     }
     dialogHash = undefined;
-    const trigger = dialogTrigger?.isConnected ? dialogTrigger : replacementControl(dialogTrigger);
+    const trigger =
+      dialogTrigger?.isConnected && !dialogTrigger.matches('.frame-photo:not([href])')
+        ? dialogTrigger
+        : replacementControl(dialogTrigger);
     const index = dialogTrigger?.dataset['photoIndex'];
     if (trigger || index == null || !restoreFocus(Number(index)))
       (trigger ?? workspace).focus({ preventScroll: true });
