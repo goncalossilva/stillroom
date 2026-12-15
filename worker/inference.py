@@ -10,6 +10,7 @@ import cv2
 import litert_lm
 import numpy as np
 import onnxruntime as ort
+from cv2.typing import MatLike
 from numpy.typing import NDArray
 from PIL import Image
 
@@ -17,6 +18,9 @@ from . import models
 
 Vector = NDArray[np.float32]
 Box = tuple[float, float, float, float]
+
+# The catalog stores little-endian float32 embeddings on every platform.
+VECTOR_DTYPE = np.dtypes.Float32DType().newbyteorder("<")
 
 EMBEDDING_SIZE = 768
 CPU_THREADS = 2
@@ -41,16 +45,16 @@ class Region:
 @dataclass(frozen=True)
 class _FaceHit:
     box: Box
-    face: np.ndarray
+    face: Vector
     mirrored: bool
 
 
-def normalized(value: np.ndarray) -> Vector:
-    vector = np.asarray(value, dtype="<f4").reshape(-1)
+def normalized(value: NDArray[np.generic]) -> Vector:
+    vector = np.asarray(value, dtype=VECTOR_DTYPE).reshape(-1)
     norm = float(np.linalg.norm(vector))
     if not math.isfinite(norm) or norm < 1e-8:
         raise ValueError("non-finite or empty model output")
-    return np.asarray(vector / norm, dtype="<f4")
+    return np.asarray(vector / norm, dtype=VECTOR_DTYPE)
 
 
 def theme_score(text: Vector, image: Vector) -> float:
@@ -63,11 +67,11 @@ def bounded_box(x: float, y: float, w: float, h: float, width: int, height: int)
     return left, top, max(0.0, right - left), max(0.0, bottom - top)
 
 
-def _imagenet_input(rgb: np.ndarray) -> np.ndarray:
+def _imagenet_input(rgb: MatLike) -> Vector:
     pixels = rgb.astype(np.float32) / 255
     pixels -= np.asarray([0.485, 0.456, 0.406], "f")
     pixels /= np.asarray([0.229, 0.224, 0.225], "f")
-    return np.ascontiguousarray(pixels.transpose(2, 0, 1)[None])
+    return np.ascontiguousarray(pixels.transpose(2, 0, 1)[None], dtype=np.float32)
 
 
 def _same_face(a: Box, b: Box) -> bool:
@@ -85,9 +89,16 @@ def _position_in_body(face: Box, body: Box) -> tuple[float, float]:
     return (fx + fw / 2 - x) / w, (fy + fh / 2 - y) / h
 
 
+def _float_tensor(value: object) -> Vector:
+    # The pinned ONNX models declare dense float32 outputs, but run() can return other types.
+    if not isinstance(value, np.ndarray) or value.dtype != np.float32:
+        raise ValueError("expected a float32 ONNX output tensor")
+    return np.asarray(value, dtype=np.float32)
+
+
 def _tilted_crop(
-    bgr: np.ndarray, center: tuple[float, float], extent: int, angle: int
-) -> tuple[np.ndarray, np.ndarray]:
+    bgr: MatLike, center: tuple[float, float], extent: int, angle: int
+) -> tuple[MatLike, MatLike]:
     # Center on the detected face, not the padded crop: it can be cut off at a photo edge.
     side = min(1024, extent)
     transform = np.asarray(cv2.getRotationMatrix2D(center, angle, side / extent), dtype=np.float64)
@@ -97,11 +108,11 @@ def _tilted_crop(
 
 
 def _recovery_box(
-    face: np.ndarray,
+    face: Vector,
     angle: int,
     crop: tuple[int, int, int, int],
     size: tuple[int, int],
-    inverse: np.ndarray | None,
+    inverse: MatLike | None,
 ) -> Box:
     # Undo rotation for ownership, but align in the detected orientation.
     left, top, right, bottom = crop
@@ -142,7 +153,7 @@ def _owns_face(person: Region, box: Box, others: list[Region]) -> bool:
     return True
 
 
-def _usable_recovered_face(face: np.ndarray, width: int, height: int) -> bool:
+def _usable_recovered_face(face: Vector, width: int, height: int) -> bool:
     # Upscaling helps YuNet place the landmarks; it does not add detail for SFace.
     if face[-1] < DETECTION_SCORE or min(face[2:4]) < 20:
         return False
@@ -157,7 +168,7 @@ def _usable_recovered_face(face: np.ndarray, width: int, height: int) -> bool:
     eyes = left_eye - right_eye
     below = (right_mouth + left_mouth - right_eye - left_eye) / 2
     span_sq = float(eyes @ eyes)
-    return (
+    return bool(
         span_sq >= 9**2
         and (left_mouth - right_mouth) @ eyes > 0.25 * span_sq
         and eyes[0] * below[1] - eyes[1] * below[0] > 0.3 * span_sq
@@ -167,7 +178,7 @@ def _usable_recovered_face(face: np.ndarray, width: int, height: int) -> bool:
 class Analyzer:
     version = "embeddinggemma2-440m:catalog-v1"
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path) -> None:
         self.root = root
         self.opts = ort.SessionOptions()
         self.opts.intra_op_num_threads = CPU_THREADS
@@ -254,7 +265,7 @@ class Analyzer:
         bgr = cv2.cvtColor(np.asarray(image.crop(bounds)), cv2.COLOR_RGB2BGR)
         observed: Box | None = None
         upright: _FaceHit | None = None
-        alignments: list[tuple[np.ndarray, list[_FaceHit]]] = []
+        alignments: list[tuple[MatLike, list[_FaceHit]]] = []
         angles: tuple[int, ...] = (0, 90, -90, 180)
         if not is_body:
             angles += (45, -45)
@@ -312,7 +323,7 @@ class Analyzer:
                 return result
         return None
 
-    def _face_views(self, crop: np.ndarray, *, scan_all: bool) -> Iterator[tuple[bool, np.ndarray]]:
+    def _face_views(self, crop: MatLike, *, scan_all: bool) -> Iterator[tuple[bool, Vector]]:
         height, width = crop.shape[:2]
         length = max(width, height)
         found = False
@@ -333,7 +344,7 @@ class Analyzer:
                         points[:] = points[:, [1, 0, 2, 4, 3]]
                 yield mirrored, faces
 
-    def _consistent_face(self, crop: np.ndarray, hits: list[_FaceHit]) -> Region | None:
+    def _consistent_face(self, crop: MatLike, hits: list[_FaceHit]) -> Region | None:
         # One vote per view: three hits necessarily cover at least two scales.
         if len(hits) < 3:
             return None
@@ -351,14 +362,14 @@ class Analyzer:
             return None
         return Region("person", best.box, PERSON_MODEL, normalized(vectors.mean(axis=0)))
 
-    def _bodies(self, rgb: np.ndarray) -> Iterator[Box]:
+    def _bodies(self, rgb: MatLike) -> Iterator[Box]:
         height, width = rgb.shape[:2]
         ratio = 640 / max(height, width)
         scaled = cv2.resize(rgb, (max(1, int(width * ratio)), max(1, int(height * ratio))))
         padded = np.full((640, 640, 3), 114, np.float32)
         padded[: scaled.shape[0], : scaled.shape[1]] = scaled
         tensor = padded.transpose(2, 0, 1)[None]
-        pred = self.yolox.run(["output"], {"images": tensor})[0][0]
+        pred = _float_tensor(self.yolox.run(["output"], {"images": tensor})[0])[0]
         grids, strides = self.anchors
         center = (pred[:, :2] + grids) * strides
         sides = np.exp(pred[:, 2:4]) * strides
@@ -372,9 +383,10 @@ class Analyzer:
             if min(box[2:]) > 0:
                 yield box
 
-    def _cats(self, rgb: np.ndarray) -> Iterator[Box]:
+    def _cats(self, rgb: MatLike) -> Iterator[Box]:
         tensor = _imagenet_input(cv2.resize(rgb, (384, 384)))
-        boxes, logits = self.rfdetr.run(["dets", "labels"], {"input": tensor})
+        dets, labels = self.rfdetr.run(["dets", "labels"], {"input": tensor})
+        boxes, logits = _float_tensor(dets), _float_tensor(labels)
         # RF-DETR uses independent logits and original COCO IDs (cat = 17).
         scores = np.exp(-np.logaddexp(0.0, -logits[0, :, 17]))
         for cx, cy, w, h in boxes[0, scores >= CAT_SCORE].tolist():
@@ -398,9 +410,9 @@ class Analyzer:
             return None
         crop = image.crop((int(x * iw), int(y * ih), int((x + w) * iw), int((y + h) * ih)))
         tensor = _imagenet_input(np.asarray(crop.resize((224, 224), Image.Resampling.BILINEAR)))
-        return normalized(self.pet.run(["embedding"], {"input": tensor})[0])
+        return normalized(_float_tensor(self.pet.run(["embedding"], {"input": tensor})[0]))
 
-    def _faces(self, rgb: np.ndarray) -> list[Region]:
+    def _faces(self, rgb: MatLike) -> list[Region]:
         # Limit the larger edge for YuNet; SFace aligns landmarks in the full raster.
         height, width = rgb.shape[:2]
         bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
@@ -417,8 +429,8 @@ class Analyzer:
         return result
 
     def _face_detections(
-        self, bgr: np.ndarray, scale: float, interpolation: int = cv2.INTER_LINEAR
-    ) -> np.ndarray:
+        self, bgr: MatLike, scale: float, interpolation: int = cv2.INTER_LINEAR
+    ) -> Vector:
         height, width = bgr.shape[:2]
         size = (max(1, round(width * scale)), max(1, round(height * scale)))
         self.yunet.setInputSize(size)
@@ -430,7 +442,7 @@ class Analyzer:
         faces[:, 1:14:2] *= height / size[1]
         return faces
 
-    def _face_vector(self, bgr: np.ndarray, face: np.ndarray) -> Vector:
+    def _face_vector(self, bgr: MatLike, face: Vector) -> Vector:
         return normalized(self.sface.feature(self.sface.alignCrop(bgr, face)))
 
     def _embed(self, content: str | litert_lm.Content) -> Vector:
@@ -441,7 +453,7 @@ class Analyzer:
         response = self.encoder.compute_embedding(content, options)
         if len(response.embedding) != EMBEDDING_SIZE:
             raise ValueError(f"unexpected EmbeddingGemma output size: {len(response.embedding)}")
-        return normalized(np.asarray(response.embedding, dtype="<f4"))
+        return normalized(np.asarray(response.embedding, dtype=VECTOR_DTYPE))
 
     def _session(self, key: str) -> ort.InferenceSession:
         return ort.InferenceSession(
@@ -482,11 +494,11 @@ class Analyzer:
         return cv2.FaceRecognizerSF.create(str(models.require_file(self.root, "sface")), "")
 
     @cached_property
-    def anchors(self) -> tuple[np.ndarray, np.ndarray]:
+    def anchors(self) -> tuple[NDArray[np.int_], NDArray[np.int_]]:
         grids, strides = [], []
         for stride in (8, 16, 32):
             n = 640 // stride
             xx, yy = np.meshgrid(np.arange(n), np.arange(n))
             grids.append(np.stack((xx, yy), axis=-1).reshape(-1, 2))
             strides.append(np.full((n * n, 1), stride))
-        return np.vstack(grids), np.vstack(strides)
+        return np.vstack(grids, dtype=np.int_), np.vstack(strides, dtype=np.int_)

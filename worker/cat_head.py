@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 import cv2
 import numpy as np
 from cv2.data import haarcascades
+from cv2.typing import MatLike
 from PIL import Image
 
 if TYPE_CHECKING:
@@ -79,7 +80,7 @@ class CatHeadFinder:
             raise RuntimeError("OpenCV frontal cat face cascades are unavailable")
         return classifiers
 
-    def _windows(self, gray: np.ndarray, min_side: int) -> Iterator[_Hit]:
+    def _windows(self, gray: MatLike, min_side: int) -> Iterator[_Hit]:
         for angle in (0, -5, 5, -10, 10, -15, 15):
             view, inverse = _rotated(gray, angle)
             for index, classifier in enumerate(self._cascades):
@@ -92,7 +93,7 @@ class CatHeadFinder:
                     yield _Hit(float(cx), float(cy), float(w), angle, index == 1)
 
 
-def _rotated(gray: np.ndarray, angle: int) -> tuple[np.ndarray, np.ndarray | None]:
+def _rotated(gray: MatLike, angle: int) -> tuple[MatLike, MatLike | None]:
     if angle == 0:
         return gray, None
     h, w = gray.shape

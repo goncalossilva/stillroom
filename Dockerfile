@@ -37,7 +37,7 @@ COPY worker/ ./worker/
 COPY src/schema.sql src/classified_regions.sql ./src/
 RUN --network=none ruff check --config worker/pyproject.toml worker && \
     ruff format --check --config worker/pyproject.toml worker && \
-    mypy --config-file worker/pyproject.toml worker && \
+    ty check --project worker --python /opt/venv worker && \
     python -m unittest discover -s worker/tests -v
 
 # Only the pinned manifest and downloader affect the model layer, not app changes.

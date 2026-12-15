@@ -3,6 +3,7 @@ from unittest.mock import Mock, patch
 
 import cv2
 import numpy as np
+from cv2.typing import MatLike
 from PIL import Image, ImageDraw
 
 from worker.cat_head import CatHeadFinder, _agreeing_hits, _Hit
@@ -20,7 +21,7 @@ def marker_photo(*centers: tuple[int, int]) -> Image.Image:
     return photo
 
 
-def marker_windows(gray: np.ndarray, **_options: object) -> list[tuple[int, int, int, int]]:
+def marker_windows(gray: MatLike, **_options: object) -> list[tuple[int, int, int, int]]:
     # Stand in for a cascade: report a square centered on each marker in the rotated ROI.
     _, _, _, centers = cv2.connectedComponentsWithStats((gray > 200).astype(np.uint8))
     return [(round(x - 24), round(y - 24), 48, 48) for x, y in centers[1:]]
@@ -28,7 +29,7 @@ def marker_windows(gray: np.ndarray, **_options: object) -> list[tuple[int, int,
 
 class CatHeadFinderTest(unittest.TestCase):
     def test_agreeing_rotated_views_map_back_to_the_unpadded_window(self) -> None:
-        def rotated_only(gray: np.ndarray, **options: object) -> list[tuple[int, int, int, int]]:
+        def rotated_only(gray: MatLike, **options: object) -> list[tuple[int, int, int, int]]:
             # The expanded rotation has a neutral border; the upright view is black here.
             return marker_windows(gray, **options) if gray[0, 0] == 127 else []
 

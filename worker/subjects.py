@@ -91,7 +91,7 @@ def seed_groups(vectors: Vector, singles: list[Group], floor: float) -> list[Gro
     """Every pair in a seed must match, even if they have a common neighbor."""
     remaining = np.ones(len(singles), dtype=bool)
     indices = np.array([group.members[0] for group in singles], dtype=np.intp)
-    seeds = []
+    seeds: list[Group] = []
     for start in range(0, len(singles), BLOCK):
         batch = start + np.flatnonzero(remaining[start : start + BLOCK])
         scores = np.dot(vectors[indices[batch]], vectors[indices[start:]].T)

@@ -21,15 +21,24 @@ The web service validates uploads and writes normalized JPEGs. The worker analyz
 
 ## Development checks
 
+From the repository root, install the locked dependencies with uv on a supported wheel platform (use Linux if wheels are unavailable on your host). Only the sync needs network access:
+
 ```sh
 uv sync --project worker --locked --no-build
 worker/.venv/bin/ruff check --config worker/pyproject.toml worker
 worker/.venv/bin/ruff format --check --config worker/pyproject.toml worker
-worker/.venv/bin/mypy --config-file worker/pyproject.toml worker
+worker/.venv/bin/ty check --project worker worker
 worker/.venv/bin/python -m unittest discover -s worker/tests -v
-# Use verified weights from the image. Omit the test-only path if they are at /models.
+```
+
+Ruff requires parameter and return annotations. ty checks the worker and tests against Python 3.11, the supported minimum, and fails on warnings and unused suppressions. No typing rules or imports are suppressed. ONNX outputs are checked before use; SQLite query types come from the catalog schema and each selected column, not from driver stubs.
+
+To smoke-test real inference offline, use the verified weights from the image. Omit the test-only path if they are at `/models`:
+
+```sh
 STILLROOM_TEST_MODEL_DIR=/path/to/models STILLROOM_MODEL_SMOKE=1 \
-  worker/.venv/bin/python -m unittest -v worker.tests.test_analysis.RealInferenceTest worker.tests.test_faces.RealFaceRecoveryTest
+  worker/.venv/bin/python -m unittest -v \
+  worker.tests.test_analysis.RealInferenceTest worker.tests.test_faces.RealFaceRecoveryTest
 ```
 
 The smoke test checks English and Portuguese themes, scene similarity, and reuse of analysis across offline jobs. Two fixtures can catch preprocessing and score regressions, not establish household accuracy. Fixtures: NASA's public-domain Eileen Collins photo via [scikit-image](https://github.com/scikit-image/scikit-image/blob/v0.24.0/skimage/data/astronaut.png), and Aerandir09's [Matisse](https://commons.wikimedia.org/wiki/File:Felis_silvestris_catus_gatto_Matisse.jpg), CC0.

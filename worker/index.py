@@ -7,7 +7,7 @@ import os
 import sqlite3
 import sys
 from collections import Counter, defaultdict
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import closing, contextmanager
 from io import BytesIO
 from itertools import chain
@@ -23,6 +23,7 @@ from .inference import (
     CAT_MODEL,
     FACE_ONLY_MODEL,
     PERSON_MODEL,
+    VECTOR_DTYPE,
     Analyzer,
     Region,
     Vector,
@@ -193,7 +194,7 @@ def retry_photo_faces(db: sqlite3.Connection, analysis: Analyzer, pid: str, sour
     for _, model, x, y, w, h, blob, _, _ in rows:
         if blob is None or model != PERSON_MODEL:
             model = LEGACY_FACE_MISSES.get(model, model)
-        vector = np.frombuffer(blob, "<f4") if blob is not None else None
+        vector = np.frombuffer(blob, VECTOR_DTYPE) if blob is not None else None
         people.append(Region("person", (x, y, w, h), model, vector))
     try:
         jpeg = Path(source).read_bytes()
@@ -302,7 +303,7 @@ def save_region(db: sqlite3.Connection, photo: str, r: Region) -> str:
 
 
 @contextmanager
-def write_snapshot(db: sqlite3.Connection) -> Iterator[None]:
+def write_snapshot(db: sqlite3.Connection) -> Generator[None, None, None]:
     # Re-check input data under a short writer lock after computing outside the transaction.
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -317,7 +318,7 @@ def score_themes(db: sqlite3.Connection, analysis: Analyzer) -> int:
         cached = db.execute(
             "SELECT embedding FROM worker_theme_text WHERE id=? AND prompt=? AND model=?", key
         ).fetchone()
-        text = np.frombuffer(cached[0], dtype="<f4") if cached else analysis.text_vector(prompt)
+        text = np.frombuffer(cached[0], VECTOR_DTYPE) if cached else analysis.text_vector(prompt)
         with write_snapshot(db):
             if not theme_current(db, tid, name, description):
                 continue
@@ -340,7 +341,7 @@ def score_themes(db: sqlite3.Connection, analysis: Analyzer) -> int:
                 break
             last = batch[-1][0]
             scores = [
-                (tid, theme_score(text, np.frombuffer(b, "<f4")), pid, analysis.version, b)
+                (tid, theme_score(text, np.frombuffer(b, VECTOR_DTYPE)), pid, analysis.version, b)
                 for pid, b in batch
             ]
             with write_snapshot(db):
@@ -356,10 +357,8 @@ def score_themes(db: sqlite3.Connection, analysis: Analyzer) -> int:
 
 
 def theme_current(db: sqlite3.Connection, tid: int, name: str, description: str) -> bool:
-    return db.execute("SELECT name,description FROM themes WHERE id=?", (tid,)).fetchone() == (
-        name,
-        description,
-    )
+    saved: object = db.execute("SELECT name,description FROM themes WHERE id=?", (tid,)).fetchone()
+    return (name, description) == saved
 
 
 Decisions = dict[str, set[tuple[str, int]]]
@@ -378,7 +377,7 @@ def suggestions(db: sqlite3.Connection) -> None:
         occupied.add((kind, pid, key))
         confirmed.update((d, side, key) for d, side in decisions.get(rid, ()))
         if blob is not None:
-            galleries[model].append((pid, label, np.frombuffer(blob, "<f4")))
+            galleries[model].append((pid, label, np.frombuffer(blob, VECTOR_DTYPE)))
 
     # Evaluate competing guesses together: bulk review must never present the same
     # name twice in one photo or on opposite sides of a human separation.
@@ -388,7 +387,7 @@ def suggestions(db: sqlite3.Connection) -> None:
     for rid, kind, model, pid, blob, label, _ in rows:
         if label or blob is None:
             continue
-        name = candidate(galleries[model], model, pid, np.frombuffer(blob, "<f4"))
+        name = candidate(galleries[model], model, pid, np.frombuffer(blob, VECTOR_DTYPE))
         if not name:
             continue
         key = name.translate(ASCII_LOWER)
@@ -424,7 +423,8 @@ def suggestions(db: sqlite3.Connection) -> None:
 
 def name_inputs(db: sqlite3.Connection) -> tuple[list[NameRow], set[tuple[str, str]], Decisions]:
     # Manual labels still occupy a place in a photo, but can't supply a vector.
-    rows = db.execute(
+    # sqlite3 cannot infer result types from our catalog schema and projection.
+    rows: list[NameRow] = db.execute(
         """SELECT r.id,r.kind,r.model,r.photo_id,
                   CASE WHEN NOT p.excluded AND r.model IN (?,?) THEN r.embedding END,
                   l.name,r.suggested_name FROM classified_regions r
@@ -434,7 +434,7 @@ def name_inputs(db: sqlite3.Connection) -> tuple[list[NameRow], set[tuple[str, s
                AND COALESCE(r.cluster_id,'') NOT GLOB 'manual:*')) ORDER BY r.id""",
         (PERSON_MODEL, CAT_MODEL),
     ).fetchall()
-    rejected = set(db.execute("SELECT region_id,lower(name) FROM rejections"))
+    rejected: set[tuple[str, str]] = set(db.execute("SELECT region_id,lower(name) FROM rejections"))
     return rows, rejected, separations(db)
 
 
@@ -514,7 +514,7 @@ def group_model(
     support_floor: float,
     review_floor: float,
 ) -> tuple[dict[str, str], list[tuple[float, list[str], list[str]]]]:
-    vectors = np.stack([np.frombuffer(row[2], "<f4") for row in items])
+    vectors = np.stack([np.frombuffer(row[2], VECTOR_DTYPE) for row in items])
     with np.errstate(over="ignore", invalid="ignore"):
         norms = np.linalg.norm(vectors, axis=1)
     valid = np.isfinite(norms) & (norms > 1e-8)
@@ -562,7 +562,7 @@ def subject_inputs(
                AND r.suggested_name IS NULL
                AND NOT EXISTS(SELECT 1 FROM labels WHERE region_id=r.id)
              ORDER BY r.id"""
-    rows = [
+    rows: list[list[SubjectRow]] = [
         db.execute(sql, (kind, model, dims * 4)).fetchall() for kind, model, dims, _ in IDENTITIES
     ]
     return rows, separations(db)

@@ -28,6 +28,7 @@ from worker.inference import (
     CAT_MODEL,
     FACE_ONLY_MODEL,
     PERSON_MODEL,
+    VECTOR_DTYPE,
     Analyzer,
     Region,
     Vector,
@@ -322,7 +323,7 @@ class ConcurrentEditsTest(unittest.TestCase):
         self.writer = self.enterContext(closing(sqlite3.connect(catalog)))
         self.writer.execute("PRAGMA foreign_keys=ON")
         test_catalog(self.db)
-        self.vector = np.array([1.0, 0.0], dtype="<f4")
+        self.vector = np.array([1.0, 0.0], dtype=VECTOR_DTYPE)
         self.analysis = Mock(spec=Analyzer, version="test-model")
         for pid in ("a", "b", "c"):
             source = self.data / f"{pid}.jpg"
@@ -672,7 +673,7 @@ class ConcurrentEditsTest(unittest.TestCase):
         )
 
 
-class ModelLoadTest(unittest.TestCase):
+class ModelBoundaryTest(unittest.TestCase):
     def test_missing_model_fails_only_on_use(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             analysis = Analyzer(Path(tmp))
@@ -688,6 +689,20 @@ class ModelLoadTest(unittest.TestCase):
                     with self.assertRaises(FileNotFoundError) as raised:
                         getattr(analysis, name)
                     self.assertEqual(str(raised.exception), f"missing model file: {tmp}/{filename}")
+
+    def test_cat_detector_rejects_non_tensor_or_non_float32_output(self) -> None:
+        analysis = Analyzer(Path("missing-models"))
+        image = Image.new("RGB", (128, 128))
+        boxes = np.empty((1, 0, 4), dtype=np.float32)
+        for labels in ({}, np.empty((1, 0, 91), dtype=np.int64)):
+            with (
+                self.subTest(output=type(labels)),
+                patch.object(
+                    analysis, "_session", return_value=Mock(run=Mock(return_value=[boxes, labels]))
+                ),
+                self.assertRaisesRegex(ValueError, "expected a float32 ONNX output tensor"),
+            ):
+                analysis.regions(image, cats_only=True)
 
 
 @unittest.skipUnless(os.environ.get("STILLROOM_MODEL_SMOKE") == "1", "requires the pinned models")
@@ -827,7 +842,7 @@ class RealInferenceTest(unittest.TestCase):
                     self.assertEqual(cats[0], cats[1])
 
     def unit_vector(self, blob: bytes) -> Vector:
-        vector = np.frombuffer(blob, "<f4")
+        vector = np.frombuffer(blob, VECTOR_DTYPE)
         self.assertEqual(vector.shape, (768,))
         self.assertAlmostEqual(float(np.linalg.norm(vector)), 1.0, delta=1e-4)
         return vector
