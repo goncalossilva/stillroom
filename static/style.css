@@ -229,7 +229,12 @@ button.region-box:focus-visible { outline: 2px solid white; box-shadow: 0 0 0 6p
 .region-number { position: absolute; top: 0; left: 0; background: var(--ink); color: white; font: .7rem/1 var(--mono); padding: .15rem .25rem; }
 .region-index { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .5rem; }
 .photo-detail .section-head { flex-wrap: wrap; margin-bottom: .6rem; }
-.photo-detail .spread { gap: .25rem .55rem; }
+.photo-detail .spread { flex-wrap: wrap; gap: .25rem .55rem; }
+.photo-detail .spread .actions { margin-left: auto; }
+.delete-preview { margin: 0; text-align: center; }
+.delete-thumb { height: min(25dvh, 180px); border-radius: 8px; }
+.delete-thumb img { object-fit: contain; }
+.delete-preview figcaption:not(:empty) { margin-top: .5rem; }
 .photo-detail li { gap: 0 1rem; }
 .background-regions summary { width: fit-content; padding-block: .6rem; }
 
@@ -325,7 +330,7 @@ dialog::backdrop { background: #211d196b; }
   .photo-caption, .photo-status { font-size: .65rem; padding: .2rem .4rem; }
   .photo-tile, .photo-placeholder { border-radius: 9px; }
   .settings-form { gap: 1rem; }
-  .section-head, .photo-detail .spread, li { flex-wrap: wrap; }
+  .section-head, li { flex-wrap: wrap; }
   .themes li, .log li { flex-wrap: nowrap; }
 }
 @media (max-width: 535px) {

@@ -859,7 +859,7 @@ function appearanceGrid(items: Appearance[], crops: boolean, selectable = false)
   return `<div class="appearance-grid${crops ? ' crops' : ''}">${items
     .map(
       (item, index) => `<div class="appearance">
-    <button class="photo-tile" type="button" data-action="photo-open" data-id="${html(item.photo_id)}" aria-label="Open photo for appearance ${index + 1}">
+    <button class="photo-tile" type="button" data-action="photo-open" data-id="${html(item.photo_id)}" data-region="${html(item.id)}" aria-label="Open photo for appearance ${index + 1}">
       ${crops ? portraitImage(item) : media(item.photo_id)}${item.excluded ? '<span class="photo-caption">Excluded</span>' : ''}</button>
     ${selectable ? `<input type="checkbox" name="region" value="${html(item.id)}" aria-label="Select appearance ${index + 1}">` : ''}</div>`,
     )

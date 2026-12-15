@@ -2,6 +2,7 @@ import { action, getPhoto, getPhotoIds, getPhotos, uploadPhoto, type Save } from
 import { kind, normalizedRegion, type Crop, type Photo, type Region, type State } from './contracts.js';
 import {
   bindForm,
+  closeDialogTo,
   dialog,
   flash,
   formEnd,
@@ -34,7 +35,7 @@ import {
 } from './dom.js';
 import { PhotoGrid, photoPage } from './grid.js';
 import { exampleHint, media, nameInput, portraitImage, sameName, subjectUrl, thumbUrl } from './portraits.js';
-import { route } from './routing.js';
+import { pageHash, route } from './routing.js';
 
 const photoDeleteBatchSize = 800;
 const dimensions: readonly [keyof Crop, string][] = [
@@ -219,7 +220,10 @@ export function createPhotos({
         selectAllPhotos();
         return;
       case 'photo-delete':
-        confirmPhotoDeletion();
+        if (photoSelection) confirmPhotoDeletion(photoSelection);
+        return;
+      case 'photo-delete-one':
+        if (photo) confirmPhotoDeletion(photo);
         return;
       case 'photo-retry':
         photoCatalog.failed.clear();
@@ -376,7 +380,9 @@ export function createPhotos({
     dialog(
       title,
       `<div class="stack photo-detail" data-photo="${html(photo.id)}">
-    <div class="spread"><p class="help">${[photo.filename && photo.captured_at && html(captureDate(photo)), photo.excluded && 'Excluded', photo.analyzed === false && 'Analysis pending'].filter(Boolean).join(' · ')}</p>${button(photo.excluded ? 'Restore to rotation' : 'Exclude from frames', 'photo-exclude', { id: photo.id, plain: true })}</div>
+    <div class="spread"><p class="help">${[photo.filename && photo.captured_at && html(captureDate(photo)), photo.excluded && 'Excluded', photo.analyzed === false && 'Analysis pending'].filter(Boolean).join(' · ')}</p>
+      <div class="actions">${button(photo.excluded ? 'Restore to rotation' : 'Exclude from frames', 'photo-exclude', { id: photo.id, plain: true })}
+        ${button('Delete photo', 'photo-delete-one', { id: photo.id, plain: true, danger: true })}</div></div>
     <div class="region-stage"><div class="region-board"><img src="${thumbUrl(photo.id)}" alt="Photo being annotated"></div></div>
     <p class="alert image-unavailable" role="status" hidden>The photo preview is unavailable. Existing labels and themes can still be edited.</p>
     ${
@@ -656,18 +662,24 @@ export function createPhotos({
     syncPhotoSelection(ids);
   }
 
-  function confirmPhotoDeletion(): void {
-    if (!photoSelection?.ids.size || deletingPhotos) return;
-    const ids = [...photoSelection.ids];
-    const label = `Delete ${photoCount(ids.length)}`;
+  function confirmPhotoDeletion(target: Photo | Selection): void {
+    const ids = 'ids' in target ? [...target.ids] : [target.id];
+    if (!ids.length || deletingPhotos) return;
+    const photo = 'id' in target ? target : undefined;
+    const label = photo ? 'Delete photo' : `Delete ${photoCount(ids.length)}`;
+    const preview = photo
+      ? `<figure class="delete-preview">${media(photo.id, 'delete-thumb')}<figcaption class="help">${html(photoTitle(photo, ''))}</figcaption></figure>`
+      : '';
+    const cancel = photo ? button('Cancel', 'photo-open', { id: photo.id }) : button('Cancel', 'modal-close');
     dialog(
       `${label}?`,
-      `<form class="stack"><p id="photo-delete-description">This permanently removes Stillroom’s copies and their annotations. The original files on your device are not affected.</p>
-    <p id="photo-delete-progress" class="help" role="status" hidden></p>${formErrorMarkup()}<div class="form-footer">${button('Cancel', 'modal-close')}<button type="submit" class="button danger">${label}</button></div></form>`,
+      `<form class="stack"><div id="photo-delete-description" class="stack">${preview}
+      <p>This permanently deletes ${ids.length === 1 ? 'the photo and its annotations' : 'these photos and their annotations'} from Stillroom. Original files on your device are not affected.</p></div>
+    <p id="photo-delete-progress" class="help" role="status" hidden></p>${formErrorMarkup()}<div class="form-footer">${cancel}<button type="submit" class="button danger">${label}</button></div></form>`,
     );
     modal.setAttribute('aria-describedby', 'photo-delete-description');
     const form = required('.dialog-body form', HTMLFormElement, modal);
-    $('[data-action="modal-close"]', form).focus({ preventScroll: true });
+    $('button[type="button"]', form).focus({ preventScroll: true });
     bindForm(form, () => deletePhotos(ids, form));
   }
 
@@ -675,7 +687,7 @@ export function createPhotos({
     return updateWorkspace(async () => {
       deletingPhotos = true;
       const controls = [
-        required('[data-action="modal-close"]', HTMLButtonElement, form),
+        required('button[type="button"]', HTMLButtonElement, form),
         required('.dialog-head button', HTMLButtonElement, modal),
       ];
       for (const control of controls) control.disabled = true;
@@ -687,17 +699,21 @@ export function createPhotos({
         while (confirmed < ids.length) {
           const chunk = ids.slice(confirmed, confirmed + photoDeleteBatchSize);
           progress.hidden = false;
-          progress.textContent = `Deleting photos · ${confirmed} of ${ids.length}`;
+          progress.textContent =
+            ids.length === 1 ? 'Deleting photo…' : `Deleting photos · ${confirmed} of ${ids.length}`;
           try {
             await action({ op: 'photo_delete', ids: chunk });
             confirmed += chunk.length;
           } catch (error) {
-            failure = `Deletion stopped after ${confirmed} of ${ids.length} confirmed. ${asError(error).message}`;
+            failure =
+              ids.length === 1
+                ? `Could not confirm deletion. ${asError(error).message}`
+                : `Deletion stopped after ${confirmed} of ${ids.length} confirmed. ${asError(error).message}`;
             break;
           }
         }
         photoSelection = undefined;
-        photoUpload = undefined;
+        if (!photoUpload?.busy) photoUpload = undefined;
         let reloadError = '';
         try {
           await reloadPhotoWorkspace();
@@ -705,7 +721,7 @@ export function createPhotos({
           if (route().main === 'photos') render();
           reloadError = `Could not reload the library: ${asError(error).message} Reload the page to try again.`;
         }
-        if (modal.open && form.isConnected) modal.close();
+        if (modal.open && form.isConnected) closeDeletion(confirmed > 0);
         flash(
           [failure || `Deleted ${photoCount(confirmed)}.`, reloadError].join(' ').trim(),
           Boolean(failure || reloadError),
@@ -715,6 +731,20 @@ export function createPhotos({
         for (const control of controls) control.disabled = false;
       }
     });
+  }
+
+  function closeDeletion(deleted: boolean): void {
+    if (route().main === 'subjects') {
+      // A subject URL identifies one appearance, which may have just been deleted.
+      if (deleted && activePhoto?.regions.some(region => subjectUrl(region.id) === pageHash())) {
+        const next = find(`.members [data-region]:not([data-id="${CSS.escape(activePhoto.id)}"])`, workspace);
+        const region = next?.dataset['region'];
+        closeDialogTo(region ? subjectUrl(region) : '#subjects');
+        return;
+      }
+      render();
+    }
+    modal.close();
   }
 
   async function reloadPhotoWorkspace(): Promise<void> {

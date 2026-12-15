@@ -42,6 +42,23 @@ export function dialog(title: string, content: string, wide = false) {
   heading.focus({ preventScroll: true });
 }
 
+// If an edit removed the page behind the dialog, replace that history entry too.
+export function closeDialogTo(hash: string) {
+  const parent = pageHash();
+  if (hasDialogEntry()) {
+    const replaceParent = () => {
+      if (location.hash === parent) location.replace(hash);
+    };
+    window.addEventListener('popstate', replaceParent, { once: true });
+  } else location.replace(hash);
+  modal.close();
+}
+
+function hasDialogEntry() {
+  const entry: unknown = history.state;
+  return isRecord(entry) && entry['dialog'] === true;
+}
+
 export function bindDialogs({
   deleting,
   restoreFocus,
@@ -60,14 +77,18 @@ export function bindDialogs({
     if (pressedBackdrop && onBackdrop(event) && !deleting()) modal.close();
     pressedBackdrop = false;
   });
-  modal.addEventListener('cancel', event => {
+  // Repeated Escape presses can issue a non-cancelable native close request.
+  const guardDeletion = (event: Event) => {
     if (deleting() && find('#photo-delete-progress', modal)) event.preventDefault();
+  };
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') guardDeletion(event);
   });
+  modal.addEventListener('cancel', guardDeletion);
   modal.addEventListener('close', () => {
     if (modal.open) return;
     if (dialogHash === location.hash) {
-      const entry: unknown = history.state;
-      if (isRecord(entry) && entry['dialog'] === true) history.back();
+      if (hasDialogEntry()) history.back();
       else history.replaceState(null, '', pageHash());
     }
     dialogHash = undefined;
