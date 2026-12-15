@@ -94,6 +94,17 @@ export function createPhotos({
   let photoUpload: UploadBatch | undefined;
   let deletingPhotos = false;
   const fileInput = required('#photo-files', HTMLInputElement);
+  const regionLabels = new ResizeObserver(entries => {
+    for (const { target } of entries) {
+      const box = target.closest('.region-box');
+      if (!box) continue;
+      const name = $('.region-name', box);
+      box.classList.toggle(
+        'show-name',
+        name.offsetWidth <= box.clientWidth && name.offsetHeight * 2 <= box.clientHeight,
+      );
+    }
+  });
 
   fileInput.addEventListener('change', () => {
     const files = Array.from(fileInput.files ?? []);
@@ -145,6 +156,7 @@ export function createPhotos({
     busy: () => Boolean(photoUpload?.busy),
     deleting: () => deletingPhotos,
     closePhoto: () => {
+      regionLabels.disconnect();
       activePhoto = undefined;
       editorReturn = undefined;
     },
@@ -421,6 +433,12 @@ export function createPhotos({
     const image = required('img', HTMLImageElement, board);
     drawExistingRegions(board, background, backgroundId);
     drawExistingRegions(board, regions);
+    regionLabels.disconnect();
+    // Both the image and the label can resize as the thumbnail and fonts load.
+    for (const name of board.querySelectorAll('.region-name')) {
+      regionLabels.observe(name);
+      if (name.parentElement) regionLabels.observe(name.parentElement);
+    }
     if (find('.region-box', board)) setupRegionVisibility(board, image, !boxesHidden);
     const broken = () => {
       if (!board.isConnected) return;
@@ -928,10 +946,12 @@ function drawExistingRegions(board: HTMLElement, regions: Region[], backgroundId
       box.type = 'button';
       box.dataset['action'] = 'region-label';
       box.dataset['id'] = region.id;
-      box.title = `${region.label ? 'Rename' : 'Label'} ${kindLabel(region.kind).toLowerCase()} ${i + 1}`;
+      box.title = region.label
+        ? `Edit label for ${region.label}`
+        : `Label ${kindLabel(region.kind).toLowerCase()} ${i + 1}`;
       box.setAttribute('aria-label', box.title);
       if (!region.label) box.classList.add('pending');
-      box.innerHTML = `<span class="region-number">${i + 1}</span>`;
+      box.innerHTML = `<span class="region-number">${i + 1}</span>${region.label ? `<span class="region-name">${html(region.label)}</span>` : ''}`;
     } else {
       box.classList.add('background');
       box.setAttribute('aria-hidden', 'true');

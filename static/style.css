@@ -231,7 +231,9 @@ button.region-box:focus-visible { outline: 2px solid white; box-shadow: 0 0 0 6p
 .photo-detail:not(:has(.background-regions[open])) .region-box.background { display: none; }
 .region-box.background.linked { border-style: solid; border-width: 2px; }
 .region-box.draft { background: #fff9d044; }
-.region-number { position: absolute; top: 0; left: 0; background: var(--ink); color: white; font: .7rem/1 var(--mono); padding: .15rem .25rem; }
+.region-number, .region-name { position: absolute; top: 0; left: 0; background: var(--ink); color: white; font: .7rem/1 var(--mono); padding: .15rem .2rem; white-space: nowrap; }
+.region-name { width: max-content; font: 500 .75rem/1.2 var(--display); padding-inline: .35rem; }
+.region-box:not(.show-name) .region-name, .region-box.show-name .region-number { visibility: hidden; }
 .region-index { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .5rem; }
 .photo-detail .section-head { flex-wrap: wrap; margin-bottom: .6rem; }
 .photo-detail .spread { flex-wrap: wrap; gap: .25rem .55rem; }
