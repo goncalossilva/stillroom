@@ -673,6 +673,51 @@ class ConcurrentEditsTest(unittest.TestCase):
         )
 
 
+class CatDetectionTest(unittest.TestCase):
+    def test_one_cat_gets_one_crop_regardless_of_detection_order(self) -> None:
+        analysis = Analyzer(Path("missing-models"))
+        photo = Image.new("RGB", (750, 1000))
+        for body, head in (
+            # A horizontal cat with the head almost entirely inside the body box.
+            ((0.17, 0.56, 0.75, 0.26), (0.46, 0.595, 0.46, 0.23)),
+            # The ears protrude above the body. IoU is only about 0.15.
+            ((0.28, 0.22, 0.36, 0.54), (0.40, 0.175, 0.21, 0.19)),
+            # Near copies of equal area may come back from SQLite in a different order.
+            ((0.21, 0.2, 0.5, 0.5), (0.2, 0.2, 0.5, 0.5)),
+        ):
+            for boxes in ((head, body), (body, head)):
+                with (
+                    self.subTest(boxes=boxes),
+                    patch.object(analysis, "_cats", return_value=iter(boxes)),
+                    patch.object(analysis, "_cat_vector", return_value=None) as encode,
+                ):
+                    cats = analysis.regions(photo, cats_only=True)
+                    self.assertEqual(cats, [Region("cat", body, CAT_MODEL)])
+                    encode.assert_called_once_with(photo, body)
+
+    def test_overlapping_cats_keep_separate_boxes(self) -> None:
+        analysis = Analyzer(Path("missing-models"))
+        photo = Image.new("RGB", (640, 480))
+        body = (0.1, 0.1, 0.7, 0.6)
+        for boxes in (
+            (body, (0.2, 0.1, 0.7, 0.6)),  # Two similarly sized cats, offset sideways.
+            (body, (0.3, 0.2, 0.23, 0.4)),  # A smaller cat in front of the larger one.
+            (body, (0.6, 0.2, 0.3, 0.55)),  # Overlapping silhouettes, neither contained.
+            (body, (0.14, 0.15, 0.61, 0.27)),  # A wide crop inset from both ends.
+            # The same head could belong to either of two overlapping bodies.
+            (body, (0.25, 0.1, 0.55, 0.6), (0.45, 0.1, 0.35, 0.55)),
+            # Both cats could look like parts of a single broad detection.
+            (body, (0.1, 0.12, 0.4, 0.55), (0.4, 0.1, 0.4, 0.6)),
+        ):
+            with (
+                self.subTest(boxes=boxes),
+                patch.object(analysis, "_cats", return_value=iter(boxes)),
+                patch.object(analysis, "_cat_vector", return_value=None),
+            ):
+                cats = analysis.regions(photo, cats_only=True)
+                self.assertCountEqual([cat.box for cat in cats], boxes)
+
+
 class ModelBoundaryTest(unittest.TestCase):
     def test_missing_model_fails_only_on_use(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -716,6 +761,15 @@ class RealInferenceTest(unittest.TestCase):
                 with self.subTest(size=photo.size):
                     (cat,) = [r for r in analysis.regions(photo) if r.kind == "cat"]
                     self.assertIsNone(cat.embedding)
+
+    def test_occlusion_does_not_split_one_cat_into_two(self) -> None:
+        analysis = Analyzer(self.model_dir)
+        with Image.open(FIXTURES / "cat.jpg") as photo:
+            # Obstructing the cat behind its head produces two detections.
+            photo.paste("#323236", (300, 0, 405, photo.height))
+            (cat,) = [r for r in analysis.regions(photo) if r.kind == "cat"]
+        self.assertLess(cat.box[0], 0.2)
+        self.assertGreater(cat.box[0] + cat.box[2], 0.9)
 
     def test_side_by_side_cats_get_separate_crops(self) -> None:
         analysis = Analyzer(self.model_dir)

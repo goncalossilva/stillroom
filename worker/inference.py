@@ -4,6 +4,7 @@ import math
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from functools import cached_property
+from itertools import combinations
 from pathlib import Path
 
 import cv2
@@ -74,19 +75,75 @@ def _imagenet_input(rgb: MatLike) -> Vector:
     return np.ascontiguousarray(pixels.transpose(2, 0, 1)[None], dtype=np.float32)
 
 
-def _same_face(a: Box, b: Box) -> bool:
+def _intersection_size(a: Box, b: Box) -> tuple[float, float]:
     ax, ay, aw, ah = a
     bx, by, bw, bh = b
     w = max(0.0, min(ax + aw, bx + bw) - max(ax, bx))
     h = max(0.0, min(ay + ah, by + bh) - max(ay, by))
+    return w, h
+
+
+def _same_face(a: Box, b: Box) -> bool:
+    w, h = _intersection_size(a, b)
     # At least 0.5 IoU, without dividing by the union.
-    return w * h > 0 and 3 * w * h >= aw * ah + bw * bh
+    return w * h > 0 and 3 * w * h >= a[2] * a[3] + b[2] * b[3]
 
 
-def _position_in_body(face: Box, body: Box) -> tuple[float, float]:
+def duplicate_cats(boxes: list[Box]) -> set[int]:
+    """Return redundant box indices, keeping the largest crop of each cat."""
+    if len(boxes) < 2:
+        return set()
+
+    def rank(i: int) -> tuple[float, Box]:
+        # Break area ties by geometry, not detector order or saved region ID.
+        box = boxes[i]
+        return box[2] * box[3], box
+
+    matches = [{i} for i in range(len(boxes))]
+    for i, j in combinations(sorted(range(len(boxes)), key=rank), 2):
+        if _same_cat(boxes[i], boxes[j]):
+            matches[i].add(j)
+            matches[j].add(i)
+
+    duplicates: set[int] = set()
+    for i, group in enumerate(matches):
+        if len(group) < 2 or i != min(group):
+            continue
+        # All members must agree on the same set. A broad box can span two cats.
+        if any(matches[j] != group for j in group):
+            continue
+        duplicates.update(group - {max(group, key=rank)})
+    return duplicates
+
+
+def _same_cat(box: Box, body: Box) -> bool:
+    w, h = _intersection_size(box, body)
+    _, _, bw, bh = body
+    covered = w * h / (box[2] * box[3])
+    if covered < 0.75:
+        return False
+
+    # Containment alone can hide a smaller cat in front. Apart from near copies,
+    # require a crop at one end of the body, not a strip across its middle.
+    if covered >= 0.95 and w >= 0.85 * bw and h >= 0.85 * bh:
+        return True
+
+    def at_end(center: float, length: float, across: float) -> bool:
+        edge = min(center, 1 - center)
+        # A protruding head must still span at least half the body at that end.
+        if edge <= 1 / 8 and across >= 0.5:
+            return True
+        # A larger crop should reach the edge within 5% of its own length.
+        return covered >= 0.95 and across >= 0.85 and edge <= min(1 / 3, 0.55 * length)
+
+    x, y = _position_in_body(box, body)
+    return at_end(x, box[2] / bw, h / bh) or at_end(y, box[3] / bh, w / bw)
+
+
+def _position_in_body(part: Box, body: Box) -> tuple[float, float]:
     x, y, w, h = body
-    fx, fy, fw, fh = face
-    return (fx + fw / 2 - x) / w, (fy + fh / 2 - y) / h
+    px, py, pw, ph = part
+    return (px + pw / 2 - x) / w, (py + ph / 2 - y) / h
 
 
 def _float_tensor(value: object) -> Vector:
@@ -200,8 +257,12 @@ class Analyzer:
 
     def regions(self, image: Image.Image, *, cats_only: bool = False) -> list[Region]:
         rgb = np.asarray(image)
+        boxes = list(self._cats(rgb))
+        duplicates = duplicate_cats(boxes)
         cats = [
-            Region("cat", box, CAT_MODEL, self._cat_vector(image, box)) for box in self._cats(rgb)
+            Region("cat", box, CAT_MODEL, self._cat_vector(image, box))
+            for i, box in enumerate(boxes)
+            if i not in duplicates
         ]
         if cats_only:
             return cats
