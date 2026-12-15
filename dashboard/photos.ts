@@ -88,7 +88,7 @@ export function createPhotos({
   let lastPosition: GridPosition | undefined;
   let activePhoto: Photo | undefined;
   let editorReturn:
-    | { top: number; selector: string; backgroundOpen: boolean; boxesHidden: boolean }
+    | { top: number; selector: string; backgroundOpen: boolean; boxesHidden: boolean; themesOpen: boolean }
     | undefined;
   let photoSelection: Selection | undefined;
   let photoUpload: UploadBatch | undefined;
@@ -392,6 +392,9 @@ export function createPhotos({
       returning?.backgroundOpen ||
       (samePhoto && find('.background-regions[open]', modal));
     const boxesHidden = returning?.boxesHidden ?? (samePhoto && find('.region-board.boxes-hidden', modal));
+    const previousThemes = samePhoto ? modal.querySelector<HTMLDetailsElement>('.photo-themes') : null;
+    const themesOpen =
+      returning?.themesOpen ?? previousThemes?.open ?? photo.themes.some(theme => theme.enabled);
     activePhoto = photo;
     const { themes } = state();
     const title = photoTitle(photo, 'Photo details');
@@ -413,7 +416,8 @@ export function createPhotos({
     }
     <section><div class="section-head"><h3>People & cats</h3>${button('Draw a region', 'region-draw', { id: photo.id, plain: true, icon: 'plus' })}</div>
     ${regions.length ? `<ol class="item-list">${regions.map((region, i) => renderRegion(region, i, photo.excluded)).join('')}</ol>` : '<p class="help">No people or cats to label.</p>'}</section>
-    <section><div class="section-head"><h3>Themes</h3></div>
+    <details class="photo-themes"${themesOpen ? ' open' : ''}>
+    <summary class="section-summary"><h3>Themes</h3>${icon('chevron')}</summary>
     ${
       themes.length
         ? `<ul class="item-list">${themes
@@ -424,7 +428,7 @@ export function createPhotos({
             })
             .join('')}</ul>`
         : '<p class="help">No themes yet. Create one in Calendar → Themes.</p>'
-    }</section>
+    }</details>
     ${formErrorMarkup()}</div>`,
       true,
     );
@@ -819,6 +823,7 @@ export function createPhotos({
           : '[data-action="region-draw"]',
         backgroundOpen: !!find('.background-regions[open]', modal),
         boxesHidden: !!find('.region-board.boxes-hidden', modal),
+        themesOpen: !!find('.photo-themes[open]', modal),
       };
     }
     linkDialog({ photo: photo.id, region: region?.id ?? 'new' });

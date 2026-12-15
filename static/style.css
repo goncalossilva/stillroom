@@ -246,6 +246,7 @@ button.region-box:focus-visible { outline: 2px solid white; box-shadow: 0 0 0 6p
 .photo-detail ol li { flex-wrap: nowrap; padding-block: .4rem; }
 .photo-detail ol li:has(.actions) { flex-wrap: wrap; }
 .region-editor > .danger { justify-self: start; }
+.photo-themes li:first-child { border-top: 0; }
 .background-regions summary { width: fit-content; padding-block: .6rem; }
 
 /* Calendar and forms */
