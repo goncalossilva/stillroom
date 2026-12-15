@@ -100,7 +100,7 @@ async function start() {
 
 function startupSkeleton() {
   const { main, subjectId } = route();
-  if (main === 'frames' || main === 'preview') return `<div class="frame-grid">
+  if (main === 'frames') return `<div class="frame-grid">
     <article><div class="frame-screen"></div><div class="skeleton-copy"></div></article></div>`;
   if (main === 'calendar') return `<div class="calendar">${'<div class="rule-card"><div class="skeleton-copy"></div></div>'.repeat(3)}</div>`;
   if (main === 'subjects') return `<div class="subjects">${subjectsSkeleton(subjectId)}</div>`;
@@ -113,7 +113,7 @@ function watchUpdates() {
   let stream, latest, retry;
   let syncing = false;
   const behind = () => latest && (latest.library > data.library_revision || latest.frames > data.frame_revision);
-  const busy = () => updating || photoUpload?.busy || modal.open || $('.single-selection, .matches input:checked, .pick-help [role="tooltip"]:not([hidden])', workspace);
+  const busy = () => updating || photoUpload?.busy || modal.open || $('.single-selection, .matches input:checked, .frame-picture canvas, .pick-help [role="tooltip"]:not([hidden])', workspace);
 
   async function sync() {
     clearTimeout(retry);
@@ -180,13 +180,15 @@ function pageHash(hash = location.hash) {
 }
 
 function route() {
-  const [main, subjectId] = pageHash().slice(1).split('/');
-  return routes.has(main) ? { main, subjectId } : { main: 'frames' };
+  const [main, detail] = pageHash().slice(1).split('/');
+  if (main === 'subjects') return { main, subjectId: detail };
+  if (main === 'frames') return { main, preview: detail === 'preview' };
+  return { main: routes.has(main) ? main : 'frames' };
 }
 
 function render({ preservePhotos = true } = {}) {
   if (!data) return;
-  const { main, subjectId } = route();
+  const { main, subjectId, preview } = route();
   const position = preservePhotos && main === 'photos' ? photoGrid?.position() : null;
   photoGrid?.destroy();
   photoGrid = undefined;
@@ -196,7 +198,10 @@ function render({ preservePhotos = true } = {}) {
   }
   document.title = `${routes.get(main).textContent} · Stillroom`;
   $('#tools').innerHTML = tools(main);
-  if (main === 'frames') workspace.innerHTML = renderFrames();
+  if (main === 'frames') {
+    workspace.innerHTML = renderFrames(preview);
+    bindPickHelp(workspace);
+  }
   if (main === 'photos') {
     workspace.innerHTML = page('Photos', photoDetail()) + renderPhotos();
     syncPhotoUpload();
@@ -216,16 +221,11 @@ function render({ preservePhotos = true } = {}) {
       timezone: value(form, 'timezone'), ...readSchedule(form),
     }, 'Household schedule saved.'));
   }
-  if (main === 'preview') {
-    workspace.innerHTML = renderPreview();
-    bindPickHelp(workspace);
-  }
   updateWakeAlerts();
 }
 
 function refreshFrameWorkspace() {
-  const { main } = route();
-  if (main !== 'frames' && main !== 'preview') return;
+  if (route().main !== 'frames') return;
   const focused = document.activeElement;
   render();
   if (focused && !focused.isConnected) (replacementControl(focused) || workspace).focus({ preventScroll: true });
@@ -308,7 +308,7 @@ function deliveryPanel(frame, entry) {
   return { width: entry.width ?? frame.width, height: entry.height ?? frame.height, orientation: entry.orientation ?? frame.orientation };
 }
 
-function renderFrames() {
+function renderFrames(preview) {
   if (!data.frames.length) {
     const schedule = scheduleLabel(data.settings, ' · ');
     return `<section class="setup">
@@ -320,21 +320,77 @@ function renderFrames() {
         <a href="#calendar">Calendar <span>${html(schedule)}</span>${icon('arrow')}</a>
       </div></section>`;
   }
-  return `${page('Frames', 'BLOOMIN8 Canvas')}<div class="frame-grid">${data.frames.map(frame => {
-    const last = frame.history?.find(item => item.confirmed === true);
-    const confirmedPhoto = last?.photo_id != null;
-    const snapshot = frame.snapshot === true ? `/api/frames/${encodeURIComponent(frame.id)}/snapshot` : '';
-    const missing = last ? 'Confirmed picture unavailable' : 'No confirmed display';
-    const label = confirmedPhoto ? 'Display confirmed' : snapshot ? 'Last known picture' : missing;
-    const src = confirmedPhoto ? thumbUrl(last.photo_id, last.smart_enhance) : snapshot;
-    const panel = confirmedPhoto ? deliveryPanel(frame, last) : frame;
-    const image = picture(src, confirmedPhoto ? last.crop : null, ` data-picture-unavailable="${missing}"`);
-    const battery = frame.battery == null ? '' : frame.battery <= 20
-      ? ` · <span class="frame-warning">Low battery (${frame.battery}%)</span>` : ` · ${frame.battery}% battery`;
-    return `<article>${frameScreen(panel, image)}<div>
-      <p class="caption">${html(panel.orientation)} · <span data-picture-status>${label}</span></p>
-      ${frameTitle(frame)}<p class="help frame-status" role="status">${frameWake(frame)}${battery}</p></div></article>`;
-  }).join('')}</div>`;
+  const current = data.frames.map(currentPicture);
+  const next = data.frames.map(nextPicture);
+  const picks = data.frames.map(frame => frame.preview?.photo_id).filter(id => id != null);
+  const cards = data.frames.map((frame, i) => {
+    const shared = picks.filter(id => id === frame.preview?.photo_id).length > 1;
+    return frameCard(frame, current[i], next[i], shared);
+  });
+  return `<section class="frame-gallery${preview ? ' previewing' : ''}">
+    <header class="page-head">
+      <p class="caption" aria-live="polite"><span class="on-current">BLOOMIN8 Canvas</span><span class="on-preview">Next scheduled photos · ${html(data.settings.timezone)}</span></p>
+      <h1>Frames</h1>
+      <button type="button" class="frame-switch" data-action="frame-switch">
+        <span class="on-current">${framePrints(next)}Preview${icon('arrow')}</span>
+        <span class="on-preview">${framePrints(current)}Current${icon('arrow')}</span>
+      </button>
+    </header>
+    <div class="frame-grid">${cards.join('')}</div></section>`;
+}
+
+function frameCard(frame, current, next, shared) {
+  const { panel, src, crop, label, missing } = current;
+  const battery = frame.battery == null ? '' : frame.battery <= 20
+    ? ` · <span class="frame-warning">Low battery (${frame.battery}%)</span>` : ` · ${frame.battery}% battery`;
+  return `<article>
+    <div class="frame-pair">
+      ${frameScreen(panel, picture(src, crop, ` data-picture-unavailable="${missing}"`))}
+      ${previewImage(frame, next)}
+    </div>
+    <div>
+      <p class="caption"><span class="on-current">${html(panel.orientation)} · <span data-picture-status>${label}</span></span>
+        <span class="on-preview">${html(frame.orientation)} · <span data-preview-status>${next.src ? 'Next photo' : 'No new photo'}</span></span></p>
+      ${frameTitle(frame)}
+      <div class="spread preview-status">
+        <p class="help" role="status">${frameWake(frame)}<span class="on-current">${battery}</span>${shared ? '<span class="on-preview"> · Shared pick</span>' : ''}</p>
+        ${next.src ? button('Show now', 'frame-show', { id: frame.id, plain: true, extra: `aria-label="Show now on ${html(frame.name)}"` }) : ''}
+      </div>
+    </div>
+  </article>`;
+}
+
+function currentPicture(frame) {
+  const last = frame.history?.find(item => item.confirmed === true);
+  const missing = last ? 'Confirmed picture unavailable' : 'No confirmed display';
+  if (last?.photo_id != null) return {
+    panel: deliveryPanel(frame, last), src: thumbUrl(last.photo_id, last.smart_enhance), crop: last.crop,
+    label: 'Display confirmed', missing,
+  };
+  const src = frame.snapshot ? `/api/frames/${encodeURIComponent(frame.id)}/snapshot` : '';
+  return { panel: frame, src, label: src ? 'Last known picture' : missing, missing };
+}
+
+function nextPicture(frame) {
+  const { photo_id, crop } = frame.preview || {};
+  return { panel: frame, src: photo_id == null ? '' : thumbUrl(photo_id, frame.smart_enhance), crop };
+}
+
+function framePrints(pictures) {
+  const prints = pictures.filter(view => view.src).slice(0, 3);
+  if (!prints.length) return '';
+  return `<span class="frame-prints" aria-hidden="true">${prints.map(({ panel, src, crop }) =>
+    `<span style="--panel-aspect:${panelAspect(panel)}">${imageMedia(picture(src, crop), 'print-photo')}</span>`).join('')}</span>`;
+}
+
+function switchFrameView(gallery, preview = false) {
+  if (gallery.classList.contains('previewing') === preview) return;
+  if (!preview && document.activeElement?.matches('[data-frame-reason], [data-action="frame-show"]')) {
+    $('.frame-switch', gallery).focus({ preventScroll: true });
+  }
+  gallery.classList.toggle('previewing', preview);
+  for (const tip of gallery.querySelectorAll('[role="tooltip"]')) tip.hidden = true;
+  refreshFramePictures(gallery, preview);
 }
 
 function frameTitle(frame) {
@@ -375,25 +431,14 @@ function frameFacts(frame) {
     <div><dt>IP address</dt><dd>${html(frame.host)}</dd></div>
     <div><dt>Resolution</dt><dd>${html(frame.width)} × ${html(frame.height)} px</dd></div>
     <div><dt>Firmware</dt><dd>${html(frame.version || 'Not reported')}</dd></div></dl></details>
-    <details><summary>Next photo</summary>${previewImage(frame, 'detail')}</details>`;
+    <details><summary>Next photo</summary>${previewImage(frame, nextPicture(frame), 'detail')}</details>`;
 }
 
-function renderPreview() {
-  if (!data.frames.length) return page('Preview') + empty('No frames yet', 'Add a frame to see its next scheduled photo.', link('Go to frames', '#frames', 'arrow'));
-  const picks = data.frames.map(frame => frame.preview?.photo_id).filter(id => id != null);
-  return `${page('Preview', `Next scheduled photos · ${data.settings.timezone}`)}<div class="frame-grid">${data.frames.map(frame => `<article>
-    ${previewImage(frame)}<div>${frameTitle(frame)}
-      <div class="spread preview-status">
-        <p class="help" role="status">${frameWake(frame)}${picks.filter(id => id === frame.preview?.photo_id).length > 1 ? ' · Shared pick' : ''}</p>
-        ${frame.preview?.photo_id != null ? button('Show now', 'frame-show', { id: frame.id, plain: true, extra: `aria-label="Show now on ${html(frame.name)}"` }) : ''}
-      </div></div></article>`).join('')}</div>`;
-}
-
-function previewImage(frame, context = 'preview') {
-  const { photo_id: photo, crop, reason } = frame.preview || {};
-  if (photo == null) return `<div class="frame-screen"><p class="help">${html(reason || 'No photo is predicted yet.')}</p></div>`;
+function previewImage(frame, { src, crop }, context = 'preview') {
+  const reason = frame.preview?.reason;
+  if (!src) return `<div class="frame-screen"><p class="help">${html(reason || 'No photo is predicted yet.')}</p></div>`;
   const id = `${context}-reason-${encodeURIComponent(frame.id)}`;
-  return `<div class="preview-image">${frameScreen(frame, picture(thumbUrl(photo, frame.smart_enhance), crop))}
+  return `<div class="preview-image">${frameScreen(frame, picture(src, crop))}
     <div class="pick-help"><button type="button" data-frame-reason="${html(frame.id)}" aria-label="Why this photo?" aria-describedby="${id}"><span aria-hidden="true">?</span></button>
       <p role="tooltip" id="${id}" hidden>${html(reason)}</p></div></div>`;
 }
@@ -1558,7 +1603,7 @@ function openLinkedDialog() {
   if (!query || !data || modal.open) return;
   const params = new URLSearchParams(query);
   const { main } = route();
-  if (main === 'frames' || main === 'preview') {
+  if (main === 'frames') {
     if (params.has('add-frame')) return discoverFrames(false);
     if (params.has('add-by-ip')) return frameEditor();
     const id = params.get('frame') ?? params.get('edit-frame');
@@ -1726,6 +1771,7 @@ function dispatch(control) {
   switch (event) {
     case 'start': return start();
     case 'modal-close': return modal.close();
+    case 'frame-switch': location.hash = route().preview ? '#frames' : '#frames/preview'; return;
     case 'frame-add': return frameEditor();
     case 'frame-select': return frameEditor(null, { host: id, name: control.dataset.name });
     case 'frame-edit': return frame && frameEditor(frame);
@@ -1841,6 +1887,7 @@ document.addEventListener('error', event => {
   const img = event.target;
   if (!(img instanceof HTMLImageElement) || !img.closest('.media')) return;
   if (img.dataset.pictureUnavailable) $('[data-picture-status]', img.closest('article')).textContent = img.dataset.pictureUnavailable;
+  if (img.closest('.frame-pair .preview-image')) $('[data-preview-status]', img.closest('article')).textContent = 'Preview unavailable';
   img.hidden = true;
 }, true);
 document.addEventListener('visibilitychange', updateWakeAlerts);
@@ -1882,10 +1929,16 @@ window.addEventListener('hashchange', event => {
   if (!data || event.newURL !== location.href) return;
   if (modal.open) modal.close();
   if (pageHash(new URL(event.oldURL).hash) !== pageHash()) {
-    if (route().main !== 'photos') photoSelection = undefined;
-    window.scrollTo(0, 0);
-    render({ preservePhotos: false });
-    workspace.focus({ preventScroll: true });
+    const { main, preview } = route();
+    const gallery = $('.frame-gallery', workspace);
+    if (gallery && main === 'frames') {
+      switchFrameView(gallery, preview);
+    } else {
+      if (main !== 'photos') photoSelection = undefined;
+      window.scrollTo(0, 0);
+      render({ preservePhotos: false });
+      workspace.focus({ preventScroll: true });
+    }
   }
   openLinkedDialog();
 });

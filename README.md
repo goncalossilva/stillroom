@@ -28,7 +28,7 @@ curl -fsSL https://raw.githubusercontent.com/goncalossilva/stillroom/main/.env.e
 
 1. Open **Calendar** to review your timezone and refresh times. New installations start with a daily refresh at 05:00 in `Europe/Lisbon`.
 2. Wake the frame. In **Frames**, choose **Add frame** to search the network, or use **Add by IP** to enter its private IPv4 address. Confirm the device and orientation. Registration replaces its upstream schedule.
-3. Check **Preview**. Stillroom fills the screen, keeping faces and other subjects in view where possible. If a lone cat doesn’t fit, Stillroom favors its head when it can locate it. Hover over or tap **?** to see why it picked a photo. If the frame is awake, **Show now** sends that crop immediately without changing the wake schedule.
+3. In **Frames**, choose **Preview** to see the next scheduled photos and **Current** to return. Switching views only changes the dashboard. Stillroom fills the screen, keeping faces and other subjects in view where possible. If a lone cat doesn’t fit, Stillroom favors its head when it can locate it. Hover over or tap **?** to see why it picked a photo. If the frame is awake, **Show now** sends that crop immediately without changing the wake schedule.
 4. In **Subjects**, check the groups and name people or cats. You can also open a photo to label someone Stillroom missed.
 5. In **Calendar**, expand **Themes** below **Special dates** to edit the six starter themes or describe your own.
 

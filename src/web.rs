@@ -460,6 +460,7 @@ async fn asset(Params(name): Params<String>) -> Response {
         "style.css" => ("text/css", include_bytes!("../static/style.css")),
         "subjects.css" => ("text/css", include_bytes!("../static/subjects.css")),
         "app.js" => ("text/javascript", include_bytes!("../static/app.js")),
+        "ink.js" => ("text/javascript", include_bytes!("../static/ink.js")),
         "subjects.js" => ("text/javascript", include_bytes!("../static/subjects.js")),
         "stillroom.svg" => ("image/svg+xml", include_bytes!("../static/stillroom.svg")),
         "frame-study.svg" => ("image/svg+xml", include_bytes!("../static/frame-study.svg")),
