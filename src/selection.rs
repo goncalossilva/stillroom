@@ -1314,7 +1314,8 @@ mod tests {
 
     #[test]
     fn planned_subjects_count_only_where_and_how_prominently_they_are_shown() -> TestResult {
-        let db = catalog()?;
+        let mut db = Connection::open_in_memory()?;
+        crate::engine::init_catalog(&mut db)?;
         frame(&db, "left")?;
         for (id, name) in [
             ("group", "Ana"),
@@ -1344,13 +1345,14 @@ mod tests {
         let cached = plan(&db, &slots[1..])?;
         assert_eq!(cached["right"].photo_id.as_deref(), Some("pip"));
 
-        db.execute(
-            "UPDATE frames SET orientation='landscape' WHERE id='left'",
-            [],
+        // Rotating the left frame brings Pip into view, changing the right frame's pick.
+        mutate(
+            &db,
+            &json!({"op":"frame_update", "id":"left", "name":"Left", "orientation":"landscape"}),
         )?;
-        let landscape = plan(&db, &slots)?;
-        assert_eq!(landscape["left"].photo_id.as_deref(), Some("group"));
-        assert_eq!(landscape["right"].photo_id.as_deref(), Some("rui"));
+        Planner::new(&db)?.ensure_plans(Timestamp::MIN)?;
+        assert_eq!(saved_pick(&db, "left")?.photo_id.as_deref(), Some("group"));
+        assert_eq!(saved_pick(&db, "right")?.photo_id.as_deref(), Some("rui"));
 
         // Pip is still a valid match for a calendar rule even when cropped out.
         db.execute_batch(

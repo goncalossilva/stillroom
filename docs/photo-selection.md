@@ -28,7 +28,7 @@ When a special date requires one particular name, Stillroom doesn’t penalize t
 
 ## How far back does it look?
 
-A scheduled **offer** counts as soon as Stillroom gives a frame the photo URL, even if the frame hasn’t downloaded it. A reported failure or a wake with no photo doesn’t count. Retrying the same wake doesn’t add another turn.
+A scheduled **offer** counts as soon as Stillroom gives a frame the photo URL, even if the frame hasn’t downloaded it. A reported failure or a wake with no photo doesn’t count. A retry reuses the offer if the frame sends the same `pull_id` or `cron_time`. Without either match, Stillroom treats the request as a new wake.
 
 Opening Preview doesn’t count either. An accepted **Show now** upload does: it consumes the pick without moving the next wake or confirming that the screen changed.
 
@@ -59,7 +59,7 @@ This is a preference, not a guarantee that every photo appears before any repeat
 
 ## How a preview becomes an offer
 
-Stillroom keeps one next pick per frame. Opening Preview repeatedly doesn’t shuffle the photos. Changes to labels, availability, theme matches or Calendar rules can invalidate saved picks. Reviewing unnamed pairs doesn’t. If a frame wakes late on a different local day, the new day’s rules apply.
+Stillroom keeps one next pick per frame. Opening Preview repeatedly doesn’t shuffle the photos. Changes to labels, availability, theme matches, Calendar rules or crops can invalidate saved picks. Rotating one frame can change another frame’s pick because the two crops may now show the same person. Reviewing unnamed pairs doesn’t change picks. If a frame wakes late on a different local day, the new day’s rules apply.
 
 Stillroom considers saved picks first, then fills missing ones in wake order. Each choice influences the next; it doesn’t try every possible combination. A pull consumes only that frame’s pick. The photo and crop are fixed for that offer, although excluding or deleting the photo can prevent a later download. A frame’s acknowledgement is its report of success, not an independent reading of the screen.
 

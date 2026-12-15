@@ -23,14 +23,37 @@ type Result<T> = std::result::Result<T, String>;
 pub(crate) type StoreResult<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub fn init(path: &Path) -> Result<()> {
-    init_catalog(path).map_err(message)
+    connect(path)
+        .and_then(|mut c| init_catalog(&mut c))
+        .map_err(message)
 }
 
-fn init_catalog(path: &Path) -> rusqlite::Result<()> {
-    let mut c = connect(path)?;
+// Both the worker and the dashboard can change the crop used to rank household picks.
+// A recorded cat-head miss (JSON null) leaves the crop unchanged.
+pub(crate) const PLAN_TRIGGERS: &[&str] = &[
+    "CREATE TRIGGER IF NOT EXISTS invalidate_region_insert AFTER INSERT ON regions
+     WHEN EXISTS(SELECT 1 FROM plans) BEGIN DELETE FROM plans; END",
+    "CREATE TRIGGER IF NOT EXISTS invalidate_region_delete AFTER DELETE ON regions
+     WHEN EXISTS(SELECT 1 FROM plans) BEGIN DELETE FROM plans; END",
+    "CREATE TRIGGER IF NOT EXISTS invalidate_crop AFTER UPDATE OF x,y,w,h,model,cat_head ON regions
+     WHEN (OLD.x,OLD.y,OLD.w,OLD.h,OLD.model GLOB 'yunet*',nullif(OLD.cat_head,'null')) IS NOT
+          (NEW.x,NEW.y,NEW.w,NEW.h,NEW.model GLOB 'yunet*',nullif(NEW.cat_head,'null'))
+     BEGIN DELETE FROM plans; END",
+    "CREATE TRIGGER IF NOT EXISTS invalidate_orientation AFTER UPDATE OF orientation ON frames
+     WHEN OLD.orientation<>NEW.orientation BEGIN DELETE FROM plans; END",
+    // Pending offers count in rotation. A failure removes one, a successful retry restores it.
+    "CREATE TRIGGER IF NOT EXISTS invalidate_rotation AFTER UPDATE OF confirmed ON deliveries
+     WHEN NEW.photo_id IS NOT NULL AND (OLD.confirmed IS 0)<>(NEW.confirmed IS 0)
+     BEGIN DELETE FROM plans; END",
+];
+
+pub(crate) fn init_catalog(c: &mut Connection) -> rusqlite::Result<()> {
     c.pragma_update(None, "journal_mode", "WAL")?;
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(catalog::SCHEMA)?;
+    for &trigger in PLAN_TRIGGERS {
+        tx.execute_batch(trigger)?;
+    }
     // Any change to eligibility invalidates future *previews*, not an already offered slot.
     for (table, events) in [
         (

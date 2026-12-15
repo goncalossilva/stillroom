@@ -421,6 +421,27 @@ fn smart_enhance_is_frozen_at_pull_not_first_download() -> Test {
 }
 
 #[test]
+fn failure_and_successful_retry_update_the_next_pick_without_replacing_the_offer() -> Test {
+    let dir = tempdir()?;
+    let db = dir.path().join("db");
+    init(&db)?;
+    register(&db, "hall", &stamp(Timestamp::now()))?;
+    import(&db, "aa")?;
+    import(&db, "bb")?;
+    let preview = || state_page(&db, 0).map(|s| s["frames"][0]["preview"]["photo_id"].clone());
+    let offer = || pull(&db, ORIGIN, "hall", "wire", "pull", None, None);
+    let first = offer()?;
+    assert_eq!(preview()?, "bb");
+    signal(&db, "hall", "pull", false)?;
+    assert_eq!(preview()?, "aa");
+    assert_eq!(offer()?, first);
+    signal(&db, "hall", "pull", true)?;
+    signal(&db, "hall", "pull", false)?;
+    assert_eq!(preview()?, "bb");
+    Ok(())
+}
+
+#[test]
 fn actual_pull_reuses_household_preview_and_render_then_records_feedback() -> Test {
     let dir = tempdir()?;
     let db = dir.path().join("db");

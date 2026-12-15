@@ -53,6 +53,7 @@ fn catalog_upgrade_preserves_photos_and_reviews_without_mount_state() -> Test {
     db.execute_batch("
         DELETE FROM migrations WHERE migration LIKE '2026_%';
         DROP VIEW classified_regions;
+        DROP TRIGGER invalidate_crop;
         ALTER TABLE config DROP COLUMN cadence_unit;
         ALTER TABLE config DROP COLUMN hourly_anchor;
         ALTER TABLE rules DROP COLUMN cadence_unit;
