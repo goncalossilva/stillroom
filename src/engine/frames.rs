@@ -76,26 +76,45 @@ pub(super) fn add(path: &Path, origin: &str, input: &Value) -> StoreResult<Value
     let (name, orientation, smart_enhance) = catalog::frame_details(input)?;
     let panel = device::probe(host)?;
     let snapshot = first_picture(path, &panel)?;
+    // Two tabs must not program competing wakes while the database is unlocked.
+    static REGISTERING: Mutex<()> = Mutex::new(());
+    let _registration = REGISTERING
+        .try_lock()
+        .map_err(|_| "A frame is already being registered. Try again shortly.")?;
     let wake = stamp(Timestamp::now() + SignedDuration::from_mins(1));
     // Persist credentials before contacting the frame, so an interrupted request can be retried.
-    let token: String = transact(path, |tx| {
-        tx.execute(
+    let (token, prior_wake): (String, String) = transact(path, |tx| {
+        let saved = tx.query_row(
             "INSERT INTO frames(id,name,host,orientation,width,height,token,next_wake,smart_enhance)
              VALUES(?,?,?,?,?,?,?,?,COALESCE(?9,0))
              ON CONFLICT(id) DO UPDATE SET host=excluded.host, name=excluded.name, width=excluded.width,
-             height=excluded.height, orientation=excluded.orientation, next_wake=excluded.next_wake,
-             smart_enhance=COALESCE(?9,frames.smart_enhance)",
+             height=excluded.height, orientation=excluded.orientation,
+             smart_enhance=COALESCE(?9,frames.smart_enhance)
+             RETURNING token,next_wake",
             params![panel.id,name,panel.host,orientation,panel.width,panel.height,Uuid::new_v4().simple().to_string(),wake,smart_enhance],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         save_status(tx, &panel, snapshot)?;
-        let token = tx.query_row("SELECT token FROM frames WHERE id=?", [&panel.id], |r| {
-            r.get(0)
-        })?;
         tx.execute("DELETE FROM plans", [])?;
-        Ok(token)
+        Ok(saved)
     })?;
     device::provision_verified(&panel.host, &panel.id, origin, &token, &wake)
         .map_err(|why| format!("Frame saved but not armed; wake it and add it again. {why}"))?;
+    // Keep an existing schedule until the device accepts its replacement. A pull
+    // during provisioning may already have advanced the frame to its next slot.
+    if prior_wake != wake {
+        transact(path, |tx| {
+            let changed = tx.execute(
+                "UPDATE frames SET next_wake=? WHERE id=? AND next_wake=?",
+                params![wake, panel.id, prior_wake],
+            )?;
+            if changed != 0 {
+                // Previews opened during provisioning used the old wake order.
+                tx.execute("DELETE FROM plans", [])?;
+            }
+            Ok(())
+        })?;
+    }
     Ok(json!({"ok":true,"id":panel.id}))
 }
 

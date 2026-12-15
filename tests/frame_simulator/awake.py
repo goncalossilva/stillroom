@@ -30,6 +30,7 @@ class Canvas(BaseHTTPRequestHandler):
     info_requests = 0
     snapshots = 0
     settings = None
+    reject_settings = False
     upload = None
 
     def reply(self, body):
@@ -84,6 +85,8 @@ class Canvas(BaseHTTPRequestHandler):
     def do_PUT(self):
         if self.path != "/upstream/pull_settings":
             return self.send_error(404)
+        if Canvas.reject_settings:
+            return self.reply({"upstream_on": False})
         Canvas.settings = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.reply({"upstream_on": Canvas.settings["upstream_on"]})
 
@@ -306,6 +309,14 @@ def run_flow(ip):
         "Same slot with a new UUID returned the same JPEG URL and wake time; "
         "ack via retry UUID confirmed exactly one dashboard delivery"
     )
+
+    Canvas.reject_settings = True
+    request("/api/action", body=action, headers={"Origin": ORIGIN}, status=422)
+    assert state()["frames"][0]["next_wake"] == next_wake
+    Canvas.reject_settings = False
+    request("/api/action", body=action, headers={"Origin": ORIGIN})
+    assert Canvas.settings["token"] == settings["token"]
+    assert state()["frames"][0]["next_wake"] == Canvas.settings["cron_time"]
 
 
 if __name__ == "__main__":
