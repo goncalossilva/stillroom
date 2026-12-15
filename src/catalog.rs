@@ -255,7 +255,8 @@ fn save_theme(c: &Connection, input: &Value) -> Result<(), String> {
         params![name, description, id],
     )
     .map_err(db_error)?;
-    if old_description != description || old_name != name {
+    // The worker embeds the description, not the display name.
+    if old_description.trim() != description {
         c.execute("DELETE FROM theme_scores WHERE theme_id = ?1", [id])
             .map_err(db_error)?;
     }
@@ -1326,21 +1327,27 @@ mod tests {
              SELECT 'party', id, CASE WHEN name = 'São João' THEN 1.0 ELSE 0.0 END FROM themes",
             [],
         )?;
+        mutate(
+            &c,
+            &json!({"op":"theme_save", "id":id, "name":"São João outdoors", "description":"Street party"}),
+        )?;
         let before = library(&c, 0)?;
         assert_eq!(
             before["photos"][0]["themes"],
             json!([
-                {"name":"São João", "enabled":true, "manual":false}
+                {"name":"São João outdoors", "enabled":true, "manual":false}
             ])
         );
         mutate(
             &c,
-            &json!({"op":"photo_theme", "photo_id":"party", "name":"São João", "enabled":false}),
+            &json!({"op":"photo_theme", "photo_id":"party", "name":"São João outdoors", "enabled":false}),
         )?;
+        let overridden = library(&c, 0)?;
+        assert_ne!(overridden["library_revision"], before["library_revision"]);
         assert_eq!(
-            library(&c, 0)?["photos"][0]["themes"],
+            overridden["photos"][0]["themes"],
             json!([
-                {"name":"São João", "enabled":false, "manual":true}
+                {"name":"São João outdoors", "enabled":false, "manual":true}
             ])
         );
         mutate(
@@ -1350,7 +1357,7 @@ mod tests {
         mutate(
             &c,
             &json!({"op":"rule_save", "title":"Party", "kind":"annual", "start":"06-23",
-            "end":"06-24", "frame_ids":[], "names":[], "themes":["São João"], "priority":4}),
+            "end":"06-24", "frame_ids":[], "names":[], "themes":["São João outdoors"], "priority":4}),
         )?;
         mutate(
             &c,
