@@ -286,8 +286,7 @@ function subjectGallery(groups, picking = false, matches = []) {
     }).join('')}</div>`;
     if (!collapsible) return `<section><h2>${title}</h2>${grid}</section>`;
     const list = `<details ${items.length === groups.length ? 'open' : ''}><summary>${title} (${items.length})</summary>${grid}</details>`;
-    const canAssign = !picking && groups.some(g => g.name && items.some(item => item.kind === g.kind));
-    return canAssign ? `<section class="singles">${button('Select', 'singles-select', { plain: true })}${list}</section>` : list;
+    return picking ? list : `<section class="singles">${button('Select', 'singles-select', { plain: true })}${list}</section>`;
   }).join('');
 }
 
@@ -296,8 +295,7 @@ function selectSingles(root, groups, previous = []) {
   const select = $('[data-action="singles-select"]', section);
   const list = $('details', section);
   const names = groups.filter(g => g.name).sort((a, b) => a.name.localeCompare(b.name));
-  const kinds = new Set(names.map(g => g.kind));
-  const singles = groups.filter(g => !g.name && g.count === 1 && kinds.has(g.kind));
+  const singles = groups.filter(g => !g.name && g.count === 1);
   list.open = true;
   list.hidden = select.hidden = true;
   const picker = document.createElement('div');
@@ -350,23 +348,29 @@ function selectSingles(root, groups, previous = []) {
 function assignName(root, choices, names, deselect) {
   const covers = choices.map(g => g.cover);
   dialog(`Name ${appearances(covers.length)}`, `<form class="stack assign-name">
-    <label>Existing name<select name="target" required>
-      <option value="">Choose a name</option>${names.map((g, i) => `<option value="${i}">${html(g.name)}</option>`).join('')}
-    </select></label>
+    ${nameInput('', names.map(g => g.name))}
     <div class="merge-review">${covers.map(reviewPortrait).join('')}</div>
     ${formEnd('Assign name')}</form>`);
   const form = $('.dialog-body form', modal);
-  const target = field(form, 'target');
-  target.focus();
+  const input = field(form, 'name');
+  input.focus();
   const portraits = $('.merge-review', form);
-  target.onchange = () => {
+  input.oninput = () => {
     formError(form);
-    for (const tile of portraits.children) tile.classList.remove('conflict');
+    for (const tile of portraits.querySelectorAll('.conflict')) tile.classList.remove('conflict');
   };
   bindForm(form, async () => {
-    const group = names[target.value];
-    target.disabled = true;
+    const name = value(form, 'name');
+    const group = names.find(g => sameName(g.name, name));
+    const assign = destination => saveSubjects({
+      op: 'assign', ids: appearanceIds(covers), boxes: covers.map(r => [r.x, r.y, r.w, r.h]), ...destination,
+    }, `Name assigned to ${appearances(covers.length)}.`);
+    input.readOnly = true;
     try {
+      if (!group) {
+        await assign({ name });
+        return;
+      }
       const detail = await api(`subjects/${encodeURIComponent(group.cover.id)}`);
       if (!modal.open || !form.isConnected) return;
       if (detail.key === group.key && detail.members.length === group.count) {
@@ -381,16 +385,13 @@ function assignName(root, choices, names, deselect) {
           $('button', error).onclick = () => deselect(new Set(appearanceIds(conflicts)));
           return;
         }
-        await saveSubjects({
-          op: 'assign', ids: appearanceIds(covers), boxes: covers.map(r => [r.x, r.y, r.w, r.h]),
-          target: group.key, target_ids: appearanceIds(detail.members),
-        }, `Name assigned to ${appearances(covers.length)}.`);
+        await assign({ target: group.key, target_ids: appearanceIds(detail.members) });
         return;
       }
     } catch (error) {
       if (error.status !== 409 && error.status !== 404) throw error;
     } finally {
-      target.disabled = false;
+      input.readOnly = false;
     }
     const current = await fetchSubjects();
     if (!root.isConnected || !modal.open || !form.isConnected) return;

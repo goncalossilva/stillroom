@@ -213,13 +213,26 @@ fn assign_rejects_stale_membership_duplicates_and_photo_conflicts_without_writin
     )?;
     let assign = json!({"op":"assign", "ids":["a","b"], "target":"person:name:ana", "target_ids":["c"],
         "boxes":[[0,0,0.2,0.3],[0,0,0.2,0.3]]});
+    let new_name =
+        json!({"op":"assign", "ids":["a","b"], "boxes":assign["boxes"], "name":"New name"});
+    for ids in [
+        json!(["a", "a"]),
+        json!(["a", "cat"]),
+        json!(["a", "c"]),
+        json!(["a", "hidden"]),
+        json!(["a", "group"]), // Group cover, but two appearances in one photo.
+        json!(["a", "same-a"]),
+    ] {
+        for mut invalid in [assign.clone(), new_name.clone()] {
+            invalid["ids"] = ids.clone();
+            assert_eq!(
+                edit_subject(&db, &invalid),
+                Err(subjects::CHANGED.into()),
+                "{invalid}"
+            );
+        }
+    }
     for (field, value) in [
-        ("ids", json!(["a", "a"])),
-        ("ids", json!(["a", "cat"])),
-        ("ids", json!(["a", "c"])),
-        ("ids", json!(["a", "hidden"])),
-        ("ids", json!(["a", "group"])), // Group cover, but two appearances in one photo.
-        ("ids", json!(["a", "same-a"])),
         ("ids", json!(["a", "same-c"])),
         ("target", json!("person:name:bea")),
         ("target_ids", json!(["c", "c"])),
@@ -238,17 +251,79 @@ fn assign_rejects_stale_membership_duplicates_and_photo_conflicts_without_writin
     unnamed["target_ids"] = json!(["b"]);
     assert_eq!(edit_subject(&db, &unnamed), Err(subjects::CHANGED.into()));
 
+    // An incomplete target review must not be interpreted as a new-name request.
+    for (field, value) in [
+        ("target", &assign["target"]),
+        ("target_ids", &assign["target_ids"]),
+    ] {
+        let mut incomplete = new_name.clone();
+        incomplete[field] = value.clone();
+        assert!(edit_subject(&db, &incomplete).is_err(), "{incomplete}");
+    }
+
     // A worker retry can turn the same singleton body region into a face box.
     c.execute(
         "UPDATE regions SET x=.25, w=.1, h=.1, embedding=x'02' WHERE id='b'",
         [],
     )?;
     assert_eq!(edit_subject(&db, &assign), Err(subjects::CHANGED.into()));
+    assert_eq!(edit_subject(&db, &new_name), Err(subjects::CHANGED.into()));
     c.execute("UPDATE regions SET x=0, w=.2, h=.3 WHERE id='b'", [])?;
 
     c.execute("UPDATE labels SET name='Ana' WHERE region_id='d'", [])?;
     assert_eq!(edit_subject(&db, &assign), Err(subjects::CHANGED.into()));
     assert!(c.query_row("SELECT count(*)=2 FROM labels", [], |r| r.get::<_, bool>(0))?);
+    Ok(())
+}
+
+#[test]
+fn assign_new_name_checks_for_collisions_and_saves_only_the_selection() -> Test {
+    let dir = tempdir()?;
+    let db = dir.path().join("db");
+    init(&db)?;
+    let c = connect(&db)?;
+    c.execute_batch(
+        "INSERT INTO photos(id,width,height,thumb,source)
+         SELECT value,100,100,'','' FROM json_each('[\"a\",\"b\",\"c\",\"cat\"]');
+         UPDATE photos SET available=0 WHERE id='cat';
+         INSERT INTO regions(id,photo_id,kind,x,y,w,h)
+         SELECT id,id,CASE WHEN id='cat' THEN 'cat' ELSE 'person' END,0,0,.2,.3 FROM photos;
+         INSERT INTO labels VALUES ('cat','Miso');",
+    )?;
+    let assign = json!({"op":"assign", "ids":["a","b"], "boxes":[[0,0,0.2,0.3],[0,0,0.2,0.3]], "name":"  aNa  "});
+    // Another edit can create the name after the user chose it as a new name.
+    edit_subject(
+        &db,
+        &json!({"op":"name", "key":"person:single:c", "ids":["c"], "name":"Ana"}),
+    )?;
+    assert_eq!(edit_subject(&db, &assign), Err(subjects::CHANGED.into()));
+
+    for name in [json!("  mIsO  "), json!("  "), json!("x".repeat(121))] {
+        let mut invalid = assign.clone();
+        invalid["name"] = name;
+        assert!(edit_subject(&db, &invalid).is_err(), "{invalid}");
+    }
+    assert!(c.query_row("SELECT count(*)=2 FROM labels", [], |r| r.get::<_, bool>(0))?);
+
+    let mut available = assign;
+    available["name"] = json!("  Bea  ");
+    edit_subject(&db, &available)?;
+    let labels: String = c.query_row(
+        "SELECT json_group_object(region_id,name) FROM labels",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&labels)?,
+        json!({"a":"Bea", "b":"Bea", "c":"Ana", "cat":"Miso"})
+    );
+    assert_eq!(
+        subjects::detail(&c, "a")?["members"]
+            .as_array()
+            .map(Vec::len),
+        Some(2)
+    );
+    assert_eq!(edit_subject(&db, &available), Err(subjects::CHANGED.into()));
     Ok(())
 }
 
