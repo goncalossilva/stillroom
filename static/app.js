@@ -1096,7 +1096,9 @@ function openPhoto(photo, { focusAction, focusId, backgroundId } = {}) {
   linkDialog(backgroundId == null ? { photo: photo.id } : { photo: photo.id, region: backgroundId });
   const regions = (photo.regions || []).filter(region => !region.background);
   const background = (photo.regions || []).filter(region => region.background);
-  const backgroundOpen = backgroundId != null || (activePhoto?.id === photo.id && $('.background-regions', modal)?.open);
+  const samePhoto = activePhoto?.id === photo.id && backgroundId == null;
+  const backgroundOpen = backgroundId != null || (samePhoto && $('.background-regions', modal)?.open);
+  const boxesHidden = samePhoto && $('.region-board', modal)?.classList.contains('boxes-hidden');
   activePhoto = photo;
   const themes = data.themes || [];
   const assignedThemes = photo.themes || [];
@@ -1120,17 +1122,19 @@ function openPhoto(photo, { focusAction, focusId, backgroundId } = {}) {
     ${formErrorMarkup()}</div>`, true);
   const board = $('.region-board', modal);
   const image = $('img', board);
+  drawExistingRegions(board, background, backgroundId);
+  drawExistingRegions(board, regions);
+  if ($('.region-box', board)) setupRegionVisibility(board, image, !boxesHidden);
   const broken = () => {
     if (!board.isConnected) return;
     board.closest('.region-stage').hidden = true;
+    $('.region-visibility', modal)?.remove();
     $('.image-unavailable', modal).hidden = false;
     $('[data-action="region-draw"]', modal).disabled = true;
   };
   image.addEventListener('error', broken, { once: true });
   if (image.complete && !image.naturalWidth) broken();
-  drawExistingRegions(board, background, backgroundId);
-  drawExistingRegions(board, regions);
-  if (focusAction) [...modal.querySelectorAll('[data-action]')].find(control => control.dataset.action === focusAction && (focusId == null || control.dataset.id === String(focusId)))?.focus();
+  if (focusAction) [...modal.querySelectorAll('[data-action]:not(.region-box)')].find(control => control.dataset.action === focusAction && (focusId == null || control.dataset.id === String(focusId)))?.focus();
   for (const checkbox of modal.querySelectorAll('[data-photo-theme]')) {
     checkbox.addEventListener('change', () => {
       formError($('.photo-detail', modal));
@@ -1214,20 +1218,56 @@ function normalizedRegion(region) {
   return result;
 }
 
+function setupRegionVisibility(board, image, visible) {
+  // Keep the toggle reachable even when a box covers the entire photo.
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'icon-button region-visibility';
+  $('.dialog-head form', modal).prepend(toggle);
+  const background = $('.background-regions', modal);
+  const hasSubjects = !!$('button.region-box', board);
+  function showBoxes(show) {
+    toggle.title = show ? 'Hide boxes' : 'Show boxes';
+    toggle.setAttribute('aria-label', toggle.title);
+    toggle.innerHTML = icon(show ? 'eye' : 'eye-off');
+    board.classList.toggle('boxes-hidden', !show);
+  }
+  function toggleBoxes() {
+    if (!toggle.hidden) showBoxes(board.classList.contains('boxes-hidden'));
+  }
+  toggle.addEventListener('click', toggleBoxes);
+  image.addEventListener('click', toggleBoxes);
+  if (background) {
+    let expanded = background.open;
+    toggle.hidden = !hasSubjects && !expanded;
+    background.addEventListener('toggle', () => {
+      if (background.open && !expanded) showBoxes(true);
+      expanded = background.open;
+      toggle.hidden = !hasSubjects && !expanded;
+    });
+  }
+  showBoxes(visible);
+}
+
 function drawExistingRegions(board, regions, backgroundId) {
   regions.forEach((region, i) => {
     const coords = normalizedRegion(region);
     if (!coords) return;
-    const box = document.createElement('span');
+    const box = document.createElement(region.background ? 'span' : 'button');
     box.className = 'region-box';
     if (region.background) {
       box.classList.add('background');
+      box.setAttribute('aria-hidden', 'true');
       if (region.id === backgroundId) box.classList.add('linked');
     } else {
+      box.type = 'button';
+      box.dataset.action = 'region-label';
+      box.dataset.id = region.id;
+      box.title = `${region.label ? 'Rename' : 'Label'} ${kindLabel(region.kind).toLowerCase()} ${i + 1}`;
+      box.setAttribute('aria-label', box.title);
       if (!region.label) box.classList.add('pending');
       box.innerHTML = `<span class="region-number">${i + 1}</span>`;
     }
-    box.setAttribute('aria-hidden', 'true');
     position(box, coords);
     board.append(box);
   });

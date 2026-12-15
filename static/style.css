@@ -203,7 +203,11 @@ li:last-child { padding-bottom: 0; }
 .region-board { position: relative; width: fit-content; max-width: 100%; user-select: none; }
 .region-board img { max-height: min(48dvh, 500px); max-width: 100%; width: auto; height: auto; }
 .region-board.drawing { cursor: crosshair; touch-action: none; }
-.region-box { position: absolute; border: 2px solid white; box-shadow: 0 0 0 1px var(--ink), 0 0 0 1px var(--ink) inset; pointer-events: none; }
+dialog:has(.region-visibility:not([hidden])) .region-board img { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.region-board.boxes-hidden .region-box { display: none; }
+.region-box { position: absolute; appearance: none; background: none; padding: 0; border: 2px solid white; box-shadow: 0 0 0 1px var(--ink), 0 0 0 1px var(--ink) inset; }
+span.region-box { pointer-events: none; }
+button.region-box:focus-visible { outline: 2px solid white; box-shadow: 0 0 0 6px var(--ink); }
 .region-box.pending { border-style: dashed; }
 .region-box.background { border: 1px dashed #ffe6ae; box-shadow: 0 0 0 1px var(--ink); }
 .photo-detail:not(:has(.background-regions[open])) .region-box.background { display: none; }
@@ -265,6 +269,7 @@ dialog.wide { width: min(780px, calc(100% - 1.5rem)); }
 dialog::backdrop { background: #211d196b; }
 .dialog-head { display: flex; align-items: center; justify-content: space-between; gap: .8rem; padding: 1rem 1.25rem 1rem 1.5rem; background: var(--paper); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 1; }
 .dialog-head h2 { font-size: 1.5rem; }
+.dialog-head form { display: flex; }
 .dialog-body { padding: 1.5rem; }
 
 @media (min-width: 901px) {
