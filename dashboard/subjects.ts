@@ -1,6 +1,13 @@
 import { ApiError, editSubject, getMatches, getSubject, getSubjects } from './api.js';
 import type { Assignment, PairChoice, SubjectCommand } from './api.js';
-import type { Appearance, Group, Kind, MatchPair, SubjectDetail } from './contracts.js';
+import {
+  isRecord,
+  type Appearance,
+  type Group,
+  type Kind,
+  type MatchPair,
+  type SubjectDetail,
+} from './contracts.js';
 import {
   bindForm,
   dialog,
@@ -29,7 +36,6 @@ import {
   required,
   skeletonPortrait,
   value,
-  values,
 } from './dom.js';
 import { exampleHint, media, nameInput, portraitImage, sameName, subjectUrl } from './portraits.js';
 import { pageHash, route } from './routing.js';
@@ -54,10 +60,16 @@ export function createSubjects({
   // Background refreshes reuse the gallery root; revisiting Subjects gets a new one.
   const skippedRecommendations = new WeakMap<HTMLElement, Set<string>>();
   const subjectDialogs = new WeakMap<HTMLElement, (params: URLSearchParams) => boolean>();
+  const splitRoutes = new WeakMap<HTMLElement, () => void>();
   let singlesOpen: boolean | undefined;
   let preferCrops: boolean | undefined;
 
-  return { loadSubjects, fetchSubjects, showSubjects, openLinkedSubject };
+  return { loadSubjects, fetchSubjects, showSubjects, openLinkedSubject, syncSplitRoute };
+
+  function syncSplitRoute() {
+    const root = find('.subjects', workspace);
+    if (root) splitRoutes.get(root)?.();
+  }
 
   function openLinkedSubject(params: URLSearchParams) {
     const root = find('.subjects', workspace);
@@ -103,6 +115,7 @@ export function createSubjects({
 
   function showSubjects(root: HTMLElement, { groups, group, detail }: SubjectsView) {
     subjectDialogs.delete(root);
+    splitRoutes.delete(root);
     if (!groups.length) {
       root.innerHTML = empty(
         'No subjects yet',
@@ -550,7 +563,7 @@ export function createSubjects({
         suggestions.length
           ? `<section class="matches" aria-labelledby="suggested-matches-title"><div class="section-head"><h2 id="suggested-matches-title">Suggested matches (${suggestions.length})</h2><div class="actions">
         ${button('Select all', 'match-all', plain)}${button('Reject', 'match-reject', { compact: true })}${button('Confirm', 'match-confirm', primary)}</div></div>
-        ${appearanceGrid(suggestions, true, true)}</section>`
+        ${appearanceGrid(suggestions, true, 'matches')}</section>`
           : ''
       }
       <section class="members"><div class="section-head"><h2>${group.name ? 'Confirmed' : 'Appearances'}</h2>
@@ -558,23 +571,26 @@ export function createSubjects({
 
     const name = () => nameSubject(group, others, detail);
     const merge = (target?: string | null) => mergeSubject(group, others, detail, target);
-    const split = () => splitSubject(detail);
+    const drawMembers = (selected?: ReadonlySet<string>) => {
+      $('.members .appearance-grid', root).outerHTML = appearanceGrid(members, crops, selected);
+    };
+    const toggle = required('[data-action="subject-toggle"]', HTMLButtonElement, root);
+    const split = members.length > 1 ? splitSubject(root, detail, toggle, drawMembers) : undefined;
     $('[data-action="subject-name"]', root).onclick = name;
     if (others.length) $('[data-action="subject-merge"]', root).onclick = () => merge();
-    if (members.length > 1) $('[data-action="subject-split"]', root).onclick = split;
     subjectDialogs.set(root, params => {
       if (params.has('name')) name();
-      else if (params.has('split') && members.length > 1) split();
+      else if (params.has('split') && split) split();
       else if (params.has('merge') && others.length) merge(params.get('merge'));
       else return false;
       return true;
     });
-    const toggle = $('[data-action="subject-toggle"]', root);
     toggle.onclick = () => {
       crops = !crops;
       preferCrops = crops;
       toggle.textContent = crops ? 'Show photos' : 'Show crops';
-      $('.members .appearance-grid', root).outerHTML = appearanceGrid(members, crops);
+      if (root.classList.contains('split-selection')) drawMembers(new Set(checkedAppearances(root)));
+      else drawMembers();
     };
     if (suggestions.length) reviewMatches($('.matches', root), detail.key);
   }
@@ -702,55 +718,174 @@ export function createSubjects({
     );
   }
 
-  function splitSubject({ key, members }: SubjectDetail) {
-    linkDialog('split');
-    dialog(
-      'Split subject',
-      `<form class="stack"><p>Select the appearances that belong together in a new, unnamed subject.</p>
-      ${members.some(item => item.body_only) ? '<p class="help">If you split off an appearance without a detected face, its label is removed and it leaves Subjects.</p>' : ''}
-      <div class="split-grid">${members.map((item, i) => `<label>${portraitImage(item)}<input type="checkbox" name="region" value="${html(item.id)}" aria-label="Select appearance ${i + 1}"></label>`).join('')}</div>
-      ${formEnd('Split off')}</form>`,
-      true,
+  function splitSubject(
+    root: HTMLElement,
+    { key, members }: SubjectDetail,
+    toggle: HTMLButtonElement,
+    drawMembers: (selected?: ReadonlySet<string>) => void,
+  ) {
+    const section = $('.members', root);
+    const heading = $('h2', section);
+    const title = heading.textContent;
+    const trigger = $('[data-action="subject-split"]', root);
+    let splitHash: string | undefined;
+    $('.appearance-grid', section).insertAdjacentHTML(
+      'beforebegin',
+      `<div id="subject-split-help" class="split-help help" hidden><p>Select the appearances that belong together in a new, unnamed subject.</p>
+        ${members.some(item => item.body_only) ? '<p>If you split off an appearance without a detected face, its label is removed and it leaves Subjects.</p>' : ''}</div>
+      <div class="split-toolbar photo-toolbar" hidden><div class="spread"><span role="status" class="muted"></span>
+        <div class="actions">${button('Cancel', 'split-cancel', { plain: true })}
+          ${button('Split off', 'split-submit', { primary: true, compact: true })}</div></div>${formErrorMarkup()}</div>`,
     );
-    const form = required('.dialog-body form', HTMLFormElement, modal);
-    const submit = required('button[type="submit"]', HTMLButtonElement, form);
-    form.onchange = () => {
-      const count = values(form, 'region').length;
-      submit.disabled = !count || count === members.length;
+    const help = $('.split-help', section);
+    const toolbar = $('.split-toolbar', section);
+    const status = $('[role="status"]', toolbar);
+    const cancel = required('[data-action="split-cancel"]', HTMLButtonElement, toolbar);
+    const submit = required('[data-action="split-submit"]', HTMLButtonElement, toolbar);
+    const canSplit = (count: number) => count > 0 && count < members.length;
+    const sync = () => {
+      const count = checkedAppearances(root).length;
+      submit.disabled = !canSplit(count) || submit.hasAttribute('aria-busy');
       submit.textContent = count ? `Split off ${count}` : 'Split off';
+      status.textContent = count === members.length ? 'Leave at least one appearance.' : `${count} selected`;
     };
-    submit.disabled = true;
-    bindForm(form, async () => {
-      const ids = values(form, 'region');
-      if (!ids.length || ids.length === members.length) return;
+    const leave = () => {
+      if (!splitHash || location.hash === splitHash) return;
+      const restoreFocus = location.hash === pageHash(splitHash);
+      splitHash = undefined;
+      root.classList.remove('split-selection');
+      heading.textContent = title;
+      heading.removeAttribute('aria-describedby');
+      heading.removeAttribute('tabindex');
+      help.hidden = toolbar.hidden = true;
+      drawMembers();
+      if (restoreFocus) trigger.focus();
+    };
+    const dismiss = () => {
+      if (submit.hasAttribute('aria-busy')) return;
+      const entry: unknown = history.state;
+      if (isRecord(entry) && entry['split'] === true) history.back();
+      else {
+        history.replaceState(null, '', pageHash());
+        leave();
+      }
+    };
+    const open = () => {
+      if (splitHash) return;
+      splitHash = `${pageHash()}?split`;
+      if (!location.hash.includes('?')) history.pushState({ split: true }, '', splitHash);
+      else if (location.hash !== splitHash) history.replaceState(history.state, '', splitHash);
+      root.classList.add('split-selection');
+      heading.textContent = 'Split subject';
+      heading.setAttribute('aria-describedby', help.id);
+      heading.tabIndex = -1;
+      help.hidden = toolbar.hidden = false;
+      formError(toolbar);
+      drawMembers(new Set());
+      sync();
+      heading.focus();
+    };
+    splitRoutes.set(root, leave);
+    trigger.onclick = open;
+    cancel.onclick = dismiss;
+    root.onkeydown = event => {
+      if (!splitHash || modal.open || event.key !== 'Escape') return;
+      event.preventDefault();
+      dismiss();
+    };
+    section.onchange = () => {
+      formError(toolbar);
+      sync();
+    };
+    submit.onclick = () => {
+      const ids = checkedAppearances(root);
+      if (!canSplit(ids.length)) return;
       const selected = new Set(ids);
       const next = members.find(item => selected.has(item.id) && !item.body_only);
-      await saveSubjects(
-        { op: 'split', key, ids, member_ids: appearanceIds(members) },
-        next ? 'New subject created.' : 'Removed from Subjects.',
-        next?.id ?? members.find(item => !selected.has(item.id))?.id,
-      );
-    });
+      const remaining = members.find(item => !selected.has(item.id));
+      if (!remaining) return;
+      const anchor = route().subjectId;
+      const reanchor =
+        anchor && selected.has(decodeURIComponent(anchor)) ? subjectUrl(remaining.id) : undefined;
+      const grid = $('.appearance-grid', section);
+      formError(toolbar);
+      void run(
+        submit,
+        async () => {
+          grid.inert = toggle.disabled = cancel.disabled = true;
+          try {
+            await saveSubjects(
+              { op: 'split', key, ids, member_ids: appearanceIds(members) },
+              next ? 'New subject created.' : 'Removed from Subjects.',
+              () => {
+                if (grid.isConnected) finishSplit(subjectUrl((next ?? remaining).id), reanchor);
+              },
+            );
+          } finally {
+            grid.inert = toggle.disabled = cancel.disabled = false;
+          }
+        },
+        error => formError(toolbar, error.message),
+      ).finally(() => {
+        sync();
+        if (document.activeElement === document.body && find('.form-error:not([hidden])', toolbar))
+          submit.focus({ preventScroll: true });
+      });
+    };
+    return open;
   }
 
-  function saveSubjects(command: SubjectCommand, message: string, follow?: string) {
+  function finishSplit(destination: string, survivingParent?: string) {
+    const parent = pageHash();
+    const entry: unknown = history.state;
+    if (survivingParent && isRecord(entry) && entry['split'] === true) {
+      // Only a locally opened Split has a parent entry we can reanchor.
+      const staysOnSource = destination === survivingParent;
+      // Body-only splits don't open a new group. Keep Forward out of selection mode.
+      if (staysOnSource) history.replaceState(null, '', destination);
+      window.addEventListener(
+        'popstate',
+        () => {
+          if (location.hash !== parent) return;
+          if (staysOnSource) location.replace(survivingParent);
+          else {
+            history.replaceState(history.state, '', survivingParent);
+            location.hash = destination;
+          }
+        },
+        { once: true },
+      );
+      history.back();
+      return;
+    }
+    // Replace the selection entry so Back does not reopen a completed split.
+    location.replace(destination);
+    if (parent === destination) {
+      window.scrollTo(0, 0);
+      render();
+      workspace.focus({ preventScroll: true });
+    }
+  }
+
+  function saveSubjects(command: SubjectCommand, message: string, follow?: () => void) {
     return updateWorkspace(async () => {
-      const routeBefore = pageHash();
+      const hashBefore = location.hash;
+      const routeBefore = pageHash(hashBefore);
       const body = find('.dialog-body', modal);
       await editSubject(command);
       try {
         await readState();
         if (pageHash() !== routeBefore) return;
-        if (follow && pageHash() !== subjectUrl(follow)) location.hash = subjectUrl(follow);
-        else if (command.op === 'assign') {
+        if (command.op === 'assign') {
           const root = find('.subjects', workspace);
           const subjects = await fetchSubjects();
           if (root?.isConnected) showSubjects(root, subjects);
-        } else render();
+        } else if (!follow || location.hash !== hashBefore) render();
         flash(message);
       } catch (error) {
         flash(`${message} Could not reload subjects: ${asError(error).message}`, true);
       } finally {
+        if (location.hash === hashBefore) follow?.();
         if (modal.open && body?.isConnected) modal.close();
       }
     });
@@ -871,13 +1006,22 @@ function reviewPortrait(region: Appearance) {
   );
 }
 
-function appearanceGrid(items: Appearance[], crops: boolean, selectable = false) {
+function checkedAppearances(root: HTMLElement) {
+  return Array.from(root.querySelectorAll<HTMLInputElement>('.members input:checked'), input => input.value);
+}
+
+function appearanceGrid(items: Appearance[], crops: boolean, selection?: 'matches' | ReadonlySet<string>) {
+  const split = selection === 'matches' ? undefined : selection;
   return `<div class="appearance-grid${crops ? ' crops' : ''}">${items
-    .map(
-      (item, index) => `<div class="appearance">
-    <button class="photo-tile" type="button" data-action="photo-open" data-id="${html(item.photo_id)}" data-region="${html(item.id)}" aria-label="Open photo for appearance ${index + 1}">
-      ${crops ? portraitImage(item) : media(item.photo_id)}${item.excluded ? '<span class="photo-caption">Excluded</span>' : ''}</button>
-    ${selectable ? `<input type="checkbox" name="region" value="${html(item.id)}" aria-label="Select appearance ${index + 1}">` : ''}</div>`,
-    )
+    .map((item, index) => {
+      const photo = `${crops ? portraitImage(item) : media(item.photo_id)}${item.excluded ? '<span class="photo-caption">Excluded</span>' : ''}`;
+      const checkbox = selection
+        ? `<input type="checkbox" name="region" value="${html(item.id)}" aria-label="Select appearance ${index + 1}"${split?.has(item.id) ? ' checked' : ''}>`
+        : '';
+      return split
+        ? `<div class="appearance photo-tile photo-choice">${photo}${checkbox}<span class="photo-checkbox" aria-hidden="true">${icon('check')}</span></div>`
+        : `<div class="appearance"><button class="photo-tile" type="button" data-action="photo-open" data-id="${html(item.photo_id)}" data-region="${html(item.id)}" aria-label="Open photo for appearance ${index + 1}">${photo}</button>
+        ${checkbox}</div>`;
+    })
     .join('')}</div>`;
 }

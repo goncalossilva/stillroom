@@ -1,7 +1,7 @@
 .subjects { max-width: 1080px; margin-inline: auto; }
 .subjects > section + section { margin-top: 2rem; }
 .subjects > section + section:not(.singles) { padding-top: 1.5rem; border-top: 1px solid var(--line); }
-.subject-grid, .appearance-grid, .split-grid, .merge-review { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 1.25rem 1rem; }
+.subject-grid, .appearance-grid, .merge-review { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 1.25rem 1rem; }
 .subject-grid { margin-top: 1.25rem; }
 .subject { padding: 0; border: 0; background: none; display: flex; flex-direction: column; align-items: center; min-width: 0; text-align: center; }
 .subject > span:nth-child(2) { font: 500 1.075rem/1.35 var(--display); letter-spacing: -.02em; }
@@ -51,10 +51,18 @@
 .matches .actions { flex-wrap: nowrap; gap: .55rem; margin-inline-start: auto; }
 .appearance-grid { gap: .8rem; }
 .appearance-grid:not(.crops) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.appearance, .split-grid label { position: relative; }
-.appearance input[type='checkbox'], .split-grid input[type='checkbox'] { position: absolute; left: .5rem; top: .5rem; cursor: pointer; width: 1.5rem; height: 1.5rem; accent-color: var(--ink); }
-.appearance:has(:checked) .photo-tile, .split-grid label:has(:checked) .portrait-crop { outline: 2px solid var(--ink); outline-offset: 2px; }
-.split-grid label { cursor: pointer; }
+.appearance { position: relative; }
+.matches .appearance input { position: absolute; left: .5rem; top: .5rem; cursor: pointer; width: 1.5rem; height: 1.5rem; accent-color: var(--ink); }
+.matches .appearance:has(:checked) .photo-tile, .split-selection .photo-choice:has(:checked) { outline: 2px solid var(--ink); outline-offset: 2px; }
+.split-selection .photo-choice:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 3px; }
+.split-selection :is(.subject-head .actions, .matches) { display: none; }
+.split-help { margin-bottom: .65rem; max-width: 64ch; }
+.split-help p + p { margin-top: .35rem; }
+.split-toolbar { margin: 0 0 .6rem; padding-block: .35rem; border-bottom: 1px solid var(--line); }
+.split-toolbar .spread { gap: .55rem; }
+.split-toolbar .actions { flex-shrink: 0; gap: clamp(.55rem, 3vw, 1.15rem); }
+.split-toolbar .form-error { margin-top: .35rem; }
+.split-selection .photo-choice, .split-selection .photo-choice > input { scroll-margin-top: 4.5rem; }
 /* Scroll the choices without losing the source portrait. */
 dialog[open]:has(.merge-picker) { display: flex; flex-direction: column; }
 dialog:has(.merge-picker) .dialog-head { position: static; flex: none; }
@@ -67,7 +75,7 @@ dialog:has(.merge-picker) .dialog-head { position: static; flex: none; }
 .merge-pair .portrait-crop { max-width: 7.5rem; }
 .merge-review { grid-template-columns: repeat(auto-fill, minmax(min(100%, 7rem), 1fr)); gap: .5rem; }
 .photo-caption.capture-stamp { left: .2rem; bottom: .2rem; max-width: calc(100% - .4rem); padding: .1rem .2rem; font-size: .64rem; line-height: 1.2; white-space: normal; }
-.split-grid, .merge-review { max-height: 48dvh; padding: 5px; overflow-y: auto; }
+.merge-review { max-height: 48dvh; padding: 5px; overflow-y: auto; }
 /* Keep the decision in reach even at the end of a long comparison. */
 dialog:has(.recommended-review) .dialog-head { position: static; }
 .dialog-body:has(.recommended-review) .section-head { position: sticky; top: 0; z-index: 1; background: var(--paper); padding-block: .5rem; margin-top: -.5rem; }
@@ -97,7 +105,7 @@ dialog[open]:has(.pair-review) { display: flex; flex-direction: column; }
   .recommended-pair { text-align: center; }
 }
 @media (max-width: 700px) {
-  .subject-grid, .crops, .split-grid { grid-template-columns: repeat(auto-fill, minmax(94px, 1fr)); gap: 1rem .5rem; }
+  .subject-grid, .crops { grid-template-columns: repeat(auto-fill, minmax(94px, 1fr)); gap: 1rem .5rem; }
   .appearance-grid:not(.crops) { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
   .subject > span:nth-child(2) { font-size: 1rem; }
   .subject .portrait-crop { width: 90%; }
