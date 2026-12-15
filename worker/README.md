@@ -1,13 +1,13 @@
 # CPU photo indexer
 
-The Rust queue invokes `python -m worker.index` in the network-isolated worker. Inference runs on CPU. The image build fetches the six pinned files in [`artifacts.json`](artifacts.json), checks their sizes and SHA-256 digests, and bundles them read-only at `/models`. Indexing jobs do not rehash the weights. If a needed file is missing, inference fails. See [deployment](../DEPLOYMENT.md) and [model notices](licenses/NOTICE.md).
+The Rust queue invokes `python -m worker.index` in the network-isolated worker. Inference runs on CPU, and the worker disables ONNX Runtime telemetry before loading it. The image build fetches the six pinned files in [`artifacts.json`](artifacts.json), checks their sizes and SHA-256 digests, and bundles them read-only at `/models`. Indexing jobs do not rehash the weights. If a needed file is missing, inference fails. See [deployment](../DEPLOYMENT.md) and [model notices](licenses/NOTICE.md).
 
 ## What the models do
 
 - **EmbeddingGemma 2** encodes upright photos and theme descriptions into a shared 768-dimensional space. When a theme has no description, the prompt is `a photo of {name}.` Scores are independent cosines, not probabilities. The provisional `0.65` cutoff is not calibrated for any particular household or event. Photo vectors also help the planner avoid repeating similar scenes.
 - **YuNet** detects faces; **SFace** encodes usable aligned faces. **YOLOX-S** finds people when no face is detected in the body box. After face recovery, unconfirmed body-only detections can inform framing, but never prompt for labels or appear in Subjects.
 - **RF-DETR Nano** finds cats on first analysis. The worker keeps the whole body rather than a redundant head crop. Containment alone isn’t enough: a smaller cat may be standing in front. **Pet Recognition Small** encodes usable body crops, compatible with earlier cat vectors. Tiny, clipped, or frame-filling crops are for manual review only.
-- **Cat framing** uses Joseph Howse’s two frontal cat face cascades bundled with OpenCV (`cv2/data/haarcascade_frontalcatface{,_extended}.xml`, each with its own license). For an automatic cat with no other foreground subjects, the worker checks several small rotations once. When the detectors agree and the body cannot fit, cover shifts toward the head with room around it. The hint never replaces the body box, changes matching, or affects review portraits.
+- **Cat framing** uses Joseph Howse’s two frontal cat face cascades bundled with `opencv-contrib-python-headless` (`cv2/data/haarcascade_frontalcatface{,_extended}.xml`, each with its own license). For an automatic cat with no other foreground subjects, the worker checks several small rotations once. When the detectors agree and the body cannot fit, cover shifts toward the head with room around it. The hint never replaces the body box, changes matching, or affects review portraits.
 - **Face recovery** retries unclear faces and body-only detections on padded crops at several scales, mirrored and rotated in quarter turns. For a detected face that still lacks a usable match, it also tries 45° in either direction. Outside the high-confidence upright pass, three views must agree on location and alignment, including a mirrored view. A second face in a body crop or ambiguous ownership vetoes recovery. Upgrades retry eligible misses once, including named faces, without moving saved face boxes, reinterpreting named bodies or replacing existing vectors or decisions.
 - **Background people** are classified after face recovery, using box area in the full upright photo. A detected face must occupy less than `0.5%` of the photo **and** have another face at least four times its area. A body with no detected face is background below `2%`. These are prominence heuristics, not recognition quality cutoffs. The comparison keeps small faces in group shots when nobody is much closer. Drawn boxes and cats are never classified as background.
 - **Unnamed groups** start with pairs that all match (cosine ≥ `0.70` for faces, `0.90` for cats). To join, an appearance must score at least `0.58` for faces or `0.80` for cats against two original members and on average across the original group. New arrivals can’t recruit others. The worker never automatically combines appearances from the same photo or across a split or **Keep separate** decision.
@@ -23,7 +23,7 @@ On upgrade, the worker automatically checks previously analyzed photos with no c
 
 ## Development checks
 
-From the repository root, install the locked dependencies with uv on a supported wheel platform (use Linux if wheels are unavailable on your host). Only the sync needs network access:
+From the repository root, use uv to install the locked dependencies with CPython 3.14 on a supported wheel platform. Use Linux if wheels are unavailable on your host. Once Python is installed, only the sync needs network access:
 
 ```sh
 uv sync --project worker --locked --no-build
@@ -33,7 +33,7 @@ worker/.venv/bin/ty check --project worker worker
 worker/.venv/bin/python -m unittest discover -s worker/tests -v
 ```
 
-Ruff requires parameter and return annotations. ty checks the worker and tests against Python 3.11, the supported minimum, and fails on warnings and unused suppressions. No typing rules or imports are suppressed. ONNX outputs are checked before use; SQLite query types come from the catalog schema and each selected column, not from driver stubs.
+Ruff requires parameter and return annotations. ty checks the worker and tests against Python 3.14 and fails on warnings and unused suppressions. No typing rules or imports are suppressed. ONNX outputs are checked before use; SQLite query types come from the catalog schema and each selected column, not from driver stubs.
 
 To smoke-test real inference offline, use the verified weights from the image. Omit the test-only path if they are at `/models`:
 

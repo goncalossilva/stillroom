@@ -176,7 +176,7 @@ def derive(f: BinaryIO, thumb: Path, source: Path) -> tuple[int, int, str | None
     return width, height, taken_at
 
 
-def captured(exif: "Exif") -> str | None:
+def captured(exif: Exif) -> str | None:
     # Absence is unknown: never substitute the import time or filesystem mtime.
     tags = exif.get_ifd(0x8769)
     raw = tags.get(36867) or exif.get(36867) or exif.get(306)

@@ -36,7 +36,7 @@ def require_file(root: Path, key: str) -> Path:
 
 
 @contextmanager
-def atomic_output(path: Path) -> Generator[BinaryIO, None, None]:
+def atomic_output(path: Path) -> Generator[BinaryIO]:
     path.parent.mkdir(parents=True, exist_ok=True)
     handle, name = tempfile.mkstemp(dir=path.parent)
     tmp = Path(name)

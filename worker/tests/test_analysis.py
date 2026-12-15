@@ -1,6 +1,8 @@
 import os
 import shutil
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import closing
@@ -820,6 +822,20 @@ class CatDetectionTest(unittest.TestCase):
 
 
 class ModelBoundaryTest(unittest.TestCase):
+    def test_importing_worker_inference_does_not_create_telemetry_state(self) -> None:
+        with tempfile.TemporaryDirectory() as home:
+            subprocess.run(
+                [sys.executable, "-c", "import worker.inference"],
+                env={
+                    **os.environ,
+                    "HOME": home,
+                    "XDG_CACHE_HOME": home,
+                    "ORT_DISABLE_TELEMETRY": "0",
+                },
+                check=True,
+            )
+            self.assertEqual(list(Path(home).rglob(".onnxruntime")), [])
+
     def test_missing_model_fails_only_on_use(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             analysis = Analyzer(Path(tmp))

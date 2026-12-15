@@ -16,12 +16,12 @@ class Group:
     photos: set[str]
     decisions: set[tuple[str, int]]
 
-    def accepts(self, other: "Group") -> bool:
+    def accepts(self, other: Group) -> bool:
         return self.photos.isdisjoint(other.photos) and not any(
             (decision, 1 - side) in self.decisions for decision, side in other.decisions
         )
 
-    def extend(self, other: "Group") -> None:
+    def extend(self, other: Group) -> None:
         self.members.extend(other.members)
         self.photos.update(other.photos)
         self.decisions.update(other.decisions)
@@ -48,7 +48,8 @@ def identity_groups(
             mean = scores.mean(axis=1)
             scores.partition(-2, axis=1)
             support[start : start + BLOCK] = np.minimum(mean, scores[:, -2])
-        candidates = {owner[i] for i in np.flatnonzero(support >= support_floor) if i in owner}
+        supported = np.flatnonzero(support >= support_floor).tolist()
+        candidates = {owner[i] for i in supported if i in owner}
         for j in candidates:
             if j <= k or not core.accepts(groups[j]):
                 continue

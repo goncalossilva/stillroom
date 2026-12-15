@@ -352,7 +352,7 @@ def save_region(db: sqlite3.Connection, photo: str, r: Region) -> str:
 
 
 @contextmanager
-def write_snapshot(db: sqlite3.Connection) -> Generator[None, None, None]:
+def write_snapshot(db: sqlite3.Connection) -> Generator[None]:
     # Re-check input data under a short writer lock after computing outside the transaction.
     with db:
         db.execute("BEGIN IMMEDIATE")
