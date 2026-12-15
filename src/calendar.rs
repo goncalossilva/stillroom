@@ -93,9 +93,28 @@ pub(crate) fn parse_timezone(name: &str) -> Result<TimeZone, &'static str> {
     TimeZone::get(name).map_err(|_| "Choose a valid IANA timezone, e.g. Europe/Lisbon")
 }
 
-pub(crate) fn parse_cadence(days: Option<i64>) -> Result<i64, &'static str> {
-    days.filter(|days| (1..=365).contains(days))
-        .ok_or("cadence must be a whole number between 1 and 365")
+#[derive(Clone, Copy)]
+pub(crate) enum Cadence {
+    Days(i64),
+    Hours(i64),
+}
+
+impl Cadence {
+    pub(crate) fn parse(
+        interval: Option<i64>,
+        unit: &str,
+        time_count: usize,
+    ) -> Result<Option<Self>, &'static str> {
+        match (unit, interval) {
+            ("days", None) => Ok(None), // Special date inherits the household interval.
+            ("days", Some(days @ 1..=365)) => Ok(Some(Self::Days(days))),
+            ("days", _) => Err("Refresh every 1 to 365 days"),
+            ("hours", Some(hours @ 1..=24)) if time_count == 1 => Ok(Some(Self::Hours(hours))),
+            ("hours", Some(1..=24)) => Err("Enter one local start time for an hourly schedule"),
+            ("hours", _) => Err("Refresh every 1 to 24 hours"),
+            _ => Err("Choose days or hours for the refresh interval"),
+        }
+    }
 }
 
 pub(crate) fn parse_times(times: &[impl AsRef<str>]) -> Result<Vec<Time>, &'static str> {

@@ -8,7 +8,7 @@ use jiff::{
 };
 use rusqlite::{Connection, Row, params};
 
-use crate::calendar::{RuleDates, parse_cadence, parse_times, parse_timezone};
+use crate::calendar::{Cadence, RuleDates, parse_times, parse_timezone};
 use crate::device::{CropRect, CropSubject, cover_crop};
 use crate::engine::StoreResult as Result;
 
@@ -22,23 +22,17 @@ const NEAR_DUPLICATE: f64 = 0.92;
 pub(crate) struct Planner<'db> {
     db: &'db Connection,
     zone: TimeZone,
-    cadence: i64,
-    times: String,
     calendar: Option<Calendar>,
 }
 
 impl<'db> Planner<'db> {
     pub(crate) fn new(db: &'db Connection) -> Result<Self> {
-        let (zone, cadence, times): (String, _, _) = db.query_row(
-            "SELECT timezone,cadence,times FROM config WHERE id=1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )?;
+        let zone: String = db.query_row("SELECT timezone FROM config WHERE id=1", [], |row| {
+            row.get(0)
+        })?;
         Ok(Self {
             db,
             zone: parse_timezone(&zone)?,
-            cadence,
-            times,
             calendar: None,
         })
     }
@@ -59,12 +53,7 @@ impl<'db> Planner<'db> {
     fn calendar(&mut self) -> Result<&Calendar> {
         Ok(match &mut self.calendar {
             Some(calendar) => calendar,
-            empty => empty.insert(Calendar::load(
-                self.db,
-                self.zone.clone(),
-                self.cadence,
-                &self.times,
-            )?),
+            empty => empty.insert(Calendar::load(self.db, self.zone.clone())?),
         })
     }
 }
@@ -193,7 +182,8 @@ pub(crate) struct Pick {
 
 struct Calendar {
     zone: TimeZone,
-    cadence: i64,
+    cadence: Cadence,
+    origin: Date,
     times: Vec<Time>,
     rules: Vec<Rule>,
 }
@@ -204,14 +194,27 @@ struct Rule {
     frames: Vec<String>,
     names: Vec<String>,
     themes: Vec<String>,
-    cadence: Option<i64>,
+    cadence: Option<Cadence>,
     times: Option<Vec<Time>>,
 }
 
 impl Calendar {
-    fn load(db: &Connection, zone: TimeZone, cadence: i64, times: &str) -> Result<Self> {
+    fn load(db: &Connection, zone: TimeZone) -> Result<Self> {
+        let (interval, unit, times, anchor): (i64, String, String, Option<String>) = db.query_row(
+            "SELECT cadence,cadence_unit,times,hourly_anchor FROM config WHERE id=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+        let times = decode_times(&times)?;
+        let cadence = Cadence::parse(Some(interval), &unit, times.len())?
+            .ok_or("Missing household interval")?;
+        let origin = match cadence {
+            // Household day intervals count civil days: January 1, 1 CE is day one.
+            Cadence::Days(_) => date(0, 12, 31),
+            Cadence::Hours(_) => anchor.ok_or("Missing hourly start date")?.parse()?,
+        };
         let mut statement = db.prepare(
-            "SELECT title,kind,start,end,frame_ids,names,themes,cadence,times
+            "SELECT title,kind,start,end,frame_ids,names,themes,cadence,times,cadence_unit
              FROM rules ORDER BY priority DESC,id",
         )?;
         let mut rows = statement.query([])?;
@@ -223,56 +226,84 @@ impl Calendar {
             let end: Option<String> = row.get(3)?;
             let dates = RuleDates::parse(&kind, start.as_deref(), end.as_deref())
                 .map_err(|why| format!("Rule '{title}': {why}"))?;
-            let days: Option<i64> = row.get(7)?;
-            let hours: Option<String> = row.get(8)?;
+            let times = row
+                .get::<_, Option<String>>(8)?
+                .as_deref()
+                .map(decode_times)
+                .transpose()?;
+            let cadence = Cadence::parse(
+                row.get(7)?,
+                &row.get::<_, String>(9)?,
+                times.as_ref().map_or(0, Vec::len),
+            )?;
             rules.push(Rule {
                 title,
                 dates,
                 frames: string_list(row, 4)?,
                 names: string_list(row, 5)?,
                 themes: string_list(row, 6)?,
-                cadence: days.map(|days| parse_cadence(Some(days))).transpose()?,
-                times: hours.as_deref().map(decode_times).transpose()?,
+                cadence,
+                times,
             });
         }
         Ok(Self {
             zone,
-            cadence: parse_cadence(Some(cadence))?,
-            times: decode_times(times)?,
+            cadence,
+            origin,
+            times,
             rules,
         })
     }
 
     fn next(&self, frame: &str, after: Timestamp) -> Result<Timestamp> {
-        // Household cadence counts civil days: January 1, 1 CE is day one.
-        const CADENCE_ORIGIN: Date = date(0, 12, 31);
         let today = self.zone.to_datetime(after).date();
         for offset in 0..=730 {
             let Ok(day) = today.checked_add(offset.days()) else {
                 break;
             };
-            let active = self.active(frame, day);
-            let (cadence, origin) = active
-                .map_or((self.cadence, CADENCE_ORIGIN), |(rule, start)| {
-                    (rule.cadence.unwrap_or(self.cadence), start)
-                });
-            let day_index = i64::from((day - origin).get_days());
-            if day_index.rem_euclid(cadence) != 0 {
-                continue;
-            }
-            let times = active
-                .and_then(|(rule, _)| rule.times.as_ref())
-                .unwrap_or(&self.times);
-            if let Some(slot) = times
-                .iter()
-                .filter_map(|time| self.resolve(day, *time))
-                .filter(|slot| *slot > after)
-                .min()
-            {
-                return Ok(slot);
+            let (cadence, origin, times) = self.schedule(frame, day);
+            let days = i64::from((day - origin).get_days());
+            let next = |time| self.resolve(day, time).filter(|slot| *slot > after);
+            match cadence {
+                Cadence::Days(every) if days.rem_euclid(every) == 0 => {
+                    if let Some(slot) = times.iter().copied().filter_map(next).min() {
+                        return Ok(slot);
+                    }
+                }
+                Cadence::Hours(every) => {
+                    // Count local clock hours from the start, not from the last pull.
+                    // A late wake must not shift subsequent slots or the next day's phase.
+                    let start = times[0];
+                    for hour in 0..24 {
+                        let elapsed = days * 24 + i64::from(hour - start.hour());
+                        if elapsed >= 0
+                            && elapsed % every == 0
+                            && let Some(slot) = next(Time::new(hour, start.minute(), 0, 0)?)
+                        {
+                            return Ok(slot);
+                        }
+                    }
+                }
+                Cadence::Days(_) => {}
             }
         }
         Err("No refresh time within two years; check the calendar settings".into())
+    }
+
+    fn schedule(&self, frame: &str, day: Date) -> (Cadence, Date, &[Time]) {
+        let household = (self.cadence, self.origin, self.times.as_slice());
+        let Some((rule, start)) = self.active(frame, day) else {
+            return household;
+        };
+        let cadence = match (rule.cadence, self.cadence) {
+            (Some(override_cadence), _) => override_cadence,
+            (None, Cadence::Days(days)) => Cadence::Days(days),
+            // A filter alone doesn't restart an hourly cycle. Explicit local times
+            // replace it rather than creating one independent cycle per time.
+            (None, Cadence::Hours(_)) if rule.times.is_none() => return household,
+            (None, Cadence::Hours(_)) => Cadence::Days(1),
+        };
+        (cadence, start, rule.times.as_deref().unwrap_or(&self.times))
     }
 
     fn active(&self, frame: &str, date: Date) -> Option<(&Rule, Date)> {
@@ -1042,6 +1073,56 @@ mod tests {
             calendar.next("kitchen", after)?,
             at("2026-06-25T08:00:00Z")?
         );
+        Ok(())
+    }
+
+    #[test]
+    fn hourly_rules_span_midnight_and_end_with_the_local_date_range() -> TestResult {
+        let db = catalog()?;
+        frame(&db, "hall")?;
+        mutate(
+            &db,
+            &json!({"op":"rule_save", "title":"Holidays", "kind":"annual",
+            "start":"12-31", "end":"01-01", "frame_ids":["hall"], "names":[], "themes":[],
+            "priority":1, "cadence":5, "cadence_unit":"hours", "times":["21:15"]}),
+        )?;
+        let mut planner = Planner::new(&db)?;
+        let before = at("2026-12-30T23:00:00Z")?;
+        assert_eq!(
+            planner.next("kitchen", before)?,
+            at("2026-12-31T05:00:00Z")?
+        );
+        assert_eq!(planner.next("hall", before)?, at("2026-12-31T21:15:00Z")?);
+        assert_eq!(
+            planner.next("hall", at("2026-12-31T21:19:00Z")?)?,
+            at("2027-01-01T02:15:00Z")?
+        );
+        assert_eq!(
+            planner.next("hall", at("2027-01-01T22:15:00Z")?)?,
+            at("2027-01-02T05:00:00Z")?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn hourly_household_keeps_phase_through_edits_and_filter_only_dates() -> TestResult {
+        let db = catalog()?;
+        let schedule = json!({"op":"settings", "timezone":"Europe/Lisbon", "cadence":5,
+            "cadence_unit":"hours", "times":["06:30"]});
+        mutate(&db, &schedule)?;
+        db.execute_batch(
+            "UPDATE config SET hourly_anchor='2026-06-23';
+            INSERT INTO rules (title,kind,start,frame_ids,names,themes,priority)
+            VALUES ('Birthday','annual','06-24','[]','[]','[]',1);",
+        )?;
+        mutate(&db, &schedule)?;
+        let after = at("2026-06-23T23:00:00Z")?;
+        assert_eq!(
+            Planner::new(&db)?.next("hall", after)?,
+            at("2026-06-24T01:30:00Z")?
+        );
+        db.execute("UPDATE rules SET times='[\"09:00\",\"19:00\"]'", [])?;
+        assert_eq!(Planner::new(&db)?.next("hall", after)?, at(SLOT)?);
         Ok(())
     }
 

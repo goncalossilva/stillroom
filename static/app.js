@@ -218,9 +218,9 @@ function render({ preservePhotos = true } = {}) {
   if (main === 'calendar') {
     workspace.innerHTML = renderCalendar();
     const form = $('#settings-form');
-    setupTimes($('.time-list', form), data.settings.times);
+    setupSchedule(form, data.settings);
     bindForm(form, () => save('settings', {
-      timezone: value(form, 'timezone'), cadence: Number(value(form, 'cadence')), times: readTimes(form),
+      timezone: value(form, 'timezone'), ...readSchedule(form),
     }, 'Household schedule saved.'));
   }
   if (main === 'preview') {
@@ -317,14 +317,14 @@ function deliveryPanel(frame, entry) {
 
 function renderFrames() {
   if (!data.frames.length) {
-    const { cadence, times } = data.settings;
+    const schedule = scheduleLabel(data.settings, ' · ');
     return `<section class="setup">
       <div class="frame-screen portrait"><div class="mat"><img src="/static/frame-study.svg" alt="" width="480" height="640"></div></div>
       <div><p class="caption">BLOOMIN8 Canvas</p><h1>Add your first frame</h1>
         <p>Wake your Canvas and connect it to the same network as Stillroom. Keep it awake while you pair it.</p>
         <div class="actions">${button('Add frame', 'discover', { icon: 'plus', primary: true })}</div>
         <a href="#library">Library <span>${photoCount()}</span>${icon('arrow')}</a>
-        <a href="#calendar">Calendar <span>${cadenceLabel(cadence)} · ${html(times.join(', '))}</span>${icon('arrow')}</a>
+        <a href="#calendar">Calendar <span>${html(schedule)}</span>${icon('arrow')}</a>
       </div></section>`;
   }
   return `${page('Frames', 'BLOOMIN8 Canvas')}<div class="frame-grid">${data.frames.map(frame => {
@@ -1345,11 +1345,11 @@ function setupDrawing(form) {
 function renderCalendar() {
   const { settings } = data;
   const zones = [...new Set([settings.timezone, Intl.DateTimeFormat().resolvedOptions().timeZone, 'UTC', ...(Intl.supportedValuesOf?.('timeZone') || ['Europe/Lisbon'])])];
-  return `${page('Calendar')}<div class="calendar"><section aria-labelledby="schedule-title"><details class="schedule"><summary><div><h2 id="schedule-title">Default schedule</h2><p class="help">${cadenceLabel(settings.cadence)} at ${html(settings.times.join(', '))} · ${html(settings.timezone)}</p></div>${icon('chevron')}</summary>
+  const summary = scheduleLabel(settings);
+  return `${page('Calendar')}<div class="calendar"><section aria-labelledby="schedule-title"><details class="schedule"><summary><div><h2 id="schedule-title">Default schedule</h2><p class="help">${html(summary)} · ${html(settings.timezone)}</p></div>${icon('chevron')}</summary>
     <form class="settings-form" id="settings-form">
       <label>Timezone<input name="timezone" list="timezones" value="${html(settings.timezone)}" required maxlength="120" autocomplete="off" spellcheck="false" placeholder="Europe/Lisbon"><datalist id="timezones">${zones.map(zone => `<option value="${html(zone)}"></option>`).join('')}</datalist></label>
-      <label>Refresh every (days)<input name="cadence" type="number" min="1" max="365" step="1" value="${html(settings.cadence)}" required></label>
-      <div><p class="field-title">Local refresh times</p><div class="time-list"></div></div>${formErrorMarkup()}<div class="form-footer"><button type="submit" class="button primary">Save schedule</button></div>
+      ${scheduleFields(settings)}${formErrorMarkup()}<div class="form-footer"><button type="submit" class="button primary">Save schedule</button></div>
     </form></details></section>
     <section id="special-dates" aria-labelledby="rule-list-title">${renderRules()}</section></div>`;
 }
@@ -1361,7 +1361,9 @@ function renderRules() {
 
 function renderRule(rule) {
   const target = rule.frame_ids.length ? rule.frame_ids.map(id => itemById(data.frames, id)?.name || 'Unknown frame').join(', ') : 'All frames';
-  const schedule = [rule.cadence ? cadenceLabel(rule.cadence) : '', ...(rule.times || [])].filter(Boolean).join(' · ');
+  const schedule = rule.cadence_unit === 'hours'
+    ? scheduleLabel(rule)
+    : [rule.cadence ? cadenceLabel(rule.cadence) : '', ...(rule.times || [])].filter(Boolean).join(' · ');
   const date = describeDates(rule);
   const filter = [rule.names.length ? `Photos of ${rule.names.join(' or ')}` : '', rule.themes.length ? `Theme: ${rule.themes.join(' or ')}` : ''].filter(Boolean).join(' · ');
   return `<article class="rule-card"><div><h3>${html(rule.title)}</h3><p class="help">${html(date)} · ${html(target)}</p>
@@ -1369,7 +1371,12 @@ function renderRule(rule) {
     <button class="icon-button" data-action="rule-edit" data-id="${html(rule.id)}" aria-label="Edit ${html(rule.title)}">${icon('chevron')}</button></article>`;
 }
 
-function cadenceLabel(cadence) {
+function scheduleLabel({ cadence, cadence_unit: unit, times }, daySeparator = ' at ') {
+  return `${cadenceLabel(cadence, unit)}${unit === 'hours' ? ' from ' : daySeparator}${times.join(', ')}`;
+}
+
+function cadenceLabel(cadence, unit) {
+  if (unit === 'hours') return cadence === 1 ? 'Every hour' : `Every ${cadence} hours`;
   return cadence === 1 ? 'Daily' : `Every ${cadence} days`;
 }
 
@@ -1396,9 +1403,9 @@ function ruleEditor(rule) {
     ${checkField('People & cats', 'names', [...subjectNames].map(name => [name, name]), rule?.names, subjectNames.size ? 'Optional. At least one selected name must match.' : 'No names yet. Add labels in the library to choose subjects here.')}
     ${checkField('Themes', 'themes', [...themeNames].map(name => [name, name]), rule?.themes, themeNames.size ? 'Optional. When you select both names and themes, the photo must match both groups.' : 'No themes yet. Create one in Library → Themes.')}
     <p class="help">If nothing matches, the frame keeps its picture.</p>
-    <details${rule?.cadence || rule?.times?.length ? ' open' : ''}><summary>Change refresh schedule</summary>
-      <div class="form-grid"><label>Refresh every (days)<input type="number" name="cadence" min="1" max="365" step="1" placeholder="Use household cadence" value="${html(rule?.cadence)}"></label>
-      <div><label class="check"><input type="checkbox" name="custom_times" ${rule?.times?.length ? 'checked' : ''}>Use different local times</label><div class="time-list"></div></div></div>
+    <details class="schedule-override"${rule?.cadence || rule?.times?.length ? ' open' : ''}><summary>Change refresh schedule</summary>
+      <div class="form-grid">${scheduleFields(rule, data.settings)}</div>
+      <button type="button" class="text-button" name="reset_schedule">Use household schedule</button>
     </details>
     ${formErrorMarkup()}<div class="form-footer">${rule ? button('Delete rule', 'rule-delete', { danger: true, id: rule.id }) : ''}<button type="submit" class="button primary">Save</button></div>
   </form>`, true);
@@ -1412,15 +1419,7 @@ function ruleEditor(rule) {
   }
   kind.addEventListener('change', updateDates);
   updateDates();
-  const timeList = $('.time-list', form);
-  const custom = field(form, 'custom_times');
-  setupTimes(timeList, rule?.times?.length ? rule.times : data.settings.times);
-  function updateTimes() {
-    timeList.hidden = !custom.checked;
-    for (const input of timeList.querySelectorAll('input')) input.disabled = !custom.checked;
-  }
-  custom.addEventListener('change', updateTimes);
-  updateTimes();
+  setupSchedule(form, rule, data.settings);
   bindForm(form, () => {
     const dated = ['once', 'annual'].includes(kind.value);
     const start = dated ? value(form, `${kind.value}_start`) : null;
@@ -1429,8 +1428,7 @@ function ruleEditor(rule) {
     return save('rule_save', {
       ...(rule && { id: rule.id }), title: value(form, 'title'), kind: kind.value, start, end,
       frame_ids: values(form, 'frame_ids'), names: values(form, 'names'), themes: values(form, 'themes'),
-      priority: Number(value(form, 'priority')), cadence: value(form, 'cadence') ? Number(value(form, 'cadence')) : null,
-      times: custom.checked ? readTimes(form) : null,
+      priority: Number(value(form, 'priority')), ...readSchedule(form),
     }, 'Special date saved.', { close: true });
   });
 }
@@ -1442,6 +1440,72 @@ function checkField(title, name, options, selected = [], help) {
 function confirmDelete(rule) {
   dialog('Delete special date?', `<form class="stack"><p>“${html(rule.title)}” will no longer affect your frames. Your photos and themes are not changed.</p>${formErrorMarkup()}<div class="form-footer">${button('Keep rule', 'rule-edit', { id: rule.id })}<button type="submit" class="button danger">Delete rule</button></div></form>`);
   bindForm($('.dialog-body form', modal), () => save('rule_delete', { id: rule.id }, 'Special date deleted.', { close: true }));
+}
+
+function scheduleFields(schedule, household) {
+  const hourly = schedule?.cadence_unit === 'hours';
+  const days = hourly ? (household ? '' : 1) : schedule?.cadence;
+  const hours = hourly ? schedule.cadence : '';
+  const start = (hourly ? schedule : household ?? schedule)?.times?.[0];
+  return `<fieldset class="refresh-interval"><legend>Refresh every</legend><div class="refresh-fields">
+      <input type="number" name="cadence_days" aria-label="Refresh interval in days" min="1" max="365" step="1" value="${html(days)}"${household ? ' placeholder="Household"' : ' required'}${hourly ? ' hidden disabled' : ''}>
+      <input type="number" name="cadence_hours" aria-label="Refresh interval in hours" min="1" max="24" step="1" value="${html(hours)}" required${hourly ? '' : ' hidden disabled'}>
+      <select name="cadence_unit" aria-label="Refresh interval unit"><option value="days">Days</option><option value="hours"${hourly ? ' selected' : ''}>Hours</option></select>
+    </div></fieldset>
+    <div data-day-times${hourly ? ' hidden' : ''}>
+      ${household ? `<label class="check"><input type="checkbox" name="custom_times"${!hourly && schedule?.times?.length ? ' checked' : ''}>Use different local times</label>` : '<p class="field-title">Local refresh times</p>'}
+      <div class="time-list"></div>
+      ${household?.cadence_unit === 'hours' ? '<p class="help" data-day-times-note hidden>With no day interval, these times repeat daily.</p>' : ''}
+    </div>
+    <label${hourly ? '' : ' hidden'}>Local start time<input type="time" name="start_time" value="${html(start)}" required${hourly ? '' : ' disabled'}></label>`;
+}
+
+function setupSchedule(form, schedule, household) {
+  const unit = field(form, 'cadence_unit');
+  const days = field(form, 'cadence_days');
+  const hours = field(form, 'cadence_hours');
+  const custom = field(form, 'custom_times');
+  const daily = $('[data-day-times]', form);
+  const times = $('.time-list', daily);
+  const note = $('[data-day-times-note]', daily);
+  const start = field(form, 'start_time');
+  const savedTimes = household && schedule?.cadence_unit === 'hours' ? null : schedule?.times;
+  setupTimes(times, savedTimes?.length ? savedTimes : household?.times);
+  function update() {
+    const hourly = unit.value === 'hours';
+    days.hidden = days.disabled = hourly;
+    hours.hidden = hours.disabled = !hourly;
+    daily.hidden = hourly;
+    start.parentElement.hidden = start.disabled = !hourly;
+    if (custom) custom.disabled = hourly;
+    times.hidden = hourly || custom?.checked === false;
+    for (const control of times.querySelectorAll('input, button')) control.disabled = times.hidden;
+    if (note) note.hidden = times.hidden;
+  }
+  unit.addEventListener('change', update);
+  custom?.addEventListener('change', update);
+  field(form, 'reset_schedule')?.addEventListener('click', () => {
+    unit.value = 'days';
+    days.value = '';
+    custom.checked = false;
+    update();
+  });
+  form.addEventListener('invalid', event => {
+    const details = event.target.closest('details');
+    if (details) details.open = true;
+  }, true);
+  update();
+}
+
+function readSchedule(form) {
+  const unit = value(form, 'cadence_unit');
+  const amount = value(form, `cadence_${unit}`);
+  return {
+    cadence: amount ? Number(amount) : null,
+    cadence_unit: unit,
+    times: unit === 'hours' ? [value(form, 'start_time')]
+      : field(form, 'custom_times')?.checked === false ? null : readTimes(form),
+  };
 }
 
 function setupTimes(container, times) {

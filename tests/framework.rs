@@ -53,6 +53,12 @@ fn catalog_upgrade_preserves_photos_and_reviews_without_mount_state() -> Test {
     db.execute_batch("
         DELETE FROM migrations WHERE migration LIKE '2026_%';
         DROP VIEW classified_regions;
+        ALTER TABLE config DROP COLUMN cadence_unit;
+        ALTER TABLE config DROP COLUMN hourly_anchor;
+        ALTER TABLE rules DROP COLUMN cadence_unit;
+        UPDATE config SET cadence=3, times='[\"06:00\",\"15:00\"]';
+        INSERT INTO rules(title,kind,start,frame_ids,names,themes,priority,cadence)
+            VALUES('Holiday','annual','06-24','[]','[]','[]',1,2);
         ALTER TABLE photos DROP COLUMN filename;
         ALTER TABLE regions DROP COLUMN cluster_id;
         ALTER TABLE frames DROP COLUMN version;
@@ -84,6 +90,13 @@ fn catalog_upgrade_preserves_photos_and_reviews_without_mount_state() -> Test {
     ")?;
     migrate(data.path())?;
     assert_eq!(db.query_row("SELECT filename FROM photos WHERE id='photo' AND available AND source='s' AND thumb='t'", [], |r| r.get::<_, String>(0))?, "copy.jpg");
+    assert!(db.query_row(
+        "SELECT c.cadence_unit='days' AND c.cadence=3 AND c.hourly_anchor IS NULL
+             AND c.times='[\"06:00\",\"15:00\"]' AND r.cadence_unit='days' AND r.cadence=2
+         FROM config c, rules r WHERE r.title='Holiday'",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?);
     let annotation: (bool, String, String, bool) = db.query_row(
         "SELECT p.embedding IS NULL AND r.cluster_id IS NULL,l.name,hex(r.embedding),pt.enabled FROM photos p
          JOIN regions r ON r.photo_id=p.id JOIN labels l ON l.region_id=r.id JOIN photo_themes pt ON pt.photo_id=p.id",

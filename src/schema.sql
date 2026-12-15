@@ -1,7 +1,8 @@
 CREATE TABLE IF NOT EXISTS config (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     timezone TEXT NOT NULL, cadence INTEGER NOT NULL, times TEXT NOT NULL,
-    library_revision INTEGER NOT NULL DEFAULT 0, frame_revision INTEGER NOT NULL DEFAULT 0
+    library_revision INTEGER NOT NULL DEFAULT 0, frame_revision INTEGER NOT NULL DEFAULT 0,
+    cadence_unit TEXT NOT NULL DEFAULT 'days', hourly_anchor TEXT
 );
 INSERT OR IGNORE INTO config (id, timezone, cadence, times) VALUES (1, 'Europe/Lisbon', 1, '["05:00"]');
 
@@ -61,7 +62,7 @@ CREATE TABLE IF NOT EXISTS frames (
 CREATE TABLE IF NOT EXISTS rules (
     id INTEGER PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, start TEXT, end TEXT,
     frame_ids TEXT NOT NULL, names TEXT NOT NULL, themes TEXT NOT NULL,
-    priority INTEGER NOT NULL, cadence INTEGER, times TEXT
+    priority INTEGER NOT NULL, cadence INTEGER, times TEXT, cadence_unit TEXT NOT NULL DEFAULT 'days'
 );
 -- Mutable upcoming picks vs immutable offers. Several transport receipts may refer to a single wake.
 CREATE TABLE IF NOT EXISTS plans (

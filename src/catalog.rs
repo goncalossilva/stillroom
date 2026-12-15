@@ -2,7 +2,7 @@ use rusqlite::{Connection, OptionalExtension, Params, Row, params, types::Type};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::calendar::{RuleDates, parse_cadence, parse_times, parse_timezone};
+use crate::calendar::{Cadence, RuleDates, parse_times, parse_timezone};
 
 pub mod subjects;
 
@@ -99,19 +99,20 @@ pub fn library(c: &Connection, offset: usize) -> Result<Value, String> {
     )?;
     let rules = rows(
         c,
-        "SELECT id, title, kind, start, end, frame_ids, names, themes, priority, cadence, times
+        "SELECT id, title, kind, start, end, frame_ids, names, themes, priority, cadence, times, cadence_unit
          FROM rules ORDER BY priority DESC, id",
         [],
         read_rule,
     )?;
     let (settings, library_revision, frame_revision) = c
         .query_row(
-            "SELECT timezone, cadence, times, library_revision, frame_revision FROM config WHERE id = 1",
+            "SELECT timezone, cadence, times, library_revision, frame_revision, cadence_unit FROM config WHERE id = 1",
             [],
             |row| {
                 let settings = json!({
                     "timezone": row.get::<_, String>(0)?,
                     "cadence": row.get::<_, i64>(1)?,
+                    "cadence_unit": row.get::<_, String>(5)?,
                     "times": read_json(row, 2)?,
                 });
                 Ok((settings, row.get::<_, i64>(3)?, row.get::<_, i64>(4)?))
@@ -130,13 +131,19 @@ pub fn library(c: &Connection, offset: usize) -> Result<Value, String> {
 
 fn save_settings(c: &Connection, input: &Value) -> Result<(), String> {
     let timezone = text(input, "timezone", NAME_LIMIT)?;
-    parse_timezone(timezone)?;
-    let cadence = cadence(input)?.ok_or("Enter a refresh cadence in days")?;
-    let times = times(input)?.ok_or("Enter at least one refresh time")?;
+    let zone = parse_timezone(timezone)?;
+    let schedule = schedule(input)?;
+    let cadence = schedule.cadence.ok_or("Enter a refresh interval")?;
+    let times = schedule.times.ok_or("Enter at least one refresh time")?;
+    // Intervals such as five hours need a stable phase across midnight and restarts.
+    let today = zone.to_datetime(jiff::Timestamp::now()).date().to_string();
     require_change(
         c.execute(
-            "UPDATE config SET timezone = ?1, cadence = ?2, times = ?3 WHERE id = 1",
-            params![timezone, cadence, times],
+            "UPDATE config SET timezone=?1, cadence=?2, times=?3, cadence_unit=?4,
+             hourly_anchor=CASE WHEN ?4='days' THEN NULL
+                 WHEN cadence_unit=?4 AND timezone=?1 AND cadence=?2 AND times=?3 THEN hourly_anchor
+                 ELSE ?5 END WHERE id=1",
+            params![timezone, cadence, times, schedule.unit, today],
         ),
         "Household settings",
     )
@@ -241,8 +248,7 @@ fn save_rule(c: &Connection, input: &Value) -> Result<(), String> {
     let names = string_list(input, "names", NAME_LIMIT)?;
     let themes = string_list(input, "themes", NAME_LIMIT)?;
     let priority = integer(input, "priority", i32::MIN.into(), i32::MAX.into())?;
-    let cadence = cadence(input)?;
-    let times = times(input)?;
+    let schedule = schedule(input)?;
     for id in &frame_ids {
         if !exists(c, "SELECT EXISTS(SELECT 1 FROM frames WHERE id = ?1)", id)? {
             return Err(format!("Frame '{id}' was not found"));
@@ -252,14 +258,25 @@ fn save_rule(c: &Connection, input: &Value) -> Result<(), String> {
     let names = json!(names).to_string();
     let themes = json!(themes).to_string();
     let args = params![
-        id, title, kind, start, end, frame_ids, names, themes, priority, cadence, times
+        id,
+        title,
+        kind,
+        start,
+        end,
+        frame_ids,
+        names,
+        themes,
+        priority,
+        schedule.cadence,
+        schedule.times,
+        schedule.unit
     ];
     let sql = if id.is_some() {
         "UPDATE rules SET title = ?2, kind = ?3, start = ?4, end = ?5, frame_ids = ?6,
-         names = ?7, themes = ?8, priority = ?9, cadence = ?10, times = ?11 WHERE id = ?1"
+         names = ?7, themes = ?8, priority = ?9, cadence = ?10, times = ?11, cadence_unit = ?12 WHERE id = ?1"
     } else {
-        "INSERT INTO rules (id, title, kind, start, end, frame_ids, names, themes, priority, cadence, times)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
+        "INSERT INTO rules (id, title, kind, start, end, frame_ids, names, themes, priority, cadence, times, cadence_unit)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
     };
     require_change(c.execute(sql, args), "Rule")
 }
@@ -512,27 +529,41 @@ fn read_rule(row: &Row<'_>) -> rusqlite::Result<Value> {
         "themes": read_json(row, 7)?,
         "priority": row.get::<_, i64>(8)?,
         "cadence": row.get::<_, Option<i64>>(9)?,
+        "cadence_unit": row.get::<_, String>(11)?,
         "times": read_json(row, 10)?,
     }))
 }
 
-fn times(input: &Value) -> Result<Option<String>, String> {
-    if input["times"].is_null() {
-        return Ok(None);
-    }
-    let mut times = string_list(input, "times", 5)?;
-    parse_times(&times)?;
-    times.sort_unstable();
-    times.dedup();
-    Ok(Some(json!(times).to_string()))
+struct ScheduleInput<'a> {
+    cadence: Option<i64>,
+    unit: &'a str,
+    times: Option<String>,
 }
 
-fn cadence(input: &Value) -> Result<Option<i64>, String> {
-    let value = &input["cadence"];
-    if value.is_null() {
-        return Ok(None);
-    }
-    Ok(Some(parse_cadence(value.as_i64())?))
+fn schedule(input: &Value) -> Result<ScheduleInput<'_>, String> {
+    let unit = match input.get("cadence_unit") {
+        None => "days",
+        Some(value) => value.as_str().ok_or("Choose days or hours")?,
+    };
+    let cadence = match &input["cadence"] {
+        Value::Null => None,
+        number => Some(number.as_i64().ok_or("Enter a whole refresh interval")?),
+    };
+    let times = if input["times"].is_null() {
+        None
+    } else {
+        let mut times = string_list(input, "times", 5)?;
+        parse_times(&times)?;
+        times.sort_unstable();
+        times.dedup();
+        Some(times)
+    };
+    Cadence::parse(cadence, unit, times.as_ref().map_or(0, Vec::len))?;
+    Ok(ScheduleInput {
+        cadence,
+        unit,
+        times: times.map(|times| json!(times).to_string()),
+    })
 }
 
 fn string_list<'a>(input: &'a Value, key: &str, max_length: usize) -> Result<Vec<&'a str>, String> {
@@ -676,6 +707,8 @@ mod tests {
             ("timezone", json!("Europe/Atlantis")),
             ("cadence", json!(0)),
             ("cadence", json!("2")),
+            ("cadence_unit", json!("weeks")),
+            ("cadence_unit", json!("hours")), // More than one start time.
             ("times", json!(["24:00"])),
             ("times", json!(["9:00"])),
             ("times", json!([])),
@@ -687,8 +720,25 @@ mod tests {
         assert_eq!(
             library(&c, 0)?["settings"],
             json!({"timezone":"Europe/Lisbon",
-            "cadence":2, "times":["09:00", "18:30"]})
+            "cadence":2, "cadence_unit":"days", "times":["09:00", "18:30"]})
         );
+        Ok(())
+    }
+
+    #[test]
+    fn hourly_schedules_need_a_whole_interval_and_one_start_time() -> TestResult {
+        let db = db()?;
+        let mut settings = json!({"op":"settings", "timezone":"UTC", "cadence_unit":"hours",
+            "times":["08:30"]});
+        for invalid in [json!(null), json!(0), json!(1.5), json!(25)] {
+            settings["cadence"] = invalid;
+            assert!(mutate(&db, &settings).is_err());
+        }
+        settings["cadence"] = json!(1);
+        mutate(&db, &settings)?;
+        let saved = library(&db, 0)?;
+        assert_eq!(saved["settings"]["cadence_unit"], "hours");
+        assert_eq!(saved["settings"]["cadence"], 1);
         Ok(())
     }
 
@@ -772,10 +822,16 @@ mod tests {
         assert!(mutate(&c, &rule).is_err());
         rule["start"] = Value::Null;
         rule["end"] = Value::Null;
+        rule["cadence_unit"] = json!("hours");
+        rule["cadence"] = json!(3);
+        assert!(mutate(&c, &rule).is_err());
+        rule["times"] = json!(["08:00"]);
         mutate(&c, &rule)?;
         let updated = library(&c, 0)?["rules"][0].clone();
         assert_eq!(updated["id"], id);
         assert_eq!(updated["kind"], "easter");
+        assert_eq!(updated["cadence_unit"], "hours");
+        assert_eq!(updated["cadence"], 3);
         assert!(updated["start"].is_null());
         let delete = json!({"op":"rule_delete", "id":id});
         mutate(&c, &delete)?;

@@ -231,6 +231,7 @@ button.region-box:focus-visible { outline: 2px solid white; box-shadow: 0 0 0 6p
 .calendar .section-head { margin-bottom: .75rem; }
 .settings-form { display: grid; grid-template-columns: 1.3fr .85fr 1fr; gap: 1.25rem; align-items: start; }
 .settings-form .form-footer, .settings-form .form-error { grid-column: 1 / -1; }
+.schedule-override[open] > summary { margin-bottom: .55rem; }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .9rem; }
 .form-grid .full { grid-column: 1 / -1; }
 label, legend, .field-title { display: block; font-size: .875rem; line-height: 1.4; }
@@ -242,6 +243,9 @@ input[type='checkbox'] { accent-color: var(--ink); width: 1rem; height: 1rem; fl
 textarea { min-height: 84px; resize: vertical; }
 fieldset { margin: 0; border: 1px solid var(--line); border-radius: 8px; padding: .55rem .85rem .75rem; min-width: 0; }
 legend { padding-inline: .25rem; }
+.refresh-interval { padding: 0; border: 0; }
+.refresh-interval legend { padding: 0; }
+.refresh-fields { display: grid; grid-template-columns: minmax(0, 1fr) 6.25rem; gap: .45rem; margin-top: .4rem; }
 .orientation { display: flex; gap: .6rem; padding: 0; border: 0; }
 .orientation legend { padding: 0; margin-bottom: .4rem; }
 .orientation label { flex: 1; display: flex; align-items: center; justify-content: center; gap: .5rem; min-height: 52px; border: 1px solid var(--edge); border-radius: 6px; cursor: pointer; color: var(--muted); }

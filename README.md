@@ -38,6 +38,8 @@ Enable **Smart Enhance** when adding or editing a frame to lift shadows and boos
 
 Only a display acknowledgement confirms a scheduled picture. A download or an accepted **Show now** upload isn’t confirmation. Retries for the same wake reuse the same offer.
 
+In **Calendar**, choose days and one or more local times, or hours and one start time. An hourly schedule repeats across midnight from the day you set it. A special date can set its own interval starting on its first day. For example, every five hours from 21:15 continues at 02:15 and 07:15 if the date range continues. Times follow the household clock. Changes take effect when the frame next checks in, without waking it early.
+
 The highest-priority rule for the frame and local date wins. When a rule specifies both names and themes, a photo needs at least one match from **each** list. Among eligible photos, Stillroom favors different main subjects across frames, based on the names you’ve confirmed and how much of each subject is visible in the crop. Unnamed photos can still be picked. Capture dates help vary the selection, not infer age.
 
 ## Manage your library
