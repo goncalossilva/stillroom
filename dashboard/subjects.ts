@@ -369,7 +369,7 @@ export function createSubjects({
     const names = groups.filter(hasName).sort((a, b) => a.name.localeCompare(b.name));
     const singles = groups.filter(g => !g.name && g.count === 1);
     list.open = true;
-    list.hidden = select.hidden = true;
+    list.hidden = true;
     const picker = document.createElement('div');
     picker.className = 'single-selection';
     picker.innerHTML = `<div class="photo-toolbar spread"><span role="status" class="muted"></span>
@@ -414,7 +414,7 @@ export function createSubjects({
     picker.onchange = sync;
     $('[data-action="singles-cancel"]', picker).onclick = () => {
       picker.remove();
-      list.hidden = select.hidden = false;
+      list.hidden = false;
       select.focus();
     };
     assign.onclick = () => {
@@ -834,10 +834,13 @@ function subjectGallery(groups: Group[], picking = false, matches: string[] = []
         })
         .join('')}</div>`;
       if (!collapsible) return `<section><h2>${title}</h2>${grid}</section>`;
-      const list = `<details ${items.length === groups.length ? 'open' : ''}><summary>${title} (${items.length})</summary>${grid}</details>`;
-      return picking
-        ? list
-        : `<section class="singles">${button('Select', 'singles-select', { plain: true })}${list}</section>`;
+      const actions = picking
+        ? ''
+        : `<div class="section-actions">${button('Select', 'singles-select', { plain: true })}</div>`;
+      return `<section class="singles"><details${items.length === groups.length ? ' open' : ''}>
+        <summary class="section-summary"><h2>${title}</h2>${icon('chevron')}</summary>
+        ${actions}${grid}
+      </details></section>`;
     })
     .join('');
 }

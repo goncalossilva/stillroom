@@ -60,7 +60,7 @@ Stillroom only asks you to name a detected person when it finds a face. Body-onl
 
 When you open an unnamed person and choose **Merge**, **Likely matches** shows up to three candidates first, including named people when there’s enough evidence. You can still pick someone else. Naming a group confirms all its appearances. Renaming a subject also updates calendar rules.
 
-To name several **Single appearances** at once, choose **Select** beside the heading. Pick the same person or cat in different photos, choose **Assign name**, then review the crops and enter a new name or choose a suggested one.
+To name several appearances at once, expand **Single appearances** and choose **Select**. Pick the same person or cat in different photos, choose **Assign name**, then review the crops and enter a new name or choose a suggested one.
 
 Stillroom can suggest a name after you confirm it in at least two different photos with a clear face or usable cat crop. Drawn boxes and excluded photos don’t count toward those examples. Open the subject to confirm or reject suggested matches together.
 

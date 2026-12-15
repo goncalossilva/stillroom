@@ -242,14 +242,14 @@ function renderCalendar(snapshot: State): string {
     ]),
   ];
   const summary = scheduleLabel(settings);
-  return `${page('Calendar')}<div class="calendar"><section aria-labelledby="schedule-title"><details class="schedule"><summary><div><h2 id="schedule-title">Default schedule</h2><p class="help">${html(summary)} · ${html(settings.timezone)}</p></div>${icon('chevron')}</summary>
+  return `${page('Calendar')}<div class="calendar"><section aria-labelledby="schedule-title"><details class="schedule"><summary class="section-summary"><div><h2 id="schedule-title">Default schedule</h2><p class="help">${html(summary)} · ${html(settings.timezone)}</p></div>${icon('chevron')}</summary>
     <form class="settings-form" id="settings-form">
       <label>Timezone<input name="timezone" list="timezones" value="${html(settings.timezone)}" required maxlength="120" autocomplete="off" spellcheck="false" placeholder="Europe/Lisbon"><datalist id="timezones">${zones.map(zone => `<option value="${html(zone)}"></option>`).join('')}</datalist></label>
       ${scheduleFields(settings)}${formErrorMarkup()}<div class="form-footer"><button type="submit" class="button primary">Save schedule</button></div>
     </form></details></section>
     <section id="special-dates" aria-labelledby="rule-list-title">${renderRules(snapshot)}</section>
     <section aria-labelledby="themes-title"><details class="themes">
-      <summary><h2 id="themes-title">Themes</h2>${icon('chevron')}</summary>
+      <summary class="section-summary"><h2 id="themes-title">Themes</h2>${icon('chevron')}</summary>
       <div id="theme-list">${renderThemes(themes)}</div>
     </details></section></div>`;
 }
@@ -282,7 +282,7 @@ function renderRule(rule: Rule, frames: State['frames']): string {
 function renderThemes(themes: readonly Theme[]): string {
   const add = button('Add theme', 'theme-add', { icon: 'plus', plain: true });
   if (!themes.length) return empty('No themes yet', 'Describe a theme to find matching photos.', add);
-  return `<div class="actions">${add}</div><ul>${themes
+  return `<div class="section-actions">${add}</div><ul>${themes
     .map(
       theme => `<li>
     <div><h3>${html(theme.name)}</h3><p class="help">${html(theme.description || 'No description')}</p></div>

@@ -76,9 +76,14 @@ button[aria-disabled='true'] { opacity: .48; cursor: not-allowed; }
 .stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.1rem; }
 .actions, .form-footer, .check-list { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
 .actions:has(.text-button) { gap: 1.15rem; }
-.spread, .section-head, .facts div, li { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.spread, .section-head, .section-summary, .facts div, li { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
 .spread > .button, .section-head > .button, li > .button { flex: none; }
 .section-head { margin-bottom: 1.25rem; }
+.section-summary { color: var(--ink); padding: 1rem 0; border-block: 1px solid var(--line); }
+.section-summary::-webkit-details-marker { display: none; }
+.section-summary .icon { margin-right: .7rem; }
+[open] > .section-summary .icon { transform: rotate(90deg); }
+.section-actions { display: flex; justify-content: end; padding-block: .5rem; }
 .section-head p, li p { margin-top: .3rem; }
 li, .facts div { padding: .8rem 0; border-top: 1px solid var(--line); }
 li:last-child { padding-bottom: 0; }
@@ -241,13 +246,8 @@ button.region-box:focus-visible { outline: 2px solid white; box-shadow: 0 0 0 6p
 /* Calendar and forms */
 .calendar { max-width: 860px; margin: auto; }
 .calendar section + section { margin-top: 2.5rem; }
-.calendar summary { display: flex; justify-content: space-between; gap: 1rem; align-items: center; color: var(--ink); padding: 1rem 0; border-block: 1px solid var(--line); }
-.calendar summary::-webkit-details-marker { display: none; }
-.calendar summary .icon { margin-right: .7rem; }
-.calendar [open] summary .icon { transform: rotate(90deg); }
 .calendar details .help { margin: .4rem 0 0; }
 .themes li, .rule-card { position: relative; display: flex; align-items: center; justify-content: space-between; padding: 1.25rem 0; border-top: 1px solid var(--line); }
-#theme-list > .actions { justify-content: end; padding-block: .5rem; }
 .themes li p { max-width: 70ch; }
 :is(.themes, .rule-card) .icon-button { flex: none; }
 :is(.themes, .rule-card) .icon-button::after { content: ''; position: absolute; inset: 0; }
