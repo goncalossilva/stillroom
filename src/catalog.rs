@@ -1110,7 +1110,11 @@ mod tests {
             &json!({"op":"merge","key":rose,"ids":["a","b","c"],
             "target":rosa,"target_ids":["d","e","f","h"]}),
         )?;
-        subjects::edit(&c, &json!({"op":"split","key":rosa,"ids":["b","d"]}))?;
+        let mut split = json!({"op":"split","key":rosa,"ids":["b","d"],
+                               "member_ids":["a","b","c","d","e","f"]});
+        assert!(subjects::edit(&c, &split).is_err(), "h was not reviewed");
+        split["member_ids"] = json!(["a", "b", "c", "d", "e", "f", "h"]);
+        subjects::edit(&c, &split)?;
         let split = subjects::detail(&c, "b")?;
         assert_eq!(split["members"].as_array().map(Vec::len), Some(2));
         assert_eq!(split["key"], subjects::detail(&c, "d")?["key"]);

@@ -76,7 +76,8 @@ export type Assignment = Target | { name: string };
 export type PairChoice = { op: 'merge' | 'separate' } & Selection & Target;
 export type SubjectCommand =
   | ({ op: 'name'; name: string } & Selection)
-  | ({ op: 'confirm' | 'reject' | 'split' } & Selection)
+  | ({ op: 'confirm' | 'reject' } & Selection)
+  | ({ op: 'split'; member_ids: string[] } & Selection)
   | (PairChoice & { recommended?: true })
   | { op: 'review'; pairs: PairChoice[] }
   | ({ op: 'assign'; ids: string[]; boxes: [number, number, number, number][] } & Assignment);

@@ -721,13 +721,11 @@ export function createSubjects({
       if (!ids.length || ids.length === members.length) return;
       const selected = new Set(ids);
       const next = members.find(item => selected.has(item.id) && !item.body_only);
-      if (next) await saveSubjects({ op: 'split', key, ids }, 'New subject created.', next.id);
-      else
-        await saveSubjects(
-          { op: 'split', key, ids },
-          'Removed from Subjects.',
-          members.find(item => !selected.has(item.id))?.id,
-        );
+      await saveSubjects(
+        { op: 'split', key, ids, member_ids: appearanceIds(members) },
+        next ? 'New subject created.' : 'Removed from Subjects.',
+        next?.id ?? members.find(item => !selected.has(item.id))?.id,
+      );
     });
   }
 

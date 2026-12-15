@@ -124,7 +124,11 @@ pub fn edit(c: &Connection, input: &Value) -> StoreResult<()> {
             invalidate_matches(c, &ids)?;
         }
         "split" => {
-            if !ids.is_subset(&group.members) || ids == group.members {
+            // A split records a separation against everyone left behind, too.
+            if selection(input, "member_ids")? != group.members
+                || !ids.is_subset(&group.members)
+                || ids == group.members
+            {
                 return Err(CHANGED.into());
             }
             record_separation(c, &ids, group.members.difference(&ids))?;
