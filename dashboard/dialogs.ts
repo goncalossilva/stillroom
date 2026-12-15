@@ -30,7 +30,7 @@ export function pushDialog(hash: string) {
 export function dialog(title: string, content: string, wide = false) {
   const alreadyOpen = modal.open;
   if (!alreadyOpen)
-    dialogTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
+    dialogTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : workspace;
   modal.classList.toggle('wide', wide);
   modal.removeAttribute('aria-describedby');
   const head = document.importNode(header.content, true);
@@ -69,7 +69,7 @@ export function bindDialogs({
   onClose,
 }: {
   deleting: () => boolean;
-  restoreFocus: (index: number) => boolean;
+  restoreFocus: () => boolean;
   onClose: () => void;
 }) {
   // Don't dismiss a drag that started inside a field or the drawing canvas.
@@ -90,7 +90,8 @@ export function bindDialogs({
   });
   modal.addEventListener('cancel', guardDeletion);
   modal.addEventListener('close', () => {
-    if (modal.open) return;
+    // Two quick open/close cycles can queue both close events for the same frame.
+    if (modal.open || !dialogTrigger) return;
     if (dialogHash === location.hash) {
       const parent = dialogParams().has('photo') ? frameDialogHash() : undefined;
       if (hasDialogEntry()) history.back();
@@ -98,13 +99,13 @@ export function bindDialogs({
       else history.replaceState(null, '', pageHash());
     }
     dialogHash = undefined;
-    const trigger =
-      dialogTrigger?.isConnected && !dialogTrigger.matches('.frame-photo:not([href])')
-        ? dialogTrigger
-        : replacementControl(dialogTrigger);
-    const index = dialogTrigger?.dataset['photoIndex'];
-    if (trigger || index == null || !restoreFocus(Number(index)))
+    if (!restoreFocus()) {
+      const trigger =
+        dialogTrigger.isConnected && !dialogTrigger.matches('.frame-photo:not([href])')
+          ? dialogTrigger
+          : replacementControl(dialogTrigger);
       (trigger ?? workspace).focus({ preventScroll: true });
+    }
     dialogTrigger = undefined;
     onClose();
   });

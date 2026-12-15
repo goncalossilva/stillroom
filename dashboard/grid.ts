@@ -34,6 +34,18 @@ export function photoPage(index: number): number {
   return Math.floor(index / pageSize) * pageSize;
 }
 
+// Both photos must belong to one page snapshot. A deletion and an upload
+// can shift page boundaries without changing the size of the library.
+export function photoNeighbor(
+  photos: readonly Photo[] | undefined,
+  offset: number,
+  from: { id: string; index: number },
+  direction: -1 | 1,
+): Photo | undefined {
+  const index = from.index - offset;
+  return photos?.[index]?.id === from.id ? photos[index + direction] : undefined;
+}
+
 export class PhotoGrid {
   private readonly toolbar: HTMLElement;
   private readonly observer: ResizeObserver;

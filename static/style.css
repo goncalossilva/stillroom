@@ -227,6 +227,17 @@ li:last-child { padding-bottom: 0; }
 .photo-choice input:checked + .photo-checkbox { background: var(--ink); color: var(--paper); }
 .photo-choice input:checked + .photo-checkbox .icon { visibility: visible; }
 .label-crop { width: min(100%, 180px); justify-self: center; }
+.photo-browse-controls { display: grid; grid-template-columns: minmax(max-content, 1fr) auto minmax(max-content, 1fr); align-items: center; gap: .4rem; text-align: center; }
+.photo-browse-controls .button { min-height: 44px; padding-inline: .75rem; white-space: nowrap; }
+.photo-previous { justify-self: start; }
+.photo-previous .icon { transform: scaleX(-1); }
+.photo-next { justify-self: end; }
+.photo-browse-status:not(:empty) { margin-top: .5rem; }
+/* Keep the virtual grid in place even when a wheel gesture lands on the backdrop. */
+:root:has(#photo-library) { scrollbar-gutter: stable; }
+:root:has(#modal[open].browsing-photos) { overflow: hidden; }
+.browsing-photos { overscroll-behavior: contain; }
+.photo-swipe { touch-action: pan-y pinch-zoom; }
 .region-stage { background: var(--wash); border-radius: 8px; display: grid; place-items: center; min-height: 55px; overflow: hidden; }
 .region-board { position: relative; width: fit-content; max-width: 100%; user-select: none; }
 .region-board img { max-height: min(48dvh, 500px); max-width: 100%; width: auto; height: auto; }

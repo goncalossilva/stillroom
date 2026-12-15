@@ -42,6 +42,7 @@ import {
   value,
 } from './dom.js';
 import { PhotoGrid, photoPage, type GridPosition } from './grid.js';
+import { createPhotoBrowser } from './photo-browser.js';
 import { exampleHint, media, nameInput, portraitImage, sameName, subjectUrl, thumbUrl } from './portraits.js';
 import { pageHash, photoDialogParams, route } from './routing.js';
 
@@ -102,6 +103,7 @@ export function createPhotos({
   let photoSelection: Selection | undefined;
   let photoUpload: UploadBatch | undefined;
   let deletingPhotos = false;
+  const browser = createPhotoBrowser(() => photoCatalog, openPhoto);
   const fileInput = required('#photo-files', HTMLInputElement);
   const regionLabels = new ResizeObserver(entries => {
     for (const { target } of entries) {
@@ -166,6 +168,7 @@ export function createPhotos({
     deleting: () => deletingPhotos,
     closePhoto: () => {
       regionLabels.disconnect();
+      browser.stop();
       activePhoto = undefined;
       editorReturn = undefined;
     },
@@ -223,9 +226,12 @@ export function createPhotos({
     photoGrid?.schedule();
   }
 
-  function restoreFocus(index: number): boolean {
-    if (!photoGrid) return false;
-    photoGrid.focus(index);
+  function restoreFocus(): boolean {
+    const origin = browser.origin;
+    if (!photoGrid || !origin) return false;
+    const tile = find(`.photo-tile[data-id="${CSS.escape(origin.id)}"]`, workspace);
+    if (tile) tile.focus({ preventScroll: true });
+    else photoGrid.focus(origin.index);
     return true;
   }
 
@@ -351,6 +357,7 @@ export function createPhotos({
       const offset = photoPage(index);
       const tile = photoCatalog.pages.get(offset)?.[index - offset];
       if (tile?.id === id) {
+        browser.start(id, index);
         show(tile);
         return;
       }
@@ -452,6 +459,7 @@ export function createPhotos({
     const stage = $('.region-stage', modal);
     const board = $('.region-board', stage);
     const image = required('img', HTMLImageElement, board);
+    browser.mount(photo, stage, image);
     drawExistingRegions(board, background, backgroundId);
     drawExistingRegions(board, regions);
     regionLabels.disconnect();
@@ -779,6 +787,7 @@ export function createPhotos({
   }
 
   function closeDeletion(deleted: boolean): void {
+    if (deleted && activePhoto) browser.deleted(activePhoto.id);
     if (route().main === 'subjects') {
       // A subject URL identifies one appearance, which may have just been deleted.
       if (deleted && activePhoto?.regions.some(region => subjectUrl(region.id) === pageHash())) {

@@ -48,7 +48,7 @@ The highest-priority rule for the frame and local date wins. When a rule specifi
 
 Copy the address while a photo, frame, subject review, theme or special date is open to share that view with someone who can reach Stillroom. Links open the current saved data, not unsaved edits or a deletion prompt.
 
-Photos load as you scroll, grouped by the date on the camera. Photos without a capture date appear last under **Unknown date**. Open a photo to see its filename.
+Photos load as you scroll, grouped by the date on the camera. Photos without a capture date appear last under **Unknown date**. Open a photo to see its filename. Browse with **Previous** and **Next**, the left and right arrow keys, or a horizontal swipe on the photo. Close it to return to your place in the gallery.
 
 Choose **Delete photo** to review it before confirming. To delete several photos, choose **Select**, pick the photos, then choose **Delete**. To select a range, pick the first photo and Shift-click the last, even if the first is no longer on screen.
 

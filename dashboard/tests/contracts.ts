@@ -7,7 +7,7 @@ import {
   decodeSubjects,
   parseUpdate,
 } from '../contracts.js';
-import { PhotoLayout } from '../grid.js';
+import { PhotoLayout, photoNeighbor } from '../grid.js';
 import { frameDialogHash, photoDialogParams } from '../routing.js';
 
 // A small household in the shape returned by engine::state_page. Older confirmed
@@ -117,6 +117,11 @@ check(
 check(workspace.photos[0]?.regions[0]?.id === 'a', 'Missing region');
 check(decodePhotos({ photo_total: 49, photos: [photo] }, 48).photos[0]?.id === id, 'Missing last page');
 invalid(() => decodePhotos({ photo_total: 49, photos: [] }, 48));
+const secondId = '2'.padStart(64, '0');
+const overlap = decodePhotos({ photo_total: 49, photos: [photo, { ...photo, id: secondId }] }, 47).photos;
+check(photoNeighbor(overlap, 47, { id, index: 47 }, 1)?.id === secondId, 'Lost the next page');
+check(photoNeighbor(overlap, 47, { id: secondId, index: 48 }, -1)?.id === id, 'Lost the previous page');
+check(!photoNeighbor(overlap, 47, { id: secondId, index: 47 }, 1), 'Followed a stale gallery offset');
 invalid(() => decodeState({ ...state, photo_days: [] }));
 invalid(() => decodeState({ ...state, photo_days: [{ date: 'not a day', count: 1 }] }));
 check(workspace.photo_days[0]?.date === null, 'Undated photos lost');
