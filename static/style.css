@@ -46,8 +46,8 @@ h2 { font-size: clamp(1.375rem, 2.4vw, 1.875rem); letter-spacing: -.025em; }
 /* Navigation */
 .masthead { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; min-height: 68px; padding: .5rem 3.125%; background: var(--paper); box-shadow: 0 2px 12px #3a30230d; position: sticky; top: 0; z-index: 2; }
 .brand { display: flex; align-items: center; gap: .45rem; color: #24211f; font: 500 1.375rem/1 var(--display); letter-spacing: -.045em; }
-.navigation { display: flex; gap: clamp(.8rem, 1.6vw, 1.5rem); }
-.navigation a { position: relative; padding-block: .68rem; text-transform: uppercase; font-size: .85rem; letter-spacing: .05em; color: var(--muted); }
+.navigation { display: flex; gap: clamp(.8rem, 1.6vw, 1.5rem); white-space: nowrap; }
+.navigation a { position: relative; display: grid; align-items: center; min-height: 44px; text-transform: uppercase; font-size: .85rem; letter-spacing: .05em; color: var(--muted); }
 .navigation a:hover, .navigation a[aria-current] { color: var(--ink); }
 .navigation a[aria-current]::after { content: ''; position: absolute; inset: auto 0 .45rem; height: 1px; background: currentColor; }
 #tools { justify-content: end; }
@@ -156,12 +156,7 @@ li:last-child { padding-bottom: 0; }
 .history-thumb { width: min(100%, calc(44px * var(--history-aspect, 56 / 44))); aspect-ratio: var(--history-aspect, 56 / 44); }
 .log p { margin: 0; }
 
-/* Library */
-.page-head:has(+ .subnav) { margin-bottom: 1rem; }
-.subnav { display: flex; justify-content: center; flex-wrap: wrap; gap: clamp(1.35rem, 5vw, 2.25rem); margin: 0 auto 1.6rem; }
-.subnav a { display: grid; align-items: center; min-height: 44px; font: 400 1rem/1.25 var(--display); letter-spacing: -.015em; color: var(--muted); border-bottom: 1px solid transparent; }
-.subnav a:hover { color: var(--ink); border-color: var(--edge); }
-.subnav a[aria-current] { color: var(--ink); border-color: currentColor; }
+/* Photos */
 .photo-toolbar { position: sticky; top: 0; z-index: 1; padding-block: .6rem 1rem; margin-top: -.6rem; background: var(--paper); }
 .photo-tools { flex-wrap: wrap; gap: .2rem .55rem; }
 .has-photos:not(.is-drop-target) #photo-upload-formats, .photo-choice .photo-status { display: none; }
@@ -190,14 +185,6 @@ li:last-child { padding-bottom: 0; }
 .photo-checkbox .icon { visibility: hidden; }
 .photo-choice input:checked + .photo-checkbox { background: var(--ink); color: var(--paper); }
 .photo-choice input:checked + .photo-checkbox .icon { visibility: visible; }
-.themes, .calendar { max-width: 860px; margin: auto; }
-.themes li, .rule-card { position: relative; display: flex; align-items: center; justify-content: space-between; padding: 1.25rem 0; border-top: 1px solid var(--line); }
-.themes .section-head { margin: 0 0 .65rem; }
-.themes h2 { font-size: 1.125rem; }
-.themes li p { max-width: 70ch; }
-:is(.themes, .rule-card) .icon-button { flex: none; }
-:is(.themes, .rule-card) .icon-button::after { content: ''; position: absolute; inset: 0; }
-.themes li:hover h2, .rule-card:hover h3 { color: var(--accent); }
 .label-crop { width: min(100%, 180px); justify-self: center; }
 .region-stage { background: var(--wash); border-radius: 8px; display: grid; place-items: center; min-height: 55px; overflow: hidden; }
 .region-board { position: relative; width: fit-content; max-width: 100%; user-select: none; }
@@ -221,12 +208,19 @@ button.region-box:focus-visible { outline: 2px solid white; box-shadow: 0 0 0 6p
 .background-regions summary { width: fit-content; padding-block: .6rem; }
 
 /* Calendar and forms */
+.calendar { max-width: 860px; margin: auto; }
 .calendar section + section { margin-top: 2.5rem; }
-.schedule summary { display: flex; justify-content: space-between; gap: 1rem; align-items: center; color: var(--ink); padding: 1rem 0; border-block: 1px solid var(--line); }
-.schedule summary::-webkit-details-marker { display: none; }
-.schedule summary .icon { margin-right: .7rem; }
-.schedule[open] summary .icon { transform: rotate(90deg); }
-.schedule .help { margin: .4rem 0 0; }
+.calendar summary { display: flex; justify-content: space-between; gap: 1rem; align-items: center; color: var(--ink); padding: 1rem 0; border-block: 1px solid var(--line); }
+.calendar summary::-webkit-details-marker { display: none; }
+.calendar summary .icon { margin-right: .7rem; }
+.calendar [open] summary .icon { transform: rotate(90deg); }
+.calendar details .help { margin: .4rem 0 0; }
+.themes li, .rule-card { position: relative; display: flex; align-items: center; justify-content: space-between; padding: 1.25rem 0; border-top: 1px solid var(--line); }
+#theme-list > .actions { justify-content: end; padding-block: .5rem; }
+.themes li p { max-width: 70ch; }
+:is(.themes, .rule-card) .icon-button { flex: none; }
+:is(.themes, .rule-card) .icon-button::after { content: ''; position: absolute; inset: 0; }
+.themes li:hover h3, .rule-card:hover h3 { color: var(--accent); }
 .schedule form { margin-top: 1rem; }
 .calendar .section-head { margin-bottom: .75rem; }
 .settings-form { display: grid; grid-template-columns: 1.3fr .85fr 1fr; gap: 1.25rem; align-items: start; }
@@ -280,9 +274,11 @@ dialog::backdrop { background: #211d196b; }
   html { scroll-padding-top: 76px; }
   .photo-toolbar { top: 68px; }
 }
-@media (max-width: 1000px) {
+@media (max-width: 1100px) {
   .navigation { gap: .8rem; }
   .navigation a { font-size: .75rem; }
+}
+@media (max-width: 1000px) {
   .photo-grid { --photo-columns: 3; }
 }
 @media (max-width: 900px) {
@@ -315,8 +311,6 @@ dialog::backdrop { background: #211d196b; }
   #tools { gap: .15rem; }
   #workspace { padding-block: 1.75rem 3rem; }
   .page-head { margin-bottom: 1.5rem; }
-  .page-head:has(+ .subnav) { margin-bottom: .5rem; }
-  .subnav { margin-bottom: 1.15rem; }
   .dialog-head, .dialog-body { padding: 1rem; }
   .dialog-head { padding-block: .55rem; }
   .dialog-head h2 { font-size: 1.2rem; }
@@ -352,6 +346,5 @@ dialog::backdrop { background: #211d196b; }
 #startup-skeleton .frame-screen { background: var(--wash); }
 #startup-skeleton .frame-screen::after { content: ''; width: var(--long-side); aspect-ratio: 4 / 3; background: var(--line); border-radius: 3px; }
 #startup-skeleton .frame-grid .skeleton-copy::before { height: 1.5rem; }
-#startup-skeleton .subnav .skeleton-line { width: 4rem; margin-block: 1rem; }
 #startup-skeleton .photo-row { position: static; row-gap: 1rem; }
 .skeleton .region-stage { width: 100%; aspect-ratio: 4 / 3; max-height: min(48dvh, 500px); }

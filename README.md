@@ -22,15 +22,15 @@ curl -fsSL https://raw.githubusercontent.com/goncalossilva/stillroom/main/.env.e
 
 1. In `.env`, set `APP_URL` to the address both browsers and frames will use. For example, `http://192.168.1.10:13536` on a trusted LAN, or `https://stillroom.example.com` behind an [internal HTTPS proxy](DEPLOYMENT.md#internal-https-deployment). Use your own address, without a path.
 2. Run `docker compose up -d` and open that address. The image includes the models.
-3. In **Library**, click **Upload photos** and choose JPEG, PNG or HEIC/HEIF files. Each photo can be up to 256 MiB and 64 megapixels. Exact duplicates aren’t added again. Analysis starts automatically and can take a while for a large upload. The dashboard updates as photos are processed and shows new groups and suggestions when analysis finishes. Keep your originals separately.
+3. In **Photos**, click **Upload photos** and choose JPEG, PNG or HEIC/HEIF files. Each photo can be up to 256 MiB and 64 megapixels. Exact duplicates aren’t added again. Analysis starts automatically and can take a while for a large upload. The dashboard updates as photos are processed and shows new groups and suggestions when analysis finishes. Keep your originals separately.
 
 ## Try one frame
 
 1. Open **Calendar** to review your timezone and refresh times. New installations start with a daily refresh at 05:00 in `Europe/Lisbon`.
 2. Wake the frame. In **Frames**, choose **Add frame** to search the network, or use **Add by IP** to enter its private IPv4 address. Confirm the device and orientation. Registration replaces its upstream schedule.
 3. Check **Preview**. Stillroom fills the screen, keeping faces and other subjects in view where possible. If a lone cat doesn’t fit, Stillroom favors its head when it can locate it. Hover over or tap **?** to see why it picked a photo. If the frame is awake, **Show now** sends that crop immediately without changing the wake schedule.
-4. In **Library → Subjects**, check the groups and name people or cats. You can also open a photo to label someone Stillroom missed.
-5. Open **Library → Themes** to edit the six starter themes or describe your own.
+4. In **Subjects**, check the groups and name people or cats. You can also open a photo to label someone Stillroom missed.
+5. In **Calendar**, expand **Themes** below **Special dates** to edit the six starter themes or describe your own.
 
 **Frames** shows low battery at 20% or less and flags a wake that’s over five minutes late. Open a frame for its last contact, battery, firmware and display history. **Sync now** reads an awake frame without changing its settings. Until the first confirmed display, Stillroom can show a thumbnail of the frame’s previous gallery picture if the device makes it available.
 

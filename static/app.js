@@ -5,7 +5,7 @@ const workspace = $('#workspace');
 const modal = $('#modal');
 const pageSize = 48;
 const photoDeleteBatchSize = 800;
-const routes = new Set(['frames', 'library', 'calendar', 'preview']);
+const routes = new Map([...document.querySelectorAll('.navigation a')].map(link => [link.hash.slice(1), link]));
 const orientations = ['landscape', 'portrait'];
 const wakeGrace = 5 * 60 * 1000;
 const dateKinds = { once: 'One-off', annual: 'Every year', easter: 'Western Easter', carnival: 'Carnival Tuesday' };
@@ -99,17 +99,12 @@ async function start() {
 }
 
 function startupSkeleton() {
-  const { main, sub } = route();
+  const { main, subjectId } = route();
   if (main === 'frames' || main === 'preview') return `<div class="frame-grid">
     <article><div class="frame-screen"></div><div class="skeleton-copy"></div></article></div>`;
-  const rows = `<div class="calendar">${'<div class="rule-card"><div class="skeleton-copy"></div></div>'.repeat(3)}</div>`;
-  if (main === 'calendar') return rows;
-  const subjectId = sub === 'subjects' && pageHash().split('/')[2];
-  const tabs = `<div class="subnav">${'<span class="skeleton-line"></span>'.repeat(3)}</div>`;
-  const content = sub === 'subjects' ? `<div class="subjects">${subjectsSkeleton(subjectId)}</div>`
-    : sub === 'themes' ? rows
-    : `<div class="photo-grid"><div class="photo-row">${'<div class="photo-placeholder"></div>'.repeat(8)}</div></div>`;
-  return subjectId ? content : tabs + content;
+  if (main === 'calendar') return `<div class="calendar">${'<div class="rule-card"><div class="skeleton-copy"></div></div>'.repeat(3)}</div>`;
+  if (main === 'subjects') return `<div class="subjects">${subjectsSkeleton(subjectId)}</div>`;
+  return `<div class="photo-grid"><div class="photo-row">${'<div class="photo-placeholder"></div>'.repeat(8)}</div></div>`;
 }
 
 // A reconnect always supplies the current revisions, including work that finished
@@ -139,18 +134,19 @@ function watchUpdates() {
       if (busy() || document.hidden || data !== before || location.hash !== hash || (root && !root.isConnected)) return;
       if (library) applyState(snapshot);
       else data = snapshot;
+      refreshFrameWorkspace();
       const focused = document.activeElement;
       const { main } = route();
-      refreshFrameWorkspace();
-      if (library && main === 'library') {
-        updateLibraryDetail();
+      if (library && main === 'photos') {
+        updatePhotoDetail();
         photoGrid?.schedule();
-        if (root) showSubjects(root, subjects);
       }
-      if (main === 'library' && focused && !focused.isConnected) (replacementControl(focused) || workspace).focus({ preventScroll: true });
+      if (root) showSubjects(root, subjects);
+      if (main === 'calendar') refreshCalendarLists(before);
+      if (focused && !focused.isConnected) (replacementControl(focused) || workspace).focus({ preventScroll: true });
     } catch (error) {
       if (error.status === 404 && location.hash === hash && !busy() && $('.subjects', workspace)) {
-        location.hash = '#library/subjects';
+        location.hash = '#subjects';
         flash('This subject is no longer available.');
       } else {
         flash(`Could not load updates: ${error.message} Retrying…`, true);
@@ -169,7 +165,7 @@ function watchUpdates() {
       latest = JSON.parse(event.data);
       if (latest.pending != null && !photoUpload?.busy && latest.library === data.library_revision) {
         data.analysis_pending = latest.pending;
-        updateLibraryDetail();
+        updatePhotoDetail();
       }
       sync();
     });
@@ -184,39 +180,36 @@ function pageHash(hash = location.hash) {
 }
 
 function route() {
-  const [main, sub] = pageHash().slice(1).split('/');
-  return routes.has(main) ? { main, sub } : { main: 'frames' };
-}
-
-function isPhotosView() {
-  const { main, sub } = route();
-  return main === 'library' && sub !== 'themes' && sub !== 'subjects';
+  const [main, subjectId] = pageHash().slice(1).split('/');
+  return routes.has(main) ? { main, subjectId } : { main: 'frames' };
 }
 
 function render({ preservePhotos = true } = {}) {
   if (!data) return;
-  const position = preservePhotos && isPhotosView() ? photoGrid?.position() : null;
+  const { main, subjectId } = route();
+  const position = preservePhotos && main === 'photos' ? photoGrid?.position() : null;
   photoGrid?.destroy();
   photoGrid = undefined;
-  const { main, sub } = route();
-  for (const link of document.querySelectorAll('[data-route]')) {
-    if (link.dataset.route === main) link.setAttribute('aria-current', 'page');
+  for (const [name, link] of routes) {
+    if (name === main) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
-  document.title = `${({ frames: 'Frames', library: 'Library', calendar: 'Calendar', preview: 'Preview' })[main]} · Stillroom`;
+  document.title = `${routes.get(main).textContent} · Stillroom`;
   $('#tools').innerHTML = tools(main);
   if (main === 'frames') workspace.innerHTML = renderFrames();
-  if (main === 'library') {
-    workspace.innerHTML = renderLibrary(sub);
-    if (sub === 'subjects') loadSubjects($('.subjects', workspace));
-    const grid = $('.photo-grid', workspace);
-    if (grid) {
-      syncPhotoUpload();
-      photoGrid = new PhotoGrid(grid, position);
-    }
+  if (main === 'photos') {
+    workspace.innerHTML = page('Photos', photoDetail()) + renderPhotos();
+    syncPhotoUpload();
+    photoGrid = new PhotoGrid($('.photo-grid', workspace), position);
+  }
+  if (main === 'subjects') {
+    workspace.innerHTML = `${subjectId ? '' : page('Subjects')}<div class="subjects">${subjectsSkeleton(subjectId)}</div>`;
+    loadSubjects($('.subjects', workspace));
   }
   if (main === 'calendar') {
+    const themesOpen = $('.themes', workspace)?.open;
     workspace.innerHTML = renderCalendar();
+    if (themesOpen) $('.themes', workspace).open = true;
     const form = $('#settings-form');
     setupSchedule(form, data.settings);
     bindForm(form, () => save('settings', {
@@ -323,7 +316,7 @@ function renderFrames() {
       <div><p class="caption">BLOOMIN8 Canvas</p><h1>Add your first frame</h1>
         <p>Wake your Canvas and connect it to the same network as Stillroom. Keep it awake while you pair it.</p>
         <div class="actions">${button('Add frame', 'discover', { icon: 'plus', primary: true })}</div>
-        <a href="#library">Library <span>${photoCount()}</span>${icon('arrow')}</a>
+        <a href="#photos">Photos <span>${photoCount()}</span>${icon('arrow')}</a>
         <a href="#calendar">Calendar <span>${html(schedule)}</span>${icon('arrow')}</a>
       </div></section>`;
   }
@@ -560,17 +553,6 @@ async function discoverFrames(search = true) {
   }
 }
 
-function renderLibrary(sub) {
-  const view = sub === 'themes' || sub === 'subjects' ? sub : 'photos';
-  const tabs = { photos: 'All photos', subjects: 'Subjects', themes: 'Themes' };
-  const nav = Object.entries(tabs).map(([name, label]) => `<a href="#library${name === 'photos' ? '' : `/${name}`}"${name === view ? ' aria-current="page"' : ''}>${label}</a>`).join('');
-  const subjectId = view === 'subjects' && pageHash().split('/')[2];
-  const content = view === 'subjects' ? `<div class="subjects">${subjectsSkeleton(subjectId)}</div>`
-    : view === 'themes' ? renderThemes() : renderPhotos();
-  if (subjectId) return content;
-  return `${page('Library', libraryDetail())}<nav class="subnav" aria-label="Library sections">${nav}</nav>${content}`;
-}
-
 function loadingSkeleton(message, layout, content) {
   return `<p class="help loading-status" role="status">${html(message)}</p>
     <div class="skeleton ${layout}" aria-hidden="true">${content}</div>`;
@@ -587,14 +569,14 @@ function subjectsSkeleton(subjectId) {
   return loadingSkeleton('Loading subjects…', 'subject-grid', portrait.repeat(12));
 }
 
-function libraryDetail() {
+function photoDetail() {
   const pending = data.analysis_pending;
-  return `${photoCount()}${pending ? ` · ${pending} pending analysis` : ''}`;
+  return `${photoCatalog.total} total${pending ? ` · ${pending} pending analysis` : ''}`;
 }
 
-function updateLibraryDetail() {
+function updatePhotoDetail() {
   const detail = $('.page-head .caption', workspace);
-  if (detail && route().main === 'library') detail.textContent = libraryDetail();
+  if (detail && route().main === 'photos') detail.textContent = photoDetail();
 }
 
 function renderPhotos() {
@@ -687,7 +669,7 @@ async function fetchPhotoPage(catalog, offset) {
       // Offset pages from different library sizes cannot be safely combined.
       catalog.pending.delete(offset);
       resetPhotoCatalog(total, new Map([[offset, photos]]));
-      updateLibraryDetail();
+      updatePhotoDetail();
     } else {
       catalog.pages.set(offset, photos);
       if (catalog.pages.size > 8) catalog.pages.delete(catalog.pages.keys().next().value);
@@ -883,7 +865,7 @@ class PhotoGrid {
 }
 
 function canUploadPhotos() {
-  return isPhotosView() && !modal.open && !photoSelection && !photoUpload?.busy;
+  return route().main === 'photos' && !modal.open && !photoSelection && !photoUpload?.busy;
 }
 
 async function uploadPhotos(files) {
@@ -1009,7 +991,7 @@ function deletePhotos(ids, form) {
       try {
         await reloadPhotoWorkspace();
       } catch (error) {
-        if (isPhotosView()) render();
+        if (route().main === 'photos') render();
         reloadError = `Could not reload the library: ${error.message} Reload the page to try again.`;
       }
       if (modal.open && form.isConnected) modal.close();
@@ -1024,27 +1006,10 @@ function deletePhotos(ids, form) {
 async function reloadPhotoWorkspace() {
   await readState();
   // An upload can finish while a different page has unsaved edits.
-  if (route().main !== 'library') return;
+  if (route().main !== 'photos') return;
   const focused = document.activeElement?.closest('[data-action]');
   render();
   if (focused && !focused.isConnected && !modal.open) (replacementControl(focused) || workspace).focus({ preventScroll: true });
-}
-
-function renderThemes() {
-  const add = button('Add theme', 'theme-add', { icon: 'plus', plain: true });
-  if (!data.themes.length) return empty('No themes yet', 'Describe a theme to find matching photos.', add);
-  return `<section class="themes" aria-label="Themes"><div class="section-head">${add}</div>
-    <ul class="item-list">${data.themes.map(theme => `<li><div><h2>${html(theme.name)}</h2><p class="help">${html(theme.description || 'No description')}</p></div><button type="button" class="icon-button" data-action="theme-edit" data-id="${html(theme.id)}" aria-label="Edit ${html(theme.name)}">${icon('chevron')}</button></li>`).join('')}</ul></section>`;
-}
-
-function themeEditor(theme) {
-  linkDialog({ theme: theme?.id ?? 'new' });
-  dialog(theme ? 'Edit theme' : 'New theme', `<form class="stack">
-    <label>Name<input name="name" required maxlength="120" value="${html(theme?.name)}" placeholder="São João do Porto"></label>
-    <label>Description<textarea name="description" rows="3" required maxlength="1000" placeholder="Glowing paper balloons over Porto at night, street parties and martelinhos">${html(theme?.description)}</textarea></label>
-    ${formEnd('Save')}</form>`);
-  const form = $('.dialog-body form', modal);
-  bindForm(form, () => save('theme_save', { ...(theme && { id: theme.id }), name: value(form, 'name'), description: value(form, 'description') }, 'Theme saved.', { close: true }));
 }
 
 function photoTitle(photo, fallback) {
@@ -1119,7 +1084,7 @@ function openPhoto(photo, { focusAction, focusId, backgroundId } = {}) {
       const assignment = assignedThemes.find(item => item.name === theme.name);
       const suggested = assignment?.enabled && !assignment.manual;
       return `<li><label class="check"><input type="checkbox" data-photo-theme="${html(theme.name)}"${assignment?.enabled ? ' checked' : ''}> ${html(theme.name)} ${suggested ? badge('Suggested') : ''}</label>${suggested ? button('Confirm', 'theme-confirm', { plain: true, id: theme.name }) : ''}</li>`;
-    }).join('')}</ul>` : '<p class="help">No themes yet. Create one in Library → Themes.</p>'}</section>
+    }).join('')}</ul>` : '<p class="help">No themes yet. Create one in Calendar → Themes.</p>'}</section>
     ${formErrorMarkup()}</div>`, true);
   const board = $('.region-board', modal);
   const image = $('img', board);
@@ -1354,7 +1319,17 @@ function renderCalendar() {
       <label>Timezone<input name="timezone" list="timezones" value="${html(settings.timezone)}" required maxlength="120" autocomplete="off" spellcheck="false" placeholder="Europe/Lisbon"><datalist id="timezones">${zones.map(zone => `<option value="${html(zone)}"></option>`).join('')}</datalist></label>
       ${scheduleFields(settings)}${formErrorMarkup()}<div class="form-footer"><button type="submit" class="button primary">Save schedule</button></div>
     </form></details></section>
-    <section id="special-dates" aria-labelledby="rule-list-title">${renderRules()}</section></div>`;
+    <section id="special-dates" aria-labelledby="rule-list-title">${renderRules()}</section>
+    <section aria-labelledby="themes-title"><details class="themes">
+      <summary><h2 id="themes-title">Themes</h2>${icon('chevron')}</summary>
+      <div id="theme-list">${renderThemes()}</div>
+    </details></section></div>`;
+}
+
+// A theme rename can affect dates. Update both lists without replacing a schedule draft.
+function refreshCalendarLists(before) {
+  if (JSON.stringify(before.rules) !== JSON.stringify(data.rules)) $('#special-dates').innerHTML = renderRules();
+  if (JSON.stringify(before.themes) !== JSON.stringify(data.themes)) $('#theme-list').innerHTML = renderThemes();
 }
 
 function renderRules() {
@@ -1372,6 +1347,25 @@ function renderRule(rule) {
   return `<article class="rule-card"><div><h3>${html(rule.title)}</h3><p class="help">${html(date)} · ${html(target)}</p>
     <p class="help">${html([filter, schedule].filter(Boolean).join(' · '))}</p></div>
     <button class="icon-button" data-action="rule-edit" data-id="${html(rule.id)}" aria-label="Edit ${html(rule.title)}">${icon('chevron')}</button></article>`;
+}
+
+function renderThemes() {
+  const add = button('Add theme', 'theme-add', { icon: 'plus', plain: true });
+  if (!data.themes.length) return empty('No themes yet', 'Describe a theme to find matching photos.', add);
+  return `<div class="actions">${add}</div><ul>${data.themes.map(theme => `<li>
+    <div><h3>${html(theme.name)}</h3><p class="help">${html(theme.description || 'No description')}</p></div>
+    <button type="button" class="icon-button" data-action="theme-edit" data-id="${html(theme.id)}" aria-label="Edit ${html(theme.name)}">${icon('chevron')}</button>
+  </li>`).join('')}</ul>`;
+}
+
+function themeEditor(theme) {
+  linkDialog({ theme: theme?.id ?? 'new' });
+  dialog(theme ? 'Edit theme' : 'New theme', `<form class="stack">
+    <label>Name<input name="name" required maxlength="120" value="${html(theme?.name)}" placeholder="São João do Porto"></label>
+    <label>Description<textarea name="description" rows="3" required maxlength="1000" placeholder="Glowing paper balloons over Porto at night, street parties and martelinhos">${html(theme?.description)}</textarea></label>
+    ${formEnd('Save')}</form>`);
+  const form = $('.dialog-body form', modal);
+  bindForm(form, () => save('theme_save', { ...(theme && { id: theme.id }), name: value(form, 'name'), description: value(form, 'description') }, 'Theme saved.', { close: true }));
 }
 
 function scheduleLabel({ cadence, cadence_unit: unit, times }, daySeparator = ' at ') {
@@ -1403,8 +1397,8 @@ function ruleEditor(rule) {
       <div class="form-grid full paired-fields" data-date="annual"><label>Start (MM-DD)<input name="annual_start" required maxlength="5" pattern="[0-9]{2}-[0-9]{2}" placeholder="06-23" value="${ruleKind === 'annual' ? html(rule?.start?.slice(-5)) : ''}"></label><label>End (MM-DD, optional)<input name="annual_end" maxlength="5" pattern="[0-9]{2}-[0-9]{2}" placeholder="06-24" value="${ruleKind === 'annual' ? html(rule?.end?.slice(-5)) : ''}"></label></div>
       <p class="full help" data-date="easter">Uses the date of Western Easter Sunday each year.</p><p class="full help" data-date="carnival">Uses Carnival Tuesday, 47 days before Western Easter Sunday.</p></div>
     ${checkField('Frames', 'frame_ids', data.frames.map(frame => [frame.id, frame.name]), rule?.frame_ids, 'Leave unchecked to use all frames, including new ones.')}
-    ${checkField('People & cats', 'names', [...subjectNames].map(name => [name, name]), rule?.names, subjectNames.size ? 'Optional. At least one selected name must match.' : 'No names yet. Add labels in the library to choose subjects here.')}
-    ${checkField('Themes', 'themes', [...themeNames].map(name => [name, name]), rule?.themes, themeNames.size ? 'Optional. When you select both names and themes, the photo must match both groups.' : 'No themes yet. Create one in Library → Themes.')}
+    ${checkField('People & cats', 'names', [...subjectNames].map(name => [name, name]), rule?.names, subjectNames.size ? 'Optional. At least one selected name must match.' : 'No names yet. Name people or cats in Subjects.')}
+    ${checkField('Themes', 'themes', [...themeNames].map(name => [name, name]), rule?.themes, themeNames.size ? 'Optional. When you select both names and themes, the photo must match both groups.' : 'No themes yet. Create one in Calendar → Themes.')}
     <p class="help">If nothing matches, the frame keeps its picture.</p>
     <details class="schedule-override"${rule?.cadence || rule?.times?.length ? ' open' : ''}><summary>Change refresh schedule</summary>
       <div class="form-grid">${scheduleFields(rule, data.settings)}</div>
@@ -1563,24 +1557,29 @@ function openLinkedDialog() {
   const query = location.hash.split('?')[1];
   if (!query || !data || modal.open) return;
   const params = new URLSearchParams(query);
-  const { main, sub } = route();
+  const { main } = route();
   if (main === 'frames' || main === 'preview') {
     if (params.has('add-frame')) return discoverFrames(false);
     if (params.has('add-by-ip')) return frameEditor();
     const id = params.get('frame') ?? params.get('edit-frame');
     const frame = data.frames.find(f => String(f.link_id) === id);
     if (frame) return params.has('frame') ? openFrame(frame) : frameEditor(frame);
+  } else if (main === 'calendar' && params.has('theme')) {
+    const id = params.get('theme');
+    const theme = itemById(data.themes, id);
+    if (theme || id === 'new') {
+      const themes = $('.themes', workspace);
+      themes.open = true;
+      $('summary', themes).focus();
+      return themeEditor(theme);
+    }
   } else if (main === 'calendar') {
     const id = params.get('date');
     const rule = itemById(data.rules, id);
     if (rule || id === 'new') return ruleEditor(rule);
-  } else if (sub === 'themes') {
-    const id = params.get('theme');
-    const theme = itemById(data.themes, id);
-    if (theme || id === 'new') return themeEditor(theme);
   } else if (/^[a-f0-9]{64}$/.test(params.get('photo'))) {
     return openPhotoById(params.get('photo'), undefined, params.get('region'));
-  } else if (sub === 'subjects' && openLinkedSubject(params)) return;
+  } else if (main === 'subjects' && openLinkedSubject(params)) return;
   history.replaceState(null, '', pageHash());
   flash('This link is no longer available.');
 }
@@ -1672,6 +1671,7 @@ function save(op, fields, success, { close, photoId, themeFocus, focusAction, fo
   return updateWorkspace(async () => {
     const body = $('.dialog-body', modal);
     await action(op, fields);
+    const before = data;
     try {
       await readState();
     } catch (error) {
@@ -1679,9 +1679,7 @@ function save(op, fields, success, { close, photoId, themeFocus, focusAction, fo
       flash(`${success} Could not reload the workspace: ${error.message}`, true);
       return;
     }
-    // A special date is independent of any edits in the default schedule form.
-    const dates = $('#special-dates');
-    if (dates && (op === 'rule_save' || op === 'rule_delete')) dates.innerHTML = renderRules();
+    if (route().main === 'calendar' && op !== 'settings') refreshCalendarLists(before);
     else render();
     if (modal.open && body?.isConnected) {
       if (close) modal.close();
@@ -1884,7 +1882,7 @@ window.addEventListener('hashchange', event => {
   if (!data || event.newURL !== location.href) return;
   if (modal.open) modal.close();
   if (pageHash(new URL(event.oldURL).hash) !== pageHash()) {
-    if (!isPhotosView()) photoSelection = undefined;
+    if (route().main !== 'photos') photoSelection = undefined;
     window.scrollTo(0, 0);
     render({ preservePhotos: false });
     workspace.focus({ preventScroll: true });

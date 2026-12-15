@@ -19,7 +19,7 @@ Each frame receives its own token at registration. If `APP_URL` changes, recreat
 
 The only volume is mounted at `/data`. It holds the SQLite catalog, frame tokens, reviews, delivery history, embeddings and JPEGs. For each uploaded photo, Stillroom saves a verified, normalized JPEG (longest edge at most 2560 pixels) and a thumbnail, named by the SHA-256 of the original bytes. It does not keep the original file. A frame’s initial gallery thumbnail is stored in SQLite until its first confirmed display. **Show now** uploads a JPEG to the frame’s own default gallery; deleting a photo in Stillroom does not delete copies on a device. Treat `/data` and its backups as private, and keep originals backed up separately.
 
-The Library sends each file as the raw body of `POST /api/photos` with `Content-Type: application/octet-stream`. The `Origin` header must match `APP_URL`, as for other dashboard actions. The optional `X-Photo-Name` header uses `encodeURIComponent(file.name)`. A successful upload returns JSON with `status` (`added` or `duplicate`) and `id` (the SHA-256 digest); invalid images return HTTP `422`.
+The Photos page sends each file as the raw body of `POST /api/photos` with `Content-Type: application/octet-stream`. The `Origin` header must match `APP_URL`, as for other dashboard actions. The optional `X-Photo-Name` header uses `encodeURIComponent(file.name)`. A successful upload returns JSON with `status` (`added` or `duplicate`) and `id` (the SHA-256 digest); invalid images return HTTP `422`.
 
 ## Updates and troubleshooting
 

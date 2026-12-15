@@ -1,7 +1,7 @@
 'use strict';
 
 // Keep names out of URLs. Any appearance can lead back to its subject, even after a merge.
-const subjectUrl = id => `#library/subjects/${encodeURIComponent(id)}`;
+const subjectUrl = id => `#subjects/${encodeURIComponent(id)}`;
 const subjectTitle = group => group.name || `Unnamed ${kindLabel(group.kind).toLowerCase()}`;
 const appearances = count => `${count} ${count === 1 ? 'appearance' : 'appearances'}`;
 const appearanceIds = list => list.map(region => region.id);
@@ -30,12 +30,12 @@ async function loadSubjects(root) {
     showSubjects(root, subjects);
   } catch (error) {
     if (!loading.isConnected) return;
-    root.innerHTML = empty('Could not open subjects', html(error.message), pageHash().split('/')[2] ? link('All subjects', '#library/subjects') : button('Try again', 'subjects-retry'));
+    root.innerHTML = empty('Could not open subjects', html(error.message), route().subjectId ? link('All subjects', '#subjects') : button('Try again', 'subjects-retry'));
   }
 }
 
 async function fetchSubjects() {
-  const id = pageHash().split('/')[2];
+  const { subjectId: id } = route();
   const [groups, detail] = await Promise.all([api('subjects'), id && api(`subjects/${id}`)]);
   const group = detail && groups.find(g => g.key === detail.key);
   if (detail && group?.count !== detail.members.length) throw new Error('This group changed. Open it again from Subjects.');
@@ -45,7 +45,7 @@ async function fetchSubjects() {
 function showSubjects(root, { groups, group, detail }) {
   subjectDialogs.delete(root);
   if (!groups.length) {
-    root.innerHTML = empty('No subjects yet', 'People and cats will appear here as photos are analyzed.', link('Go to photos', '#library', 'arrow'));
+    root.innerHTML = empty('No subjects yet', 'People and cats will appear here as photos are analyzed.', link('Go to photos', '#photos', 'arrow'));
   } else if (detail) {
     showSubject(root, groups, group, detail);
   } else {
@@ -461,7 +461,7 @@ function showSubject(root, groups, group, detail) {
     : !members[0].recognizable ? 'This appearance can be named but won’t help suggest matches.' : '';
   const plain = { plain: true };
   const primary = { compact: true, primary: true };
-  root.innerHTML = `<a class="subjects-back" href="#library/subjects">${icon('arrow')} All subjects</a>
+  root.innerHTML = `<a class="subjects-back" href="#subjects">${icon('arrow')} All subjects</a>
     <div class="subject-head"><div><h1>${html(subjectTitle(group))}</h1><p class="help">${photoCount(group.photos)}${hint ? ` · ${hint}` : ''}</p></div>
       <div class="actions">${group.name ? button('Rename', 'subject-name', plain) : button('Name subject', 'subject-name', primary)}
         ${others.length ? button('Merge', 'subject-merge', plain) : ''}
@@ -611,14 +611,11 @@ function saveSubjects(command, message, follow) {
       else if (command.op === 'assign') {
         const root = $('.subjects', workspace);
         const subjects = await fetchSubjects();
-        if (root?.isConnected) {
-          updateLibraryDetail();
-          showSubjects(root, subjects);
-        }
+        if (root?.isConnected) showSubjects(root, subjects);
       } else render();
       flash(message);
     } catch (error) {
-      flash(`${message} Could not reload the library: ${error.message}`, true);
+      flash(`${message} Could not reload subjects: ${error.message}`, true);
     } finally {
       if (modal.open && body?.isConnected) modal.close();
     }
