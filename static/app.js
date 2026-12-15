@@ -1216,6 +1216,8 @@ function regionEditor(photo, region) {
     const portrait = portraitImage({ ...region, photo_id: photo.id }, '', 'Region being labeled');
     dialog('Label this region', `<form class="stack"><p class="help">${hint ? `${hint} The name will apply to this photo only.` : 'Confirm the same name in two different photos to get suggestions in Subjects.'}</p><div class="label-crop">${portrait}</div>${nameInput(region.label || region.suggested_name)}${formEnd('Save label', photo.id)}</form>`);
     const form = $('.dialog-body form', modal);
+    field(form, 'name').focus();
+    field(form, 'name').select();
     bindForm(form, () => save('label', { region_id: region.id, name: value(form, 'name') }, 'Label saved.', { photoId: photo.id }));
     return;
   }
