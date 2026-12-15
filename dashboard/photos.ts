@@ -47,6 +47,7 @@ import { exampleHint, media, nameInput, portraitImage, sameName, subjectUrl, thu
 import { pageHash, photoDialogParams, route } from './routing.js';
 
 const photoDeleteBatchSize = 800;
+const groupingKey = 'stillroom.groupByDate';
 const dimensions: readonly [keyof Crop, string][] = [
   ['x', 'Left'],
   ['y', 'Top'],
@@ -96,6 +97,12 @@ export function createPhotos({
   let photoCatalog: Catalog = { total: 0, days: [], pages: new Map(), pending: new Map(), failed: new Set() };
   let photoGrid: PhotoGrid | undefined;
   let lastPosition: GridPosition | undefined;
+  let groupByDate = true;
+  try {
+    groupByDate = localStorage.getItem(groupingKey) !== 'false';
+  } catch {
+    // Storage can be disabled. Keep the preference for this visit instead.
+  }
   let activePhoto: Photo | undefined;
   let editorReturn:
     | { top: number; selector: string; backgroundOpen: boolean; boxesHidden: boolean; themesOpen: boolean }
@@ -206,6 +213,7 @@ export function createPhotos({
       library,
       {
         catalog: () => photoCatalog,
+        groupByDate: () => groupByDate,
         requestPages: requestPhotoPages,
         renderTile: renderPhotoTile,
         selectAll: selectAllPhotos,
@@ -250,6 +258,16 @@ export function createPhotos({
     switch (event) {
       case 'photo-upload':
         if (canUploadPhotos()) fileInput.click();
+        return;
+      case 'photo-group':
+        groupByDate = !groupByDate;
+        control.textContent = groupByDate ? 'Hide dates' : 'Show dates';
+        schedule();
+        try {
+          localStorage.setItem(groupingKey, String(groupByDate));
+        } catch {
+          // The grid works without persistent storage.
+        }
         return;
       case 'photo-select':
         void run(control, async () => {
@@ -527,7 +545,10 @@ export function createPhotos({
       : `<div class="photo-tools spread">
     <p class="caption">${photoDetail()}</p>
     <p class="help photo-upload"><span class="photo-drop-hint">Drop photos here · </span><span id="photo-upload-formats">JPEG, PNG, HEIC, HEIF</span></p>
-    ${button('Select', 'photo-select', { plain: true, extra: photoCatalog.total ? '' : 'hidden' })}
+    <div class="actions photo-browse-actions">
+      ${button(groupByDate ? 'Hide dates' : 'Show dates', 'photo-group', { plain: true })}
+      ${button('Select', 'photo-select', { plain: true })}
+    </div>
   </div>`;
     const uploadFeedback = `<div class="photo-upload-feedback" hidden>
     <progress id="photo-upload-progress" aria-label="Photo upload progress" hidden></progress>
@@ -544,7 +565,7 @@ export function createPhotos({
   </section>`;
   }
 
-  function renderPhotoTile(photo: Photo, index: number, date: string): string {
+  function renderPhotoTile(photo: Photo, index: number): string {
     const id = html(photo.id);
     const labels = photo.regions.filter(region => region.labelable && region.label).length;
     const themes = photo.themes.filter(theme => theme.enabled).length;
@@ -554,6 +575,7 @@ export function createPhotos({
     const status =
       excluded ||
       `${labels} ${labels === 1 ? 'label' : 'labels'}, ${themes} ${themes === 1 ? 'theme' : 'themes'}`;
+    const date = photo.captured_at ? captureDate(photo) : 'Unknown date';
     const description = `photo ${index + 1}, ${html(date)}. ${status}`;
     const content = `${media(photo.id)}${counts ? `<span class="photo-status" aria-hidden="true">${counts}</span>` : ''}`;
     const control = `data-photo-index="${index}" tabindex="-1"`;

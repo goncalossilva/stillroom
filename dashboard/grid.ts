@@ -10,7 +10,8 @@ type CatalogView = {
 type GridOptions = {
   catalog: () => CatalogView;
   requestPages: (needed: ReadonlySet<number>) => void;
-  renderTile: (photo: Photo, index: number, date: string) => string;
+  groupByDate: () => boolean;
+  renderTile: (photo: Photo, index: number) => string;
   selectAll: () => boolean;
   toggleSelection: (input: HTMLInputElement, extend: boolean, checked: boolean) => void;
 };
@@ -51,6 +52,7 @@ export class PhotoGrid {
   private readonly observer: ResizeObserver;
   private readonly rows = new Map<number, PaintedRow>();
   private active = 0;
+  private anchor: { scrollY: number; position: GridPosition } | undefined;
   private layout: PhotoLayout | undefined;
   private frame: number | undefined;
   private pendingFocus: number | undefined;
@@ -95,8 +97,13 @@ export class PhotoGrid {
   }
 
   position(): GridPosition | undefined {
+    if (!this.layout) return;
+    // A resize can move the grid and sticky toolbar before we measure the new layout.
+    if (this.anchor?.scrollY === window.scrollY) return this.anchor.position;
     const offset = this.inset() - this.element.getBoundingClientRect().top;
-    return offset > 0 ? this.layout?.position(offset) : undefined;
+    if (offset <= 0) return;
+    const atBottom = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 1;
+    return this.layout.position(offset, atBottom);
   }
 
   focus(index: number, scroll = false): void {
@@ -124,7 +131,7 @@ export class PhotoGrid {
     const style = getComputedStyle(element);
     const columns = Number(style.getPropertyValue('--photo-columns'));
     const gap = parseFloat(style.columnGap);
-    const dateHeight = parseFloat(style.rowGap);
+    const dateHeight = this.options.groupByDate() ? parseFloat(style.rowGap) : 0;
     const width = element.getBoundingClientRect().width;
     const catalog = this.options.catalog();
     const activeElement = document.activeElement;
@@ -148,17 +155,18 @@ export class PhotoGrid {
         : undefined;
       this.layout = layout;
       element.style.height = `${layout?.height ?? 0}px`;
-      element.setAttribute('aria-rowcount', String(layout ? layout.rowCount + catalog.days.length : 0));
+      element.setAttribute('aria-rowcount', String(layout?.ariaRowCount ?? 0));
       element.setAttribute('aria-colcount', String(columns));
       element.hidden = !layout;
       library.classList.toggle('has-photos', Boolean(layout));
       $('.photo-empty', library).hidden = Boolean(layout);
-      const select = find('[data-action="photo-select"]', library);
-      if (select) select.hidden = !layout;
+      const actions = find('.photo-browse-actions', library);
+      if (actions) actions.hidden = !layout;
     }
     if (!layout) {
       element.replaceChildren();
       this.rows.clear();
+      this.anchor = undefined;
       $('.photo-load-error', library).hidden = true;
       if (focusedIndex != null || activeElement === element) find('[data-action="photo-upload"]')?.focus();
       return;
@@ -168,10 +176,13 @@ export class PhotoGrid {
     const focus = pending == null ? undefined : Math.min(pending, total - 1);
     const inset = this.inset();
     if (position) {
+      this.active = Math.min(position.index, total - 1);
       const offset = layout.offset(position);
       window.scrollBy(0, element.getBoundingClientRect().top + offset - inset);
     }
     const top = element.getBoundingClientRect().top;
+    const scrollY = window.scrollY;
+    const anchor = position ?? this.position();
     const first = layout.rowAt(inset - top);
     const last = layout.rowAt(window.innerHeight - top);
     const wanted = new Set<number>();
@@ -186,6 +197,8 @@ export class PhotoGrid {
     const failed = [...needed].some(offset => catalog.failed.has(offset));
     $('.photo-load-error', library).hidden = !failed;
     this.paintRows(visible, catalog.pages, dateHeight, columns);
+    // Removing old rows can clamp the scroll position. Keep the same photo until the user scrolls.
+    this.anchor = anchor && { scrollY: position ? window.scrollY : scrollY, position: anchor };
     const firstIndex = layout.row(first).start;
     if (focus != null) this.active = focus;
     else if (focusedIndex != null && focusedIndex < total) this.active = focusedIndex;
@@ -234,27 +247,24 @@ export class PhotoGrid {
         row.dateRow.style.height = `${dateHeight}px`;
         row.dateRow.setAttribute('aria-rowindex', String(ariaIndex - 1));
         row.dateCell.setAttribute('aria-colspan', String(columns));
+        if (row.date !== date) {
+          row.date = date;
+          row.title.innerHTML = date
+            ? `<time datetime="${html(date)}">${html(formatDate(date))}</time>`
+            : 'Unknown date';
+        }
       }
       row.tiles.setAttribute('aria-rowindex', String(ariaIndex));
       const firstOffset = photoPage(start);
       const lastOffset = photoPage(end - 1);
       const firstPage = pages.get(firstOffset);
       const lastPage = pages.get(lastOffset);
-      if (
-        row.start === start &&
-        row.end === end &&
-        row.date === date &&
-        row.firstPage === firstPage &&
-        row.lastPage === lastPage
-      )
+      if (row.start === start && row.end === end && row.firstPage === firstPage && row.lastPage === lastPage)
         continue;
       row.start = start;
       row.end = end;
-      row.date = date;
       row.firstPage = firstPage;
       row.lastPage = lastPage;
-      const label = date ? formatDate(date) : 'Unknown date';
-      row.title.innerHTML = date ? `<time datetime="${html(date)}">${html(label)}</time>` : label;
       // A date section may start at any index, so a row can straddle two pages.
       row.tiles.innerHTML = Array.from({ length: end - start }, (_, i) => {
         const photoIndex = start + i;
@@ -263,7 +273,7 @@ export class PhotoGrid {
             ? firstPage?.[photoIndex - firstOffset]
             : lastPage?.[photoIndex - lastOffset];
         const tile = photo
-          ? this.options.renderTile(photo, photoIndex, label)
+          ? this.options.renderTile(photo, photoIndex)
           : '<div class="photo-placeholder" aria-hidden="true"></div>';
         return `<div role="gridcell">${tile}</div>`;
       }).join('');
@@ -345,11 +355,12 @@ type LayoutRow = {
   ariaIndex: number;
 };
 
-// Keep one record per capture day; row positions don't depend on which pages have loaded.
+// A continuous grid has one section with no heading. Neither layout needs the photo pages to be loaded.
 export class PhotoLayout {
   private readonly sections: Section[] = [];
   readonly pitch: number;
   readonly rowCount: number;
+  readonly ariaRowCount: number;
   readonly total: number;
   readonly height: number;
 
@@ -361,9 +372,10 @@ export class PhotoLayout {
     readonly dateHeight: number,
   ) {
     this.pitch = ((width - (columns - 1) * gap) / columns) * 0.75 + gap;
+    const groups = dateHeight ? days : [{ date: null, count: days.reduce((sum, day) => sum + day.count, 0) }];
     let start = 0;
     let row = 0;
-    for (const { date, count } of days) {
+    for (const { date, count } of groups) {
       const number = this.sections.length;
       const end = start + count;
       this.sections.push({ date, start, end, row, top: row * this.pitch + number * dateHeight, number });
@@ -371,6 +383,7 @@ export class PhotoLayout {
       start = end;
     }
     this.rowCount = row;
+    this.ariaRowCount = row + (dateHeight ? days.length : 0);
     this.total = start;
     this.height = row ? row * this.pitch + days.length * dateHeight - gap : 0;
   }
@@ -378,7 +391,7 @@ export class PhotoLayout {
   row(index: number): LayoutRow {
     const section = this.sectionAt(index, 'row');
     const within = index - section.row;
-    const heading = within === 0;
+    const heading = this.dateHeight > 0 && within === 0;
     const start = section.start + within * this.columns;
     return {
       index,
@@ -388,7 +401,7 @@ export class PhotoLayout {
       heading,
       top: section.top + (heading ? 0 : this.dateHeight + within * this.pitch),
       height: this.pitch + (heading ? this.dateHeight : 0),
-      ariaIndex: index + section.number + 2,
+      ariaIndex: index + 1 + (this.dateHeight ? section.number + 1 : 0),
     };
   }
 
@@ -403,7 +416,8 @@ export class PhotoLayout {
     return section.row + Math.floor((index - section.start) / this.columns);
   }
 
-  position(offset: number): GridPosition {
+  position(offset: number, atBottom = false): GridPosition {
+    if (atBottom) return { index: this.total - 1, fraction: 1 };
     const row = this.row(this.rowAt(offset));
     return { index: row.start, fraction: Math.min(1, (offset - row.top) / row.height) };
   }

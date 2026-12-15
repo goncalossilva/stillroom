@@ -20,7 +20,9 @@ Select the frame’s name for its last contact, battery, firmware and [display h
 
 Upload or drop JPEG, PNG, HEIC or HEIF files, up to 256 MiB and 64 megapixels each. Stillroom skips exact duplicates and starts [photo analysis](photo-analysis.md) automatically. Groups and suggestions appear when analysis finishes.
 
-Photos are grouped by the camera’s capture date. **Unknown date** comes last. Open a photo to see its filename. Browse with the arrow keys, **Previous** and **Next**, or a horizontal swipe. Close the photo to return to your place in the gallery.
+Photos are grouped by the camera’s capture date. **Unknown date** comes last. Choose **Hide dates** for one continuous grid in the same order, or **Show dates** to bring the groups back. Your browser remembers the choice.
+
+Open a photo to see its filename. Browse with the arrow keys, **Previous** and **Next**, or a horizontal swipe. Close the photo to return to your place in the gallery.
 
 - Select a numbered box to label a person or cat. Choose **Draw a region** if Stillroom missed someone. Select a name below the photo to open the subject, or **Edit** to change the label. Tap outside the boxes or use the eye button to hide or show them.
 - Open **Themes** to override automatic matches for that photo.

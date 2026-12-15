@@ -143,6 +143,16 @@ check(anchor.index === 51, 'Heading belongs to the first row of its own date');
 const narrow = new PhotoLayout(days, 2, 328, 8, 40);
 check(narrow.position(narrow.offset(anchor)).index === 51, 'Date heading lost its scroll anchor on resize');
 check(narrow.rowAt(narrow.height) === narrow.rowCount - 1, 'Viewport ran past the final photo row');
+
+const continuous = new PhotoLayout(days, 4, 444, 12, 0);
+check(continuous.row(0).end === 4 && !continuous.row(0).heading, 'A date left a gap in the continuous grid');
+check(continuous.rowCount === 14 && continuous.ariaRowCount === 14, 'Hidden headings counted as rows');
+check(continuous.row(13).ariaIndex === 14 && wide.ariaRowCount === 18, 'Incorrect accessible row number');
+const mixed = continuous.row(continuous.rowForPhoto(51));
+check(mixed.start === 48 && mixed.end === 52, 'Undated photos did not fill the preceding row');
+check(continuous.rowAt(continuous.offset(anchor)) === mixed.index, 'Hiding dates lost the anchored photo');
+const bottom = continuous.position(continuous.height - 500, true);
+check(wide.offset(bottom) >= wide.height, 'Showing dates scrolled away from the last photo');
 invalid(() =>
   decodeState({ ...state, photos: [{ ...photo, regions: [{ ...photo.regions[0], kind: 'dog' }] }] }),
 );
