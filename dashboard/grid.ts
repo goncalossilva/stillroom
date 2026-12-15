@@ -102,7 +102,7 @@ export class PhotoGrid {
   focus(index: number, scroll = false): void {
     const layout = this.layout;
     if (!layout) {
-      find('[data-action="photo-upload"]', this.library)?.focus();
+      find('[data-action="photo-upload"]')?.focus();
       return;
     }
     const target = Math.max(0, Math.min(index, layout.total - 1));
@@ -160,8 +160,7 @@ export class PhotoGrid {
       element.replaceChildren();
       this.rows.clear();
       $('.photo-load-error', library).hidden = true;
-      if (focusedIndex != null || activeElement === element)
-        find('[data-action="photo-upload"]', library)?.focus();
+      if (focusedIndex != null || activeElement === element) find('[data-action="photo-upload"]')?.focus();
       return;
     }
     const { total, rowCount } = layout;

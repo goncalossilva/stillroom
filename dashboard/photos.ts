@@ -137,29 +137,27 @@ export function createPhotos({
     const library = find('#photo-library', workspace);
     if (!library || !event.dataTransfer?.types.includes('Files')) return;
     event.preventDefault();
-    const accept = event.target instanceof Node && library.contains(event.target) && canUploadPhotos();
+    const accept = isPhotoDropTarget(event.target) && canUploadPhotos();
     event.dataTransfer.dropEffect = accept ? 'copy' : 'none';
     library.classList.toggle('is-drop-target', accept);
   });
   document.addEventListener('dragleave', event => {
     const library = find('#photo-library.is-drop-target', workspace);
-    if (library && !(event.relatedTarget instanceof Node && library.contains(event.relatedTarget))) {
-      library.classList.remove('is-drop-target');
-    }
+    if (library && !isPhotoDropTarget(event.relatedTarget)) library.classList.remove('is-drop-target');
   });
   document.addEventListener('drop', event => {
     const library = find('#photo-library', workspace);
     if (!library || !event.dataTransfer?.types.includes('Files')) return;
     event.preventDefault();
     library.classList.remove('is-drop-target');
-    if (event.target instanceof Node && library.contains(event.target))
-      void uploadPhotos([...event.dataTransfer.files]);
+    if (isPhotoDropTarget(event.target)) void uploadPhotos([...event.dataTransfer.files]);
   });
   window.addEventListener('scroll', schedule, { passive: true });
   window.addEventListener('resize', schedule);
 
   return {
     resetPhotoCatalog,
+    uploadButton,
     mount,
     unmount,
     updatePhotoDetail,
@@ -187,10 +185,20 @@ export function createPhotos({
     photoCatalog = { total, days, pages, pending: new Map(), failed: new Set() };
   }
 
+  function uploadButton(): string {
+    return photoSelection
+      ? ''
+      : button('Upload photos', 'photo-upload', {
+          icon: 'plus',
+          plain: true,
+          extra: 'aria-describedby="photo-upload-formats"',
+        });
+  }
+
   function mount(top: number): void {
     const position = photoGrid ? photoGrid.position() : lastPosition;
     photoGrid?.destroy();
-    workspace.innerHTML = page('Photos', photoDetail()) + renderPhotos();
+    workspace.innerHTML = page('Photos') + renderPhotos();
     syncPhotoUpload();
     const library = $('#photo-library', workspace);
     photoGrid = new PhotoGrid(
@@ -218,7 +226,7 @@ export function createPhotos({
 
   function updatePhotoDetail(): void {
     if (route().main !== 'photos') return;
-    const detail = find('.page-head .caption', workspace);
+    const detail = find('.photo-tools .caption', workspace);
     if (detail) detail.textContent = photoDetail();
   }
 
@@ -517,10 +525,8 @@ export function createPhotos({
     </div>
   </div>`
       : `<div class="photo-tools spread">
-    <div class="photo-upload">
-      ${button('Upload photos', 'photo-upload', { icon: 'plus', plain: true, extra: 'aria-describedby="photo-upload-formats"' })}
-      <p class="help" id="photo-upload-formats"><span class="photo-drop-hint">Drop photos here · </span>JPEG, PNG, HEIC, HEIF</p>
-    </div>
+    <p class="caption">${photoDetail()}</p>
+    <p class="help photo-upload"><span class="photo-drop-hint">Drop photos here · </span><span id="photo-upload-formats">JPEG, PNG, HEIC, HEIF</span></p>
     ${button('Select', 'photo-select', { plain: true, extra: photoCatalog.total ? '' : 'hidden' })}
   </div>`;
     const uploadFeedback = `<div class="photo-upload-feedback" hidden>
@@ -529,11 +535,12 @@ export function createPhotos({
     <details id="photo-upload-errors" hidden><summary>View failed files</summary><ul></ul></details>
   </div>`;
     return `<section id="photo-library" aria-label="Manage photos">
-    <div class="photo-toolbar">${tools}<div class="photo-load-error alert" hidden>
+    <div class="photo-toolbar">
+      <h2 class="photo-empty" hidden>No photos yet</h2>
+      ${tools}<div class="photo-load-error alert" hidden>
       <p role="status">Some photos couldn’t load.</p>${button('Retry', 'photo-retry', { compact: true })}
     </div></div>${uploadFeedback}
     <div class="photo-grid" role="grid" aria-label="All photos"></div>
-    <div class="empty photo-empty" hidden><h2>No photos yet</h2></div>
   </section>`;
   }
 
@@ -610,6 +617,10 @@ export function createPhotos({
     }
   }
 
+  function isPhotoDropTarget(target: EventTarget | null): boolean {
+    return target instanceof Element && !!target.closest('#photo-library, [data-action="photo-upload"]');
+  }
+
   function canUploadPhotos(): boolean {
     return route().main === 'photos' && !modal.open && !photoSelection && !photoUpload?.busy;
   }
@@ -651,7 +662,7 @@ export function createPhotos({
     if (!feedback || !photoUpload) return;
     const { busy, total, added, duplicates, failed, reloadError } = photoUpload;
     const processed = added + duplicates + failed.length;
-    for (const control of workspace.querySelectorAll(
+    for (const control of document.querySelectorAll(
       '[data-action="photo-upload"], [data-action="photo-select"]',
     )) {
       control.setAttribute('aria-disabled', String(busy));

@@ -167,7 +167,9 @@ function openDashboard(initial: State) {
     $('#tools').innerHTML =
       main === 'frames' && data.frames.length
         ? button('Add frame', 'discover', { icon: 'plus', plain: true })
-        : '';
+        : main === 'photos'
+          ? photos.uploadButton()
+          : '';
     switch (main) {
       case 'frames':
         framesLink.setAttribute('href', preview ? '#frames/preview' : '#frames');
