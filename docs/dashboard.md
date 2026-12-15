@@ -1,0 +1,48 @@
+# Using Stillroom
+
+[Connect your first frame](../README.md#your-first-frame), then use the four dashboard views below. To share a view, copy the browser address. Links open saved data, not unsaved edits or deletion prompts.
+
+## Frames
+
+If **Add frame** doesn’t find your Canvas, keep the frame awake and choose **Add by IP**. Enter its private IPv4 address and check the device and orientation before registering it.
+
+**Current** shows the last photo the frame confirmed, or a previous gallery thumbnail if available before the first confirmation.
+
+Select the frame’s name for its last contact, battery, firmware and display history. A battery icon appears at 20% or less. Stillroom flags a wake that’s more than five minutes late.
+
+**Preview** shows the next crop for each frame. Switch between views without sending anything. Use **?** to see why Stillroom picked a photo, or open a current, upcoming or past photo to see its details.
+
+- **Show now** sends the preview to an awake frame’s gallery without moving its next wake. An accepted upload doesn’t confirm that the screen changed.
+- **Sync now** reads an awake frame’s status without changing its settings.
+- **Smart Enhance** lifts shadows and boosts color in darker photos. Turn it on when adding or editing a frame. It affects previews and photos sent to that frame, not the library, device settings or mobile app.
+
+## Photos
+
+Upload or drop JPEG, PNG, HEIC or HEIF files, up to 256 MiB and 64 megapixels each. Stillroom skips exact duplicates and starts analysis automatically. Groups and suggestions appear when analysis finishes.
+
+Photos are grouped by the camera’s capture date. **Unknown date** comes last. Open a photo to see its filename. Browse with the arrow keys, **Previous** and **Next**, or a horizontal swipe. Close the photo to return to your place in the gallery.
+
+- Select a numbered box to label a person or cat. Choose **Draw a region** if Stillroom missed someone. Select a name below the photo to open the subject, or **Edit** to change the label. Tap outside the boxes or use the eye button to hide or show them.
+- Open **Themes** to override automatic matches for that photo.
+- **Exclude from frames** takes a photo out of rotation without losing your reviews.
+- **Delete photo** removes Stillroom’s copies, labels and scores after confirmation. It doesn’t erase delivery history or copies sent to a frame’s gallery.
+- To delete several photos, choose **Select**, pick the photos, then choose **Delete**. Shift-click the last photo to select a range, even if the first is off screen.
+
+## Subjects
+
+Naming a group confirms all its appearances. Use **Split** first if someone doesn’t belong. Renaming a subject also updates calendar rules.
+
+- **Suggested merges:** **Merge** groups appearances without naming them. **Separate** remembers that they’re different. **Skip** leaves the decision for later. With several pairs, choose **Review all** to save multiple decisions together. Unmarked pairs stay undecided.
+- **Manual merges:** When you choose **Merge** for an unnamed person, **Likely matches** can show up to three candidates. You can still pick someone else.
+- **Single appearances:** Choose **Select**, pick the same person or cat in different photos, then choose **Assign name**. Review the portraits before entering a new name or choosing an existing one.
+- **Name suggestions:** Confirm a name in at least two different photos with a usable face or cat crop. Drawn boxes and excluded photos don’t count as examples. Open the subject to confirm or reject suggestions.
+
+Stillroom won’t ask you to name a person without a detected face. Body-only detections under **Other detections** can still help frame the photo. Existing confirmations remain editable. [Background people](../worker/README.md#what-the-models-do) don’t affect matching, calendar rules, cropping or variety.
+
+## Calendar
+
+In **Default schedule**, choose days and one or more local times, or hours and one start time. Hourly schedules continue across midnight. For example, every five hours from 21:15 continues at 02:15 and 07:15. Changes take effect when the frame checks in, without waking it early.
+
+Under **Themes**, edit the six starter themes or choose **Add theme** to describe your own. Under **Special dates**, choose **Add date** to set different photos or refresh times for one or more frames. An hourly override starts on the first day of the special date.
+
+The highest-priority date wins. If you choose both names and themes, a photo must match at least one of each. See [How Stillroom picks the next photo](photo-selection.md) for examples and details on rotation across frames.
