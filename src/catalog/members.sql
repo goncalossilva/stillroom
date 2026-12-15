@@ -1,4 +1,4 @@
-WITH appearances AS (
+WITH detections AS (
     SELECT r.id, r.kind, r.photo_id, r.x, r.y, r.w, r.h, r.cluster_id,
            r.background, NOT r.background AND r.embedding IS NOT NULL AS recognizable,
            r.model='manual' AS manual,
@@ -30,8 +30,13 @@ WITH appearances AS (
     LEFT JOIN labels l ON l.region_id=r.id
     LEFT JOIN rejections j ON j.region_id=r.id AND j.name=r.suggested_name
     WHERE p.available
+), appearances AS (
+    -- Body geometry can help frame a photo, but is not a request to identify someone.
+    -- Keep deliberate confirmations editable until the user removes the label.
+    SELECT *, NOT background AND (NOT body_only OR label IS NOT NULL) AS labelable
+    FROM detections
 ), members AS (
     SELECT *, kind || ':' || coalesce('name:' || lower(coalesce(label,suggestion)),
                                       cluster_id, 'single:' || id) AS subject
-    FROM appearances WHERE NOT background
+    FROM appearances WHERE labelable
 )

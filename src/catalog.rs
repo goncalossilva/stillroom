@@ -474,7 +474,7 @@ fn read_photo(c: &Connection, row: &Row<'_>) -> rusqlite::Result<Value> {
 
 fn read_regions(c: &Connection, photo_id: &str) -> rusqlite::Result<Vec<Value>> {
     let mut statement = c.prepare_cached(&format!(
-        "{} SELECT id,kind,x,y,w,h,label,suggestion,manual,recognizable,body_only,background
+        "{} SELECT id,kind,x,y,w,h,label,suggestion,manual,recognizable,body_only,background,labelable
          FROM appearances WHERE photo_id=? ORDER BY y,x,id",
         subjects::MEMBERS
     ))?;
@@ -491,6 +491,7 @@ fn read_regions(c: &Connection, photo_id: &str) -> rusqlite::Result<Vec<Value>> 
                 "recognizable": row.get::<_, bool>(9)?,
                 "body_only": row.get::<_, bool>(10)?,
                 "background": row.get::<_, bool>(11)?,
+                "labelable": row.get::<_, bool>(12)?,
             }))
         })?
         .collect()
@@ -645,7 +646,10 @@ fn region_id<'a>(c: &Connection, input: &'a Value) -> Result<&'a str, String> {
     let id = text(input, "region_id", ID_LIMIT)?;
     if !exists(
         c,
-        "SELECT EXISTS(SELECT 1 FROM classified_regions WHERE id=?1 AND NOT background)",
+        &format!(
+            "{} SELECT EXISTS(SELECT 1 FROM members WHERE id=?1)",
+            subjects::MEMBERS
+        ),
         id,
     )? {
         return Err("This region is no longer available for labeling.".into());
@@ -869,6 +873,39 @@ mod tests {
             let label = json!({"op":"label", "region_id":id, "name":id});
             assert_eq!(mutate(&c, &label).is_err(), background);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_body_without_a_face_does_not_prompt_for_a_name() -> TestResult {
+        let c = db()?;
+        insert_photo(&c, "crowd", true)?;
+        c.execute_batch(
+            "INSERT INTO regions(id,photo_id,kind,x,y,w,h,model) VALUES
+             ('walker','crowd','person',0,0,.4,.9,'yolox22-person:v3'),
+             ('known','crowd','person',.4,0,.4,.7,'yolox22-person:v2'),
+             ('face','crowd','person',.8,.1,.15,.2,'yunet23:v3');
+             INSERT INTO labels VALUES('known','Fern');",
+        )?;
+        let regions = read_regions(&c, "crowd")?;
+        assert_eq!(regions[0]["background"], false);
+        assert_eq!(regions[0]["labelable"], false);
+        assert_eq!(regions[1]["labelable"], true);
+        assert_eq!(regions[2]["labelable"], true); // A face can be visible without an embedding.
+        assert!(subjects::detail(&c, "walker").is_err());
+        let label = json!({"op":"label", "region_id":"walker", "name":"Rose"});
+        assert!(mutate(&c, &label).is_err());
+        assert_eq!(
+            subjects::detail(&c, "known")?["members"][0]["body_only"],
+            true
+        );
+        mutate(&c, &json!({"op":"unlabel", "region_id":"known"}))?;
+        assert!(subjects::detail(&c, "known").is_err());
+        c.execute(
+            "UPDATE regions SET model='yunet23:v3' WHERE id='walker'",
+            [],
+        )?;
+        mutate(&c, &label)?;
         Ok(())
     }
 

@@ -579,6 +579,7 @@ async function confirmMerge(source, group, target, edit) {
 function splitSubject(members, edit) {
   linkDialog('split');
   dialog('Split subject', `<form class="stack"><p>Select the appearances that belong together in a new, unnamed subject.</p>
+    ${members.some(item => item.body_only) ? '<p class="help">If you split off an appearance without a detected face, its label is removed and it leaves Subjects.</p>' : ''}
     <div class="split-grid">${members.map((item, i) => `<label>${portraitImage(item)}<input type="checkbox" name="region" value="${html(item.id)}" aria-label="Select appearance ${i + 1}"></label>`).join('')}</div>
     ${formEnd('Split off')}</form>`, true);
   const form = $('.dialog-body form', modal);
@@ -591,7 +592,10 @@ function splitSubject(members, edit) {
   submit.disabled = true;
   bindForm(form, () => {
     const ids = values(form, 'region');
-    return edit('split', { ids }, 'New subject created.', ids[0]);
+    const selected = new Set(ids);
+    const next = members.find(item => selected.has(item.id) && !item.body_only);
+    if (next) return edit('split', { ids }, 'New subject created.', next.id);
+    return edit('split', { ids }, 'Removed from Subjects.', members.find(item => !selected.has(item.id)).id);
   });
 }
 

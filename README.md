@@ -52,7 +52,7 @@ In **Subjects**, review possible matches between unnamed groups. When available,
 
 In a photo, click a numbered box to label or rename that person or cat. Click outside the boxes to hide them, then click the photo again to bring them back. The eye button does the same.
 
-Small, distant people stay visible under **Background** in the photo. They can’t be named there and don’t affect matches, calendar rules, cropping or variety. On upgrade, Stillroom removes existing labels from [detections classified as background](worker/README.md#what-the-models-do). Cats and boxes you draw yourself are unaffected.
+Stillroom only asks you to name a detected person when it finds a face. Body-only detections stay under **Other detections** in the photo and can still help frame it. Existing confirmations remain editable. Small, distant people are marked as background and don’t affect matches, calendar rules, cropping or variety. On upgrade, Stillroom removes existing labels from [detections classified as background](worker/README.md#what-the-models-do). Cats and boxes you draw yourself are unaffected.
 
 When you open an unnamed person and choose **Merge**, **Likely matches** shows up to three candidates first, including named people when there’s enough evidence. You can still pick someone else. Naming a group confirms all its appearances. Renaming a subject also updates calendar rules.
 

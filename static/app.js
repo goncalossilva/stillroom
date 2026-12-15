@@ -630,7 +630,7 @@ function renderPhotoTile(photo, index) {
   const number = index + 1;
   const title = html(photoTitle(photo, `Photo ${number}`));
   const id = html(photo.id);
-  const labels = photo.regions.filter(region => !region.background && region.label).length;
+  const labels = photo.regions.filter(region => region.labelable && region.label).length;
   const themes = photo.themes.filter(theme => theme.enabled).length;
   const state = photo.excluded ? 'Excluded' : '';
   const counts = state || `${labels ? icon('person') + labels : ''}${themes ? icon('tag') + themes : ''}`;
@@ -1094,8 +1094,9 @@ async function readPhoto(id) {
 
 function openPhoto(photo, { focusAction, focusId, backgroundId } = {}) {
   linkDialog(backgroundId == null ? { photo: photo.id } : { photo: photo.id, region: backgroundId });
-  const regions = (photo.regions || []).filter(region => !region.background);
-  const background = (photo.regions || []).filter(region => region.background);
+  const regions = (photo.regions || []).filter(region => region.labelable);
+  const background = (photo.regions || []).filter(region => !region.labelable);
+  const hasBodies = background.some(region => region.body_only);
   const samePhoto = activePhoto?.id === photo.id && backgroundId == null;
   const backgroundOpen = backgroundId != null || (samePhoto && $('.background-regions', modal)?.open);
   const boxesHidden = samePhoto && $('.region-board', modal)?.classList.contains('boxes-hidden');
@@ -1108,11 +1109,11 @@ function openPhoto(photo, { focusAction, focusId, backgroundId } = {}) {
     <div class="region-stage"><div class="region-board"><img src="${thumbUrl(photo.id)}" alt="Photo being annotated"></div></div>
     <p class="alert image-unavailable" role="status" hidden>The photo preview is unavailable. Existing labels and themes can still be edited.</p>
     ${background.length ? `<details class="background-regions"${backgroundOpen ? ' open' : ''}>
-      <summary>Background (${background.length})</summary>
-      <p class="help">These people are too small to count as subjects and can’t be named.</p>
+      <summary>${hasBodies ? 'Other detections' : 'Background'} (${background.length})</summary>
+      <p class="help">${hasBodies ? 'No face was detected or the person is too small to label.' : 'These people are too small to count as subjects and can’t be named.'}</p>
     </details>` : ''}
     <section><div class="section-head"><h3>People & cats</h3>${button('Draw a region', 'region-draw', { id: photo.id, plain: true, icon: 'plus' })}</div>
-    ${regions.length ? `<ol class="item-list">${regions.map((region, i) => renderRegion(region, i, photo.excluded)).join('')}</ol>` : `<p class="help">No ${background.length ? 'foreground ' : ''}regions have been labeled or detected yet.</p>`}</section>
+    ${regions.length ? `<ol class="item-list">${regions.map((region, i) => renderRegion(region, i, photo.excluded)).join('')}</ol>` : '<p class="help">No people or cats to label.</p>'}</section>
     <section><div class="section-head"><h3>Themes</h3></div>
     ${themes.length ? `<ul class="item-list">${themes.map(theme => {
       const assignment = assignedThemes.find(item => item.name === theme.name);
@@ -1179,7 +1180,7 @@ function photoError(error) {
 }
 
 function regionEditor(photo, region) {
-  if (region?.background) return openPhoto(photo, { backgroundId: region.id });
+  if (region && !region.labelable) return openPhoto(photo, { backgroundId: region.id });
   linkDialog({ photo: photo.id, region: region?.id ?? 'new' });
   activePhoto = photo;
   if (region) {
@@ -1253,9 +1254,9 @@ function drawExistingRegions(board, regions, backgroundId) {
   regions.forEach((region, i) => {
     const coords = normalizedRegion(region);
     if (!coords) return;
-    const box = document.createElement(region.background ? 'span' : 'button');
+    const box = document.createElement(region.labelable ? 'button' : 'span');
     box.className = 'region-box';
-    if (region.background) {
+    if (!region.labelable) {
       box.classList.add('background');
       box.setAttribute('aria-hidden', 'true');
       if (region.id === backgroundId) box.classList.add('linked');
@@ -1704,7 +1705,7 @@ function save(op, fields, success, { close, photoId, themeFocus, focusAction, fo
 function regionData(id) {
   const photo = modal.open ? activePhoto : undefined;
   const region = itemById(photo?.regions || [], id);
-  return { photo, region: region?.background ? undefined : region };
+  return { photo, region: region?.labelable ? region : undefined };
 }
 
 function replacementControl(trigger) {
@@ -1765,8 +1766,9 @@ function dispatch(control) {
     case 'region-unlabel': {
       const { photo: owner, region } = regionData(id);
       if (!region || (!region.label && !region.manual)) return;
+      const disappears = region.manual || region.body_only;
       return run(control, () => save('unlabel', { region_id: id }, region.manual ? 'Region removed.' : 'Name removed from region.', {
-        photoId: owner.id, focusAction: region.manual ? 'region-draw' : 'region-label', focusId: region.manual ? owner.id : id,
+        photoId: owner.id, focusAction: disappears ? 'region-draw' : 'region-label', focusId: disappears ? owner.id : id,
       }), photoError);
     }
     case 'suggestion-confirm':

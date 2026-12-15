@@ -42,8 +42,11 @@ impl PortraitCache {
         // Recheck the saved geometry and availability even for cache hits. Classification
         // can also change when the worker saves another region on the same photo.
         let (source, crop) = connect(db)?.query_row(
-            "SELECT p.source,r.x,r.y,r.w,r.h FROM classified_regions r
-             JOIN photos p ON p.id=r.photo_id WHERE r.id=? AND p.available AND NOT r.background",
+            &format!(
+                "{} SELECT p.source,r.x,r.y,r.w,r.h FROM members r
+             JOIN photos p ON p.id=r.photo_id WHERE r.id=?",
+                crate::catalog::subjects::MEMBERS
+            ),
             [id],
             |r| {
                 Ok((
@@ -141,6 +144,17 @@ mod tests {
         assert!(cache.get(&db, "face").is_err(), "now a background face");
         c.execute("DELETE FROM regions WHERE id='nearby'", [])?;
         assert_eq!(cache.get(&db, "face")?, right);
+
+        c.execute(
+            "UPDATE regions SET model='yolox22-person:v3',w=.5,h=.6,x=0 WHERE id='face'",
+            [],
+        )?;
+        assert!(cache.get(&db, "face").is_err(), "body without a face");
+        c.execute("INSERT INTO labels VALUES ('face','Rose')", [])?;
+        cache.get(&db, "face")?;
+        c.execute("DELETE FROM labels", [])?;
+        assert!(cache.get(&db, "face").is_err(), "no longer confirmed");
+        c.execute("UPDATE regions SET model='yunet:test'", [])?;
 
         c.execute("UPDATE photos SET source=?", [outside])?;
         assert!(cache.get(&db, "face").is_err(), "outside sources directory");

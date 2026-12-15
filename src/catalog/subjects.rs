@@ -14,7 +14,7 @@ pub use review::recommendations;
 
 // A named subject is still defined by confirmed labels. Unnamed groups and suggestions
 // are a review aid only; neither is an input to the frame planner.
-pub(super) const MEMBERS: &str = include_str!("members.sql");
+pub(crate) const MEMBERS: &str = include_str!("members.sql");
 pub const CHANGED: &str = "This group changed. Review it again before saving.";
 // Check the cached size too: an individual photo edit can shrink a group between passes.
 const MATCH_PAIR: &str = "CASE WHEN count(pair) FILTER (
@@ -31,7 +31,7 @@ pub fn list(c: &Connection) -> Result<Value, String> {
                count(*) FILTER (WHERE suggestion IS NULL), count(suggestion),
                count(DISTINCT photo_id) FILTER (WHERE label IS NOT NULL AND recognizable AND NOT excluded),
                max(CASE WHEN suggestion IS NULL THEN recognizable + w*h ELSE -1 END) AS quality,
-               {MATCH_PAIR}, captured_at
+               {MATCH_PAIR}, captured_at, body_only
         FROM members LEFT JOIN subject_matches ON region_id=id
         GROUP BY subject HAVING count(*) > count(suggestion)
         ORDER BY label IS NULL, photos DESC, label COLLATE NOCASE, quality DESC, subject");
@@ -52,7 +52,8 @@ pub fn detail(c: &Connection, id: &str) -> Result<Value, String> {
     let sql = format!(
         "{MEMBERS}
         SELECT id,photo_id,x,y,w,h,recognizable,excluded,subject,suggestion IS NOT NULL,captured_at,
-               kind='person' AND label IS NULL AND suggestion IS NULL AND recognizable AND NOT excluded
+               kind='person' AND label IS NULL AND suggestion IS NULL AND recognizable AND NOT excluded,
+               body_only
         FROM members WHERE subject=(SELECT subject FROM members WHERE id=?1)
         ORDER BY captured_at DESC,photo_id,id"
     );
@@ -91,6 +92,7 @@ fn appearance(row: &Row<'_>) -> rusqlite::Result<Value> {
         "x": row.get::<_, f64>(2)?, "y": row.get::<_, f64>(3)?,
         "w": row.get::<_, f64>(4)?, "h": row.get::<_, f64>(5)?,
         "recognizable": row.get::<_, bool>(6)?, "excluded": row.get::<_, bool>(7)?,
+        "body_only": row.get::<_, bool>("body_only")?,
         "captured_at": row.get::<_, Option<String>>("captured_at")?
     }))
 }
