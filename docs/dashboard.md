@@ -18,7 +18,7 @@ Select the frame’s name for its last contact, battery, firmware and [display h
 
 ## Photos
 
-Upload or drop JPEG, PNG, HEIC or HEIF files, up to 256 MiB and 64 megapixels each. Stillroom skips exact duplicates and starts analysis automatically. Groups and suggestions appear when analysis finishes.
+Upload or drop JPEG, PNG, HEIC or HEIF files, up to 256 MiB and 64 megapixels each. Stillroom skips exact duplicates and starts [photo analysis](photo-analysis.md) automatically. Groups and suggestions appear when analysis finishes.
 
 Photos are grouped by the camera’s capture date. **Unknown date** comes last. Open a photo to see its filename. Browse with the arrow keys, **Previous** and **Next**, or a horizontal swipe. Close the photo to return to your place in the gallery.
 
@@ -37,7 +37,7 @@ Naming a group confirms all its appearances. Use **Split** first if someone does
 - **Single appearances:** Choose **Select**, pick the same person or cat in different photos, then choose **Assign name**. Review the portraits before entering a new name or choosing an existing one.
 - **Name suggestions:** Confirm a name in at least two different photos with a usable face or cat crop. Drawn boxes and excluded photos don’t count as examples. Open the subject to confirm or reject suggestions.
 
-Stillroom won’t ask you to name a person without a detected face. Body-only detections under **Other detections** can still help frame the photo. Existing confirmations remain editable. [Background people](../worker/README.md#what-the-models-do) don’t affect matching, calendar rules, cropping or variety.
+Stillroom won’t ask you to name a person without a detected face. Body-only detections under **Other detections** can still help frame the photo. Existing confirmations remain editable. [Background people](photo-analysis.md#background-people) don’t affect matching, calendar rules, cropping or variety.
 
 ## Calendar
 

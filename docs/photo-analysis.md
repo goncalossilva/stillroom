@@ -1,0 +1,54 @@
+# How Stillroom analyzes photos
+
+A photo can qualify for a birthday even if Stillroom can’t recognize the person in it. **Names count when you confirm them.** Themes work differently: an automatic match counts unless you override it.
+
+## What the boxes mean
+
+Each box marks one *appearance* of a person or cat in a photo. Finding a subject and recognizing it in another photo are separate tasks.
+
+For people, Stillroom lines up the eyes, nose and mouth before comparing faces. It retries difficult shots at different sizes and angles. For cats, it compares the visible body, not just the face. A close-up can make a good portrait without being useful for matching.
+
+You can label a numbered box even when Stillroom can’t use it for matching. If it missed someone, use **Draw a region**.
+
+### Background people
+
+A tiny face counts as background only if there’s a much larger face in the same photo. That keeps a row of equally small faces in a group shot. A small body without a detected face can also count as background.
+
+Background people don’t affect matching, Calendar rules, cropping or variety. This filter never applies to cats or boxes you draw.
+
+A prominent body without a detected face can still help frame the picture. Stillroom won’t ask you to name it, but you can edit an existing label.
+
+## Why isn’t there a name suggestion?
+
+Stillroom needs **two other photos** with the same confirmed name and usable face or cat crops. Excluded photos don’t count. Both examples must look similar to the new appearance, and a close match to a competing name can rule out a suggestion.
+
+Suppose you label a detected face in one photo and draw a box around the same person in another. Both photos count for their birthday, but only the first can help suggest their name. Stillroom doesn’t use hand-drawn boxes for matching.
+
+## How groups differ from names
+
+Stillroom groups close matches in [Subjects](dashboard.md#subjects) without naming them. It won’t automatically group two appearances from the same photo or undo a separation. Check the group before naming it: the name applies to every member. Use **Split** first if someone doesn’t belong.
+
+- **Suggested matches** appear under a name. **Confirm** adds that appearance to the subject. **Reject** rules out that name for that appearance.
+- **Suggested merges** ask whether two unnamed groups or singles belong together. Merging them doesn’t give them a name. **Separate** records a decision. **Skip** leaves it open.
+- **Likely matches** can appear when you choose **Merge** for an unnamed person. They’re a shortlist of up to three named or unnamed subjects. Merging into a named subject confirms that name for the group.
+
+## How themes match
+
+Describe what you’d see in the photo. “Candles on a cake, party hats and balloons” gives Stillroom more to compare than “a special day.” It compares the whole picture with each theme description, so a photo can match several themes or none. Renaming a theme doesn’t change the comparison. Editing its description does.
+
+In a photo’s **Themes** list, a checked theme marked **Suggested** already counts. Choose **Confirm** to keep it or uncheck it to rule it out. Either choice overrides future automatic matches for that photo. Checking it again saves a manual match rather than restoring automatic matching.
+
+## How a photo fits the frame
+
+Stillroom fills the screen without stretching the image. It slides the crop to keep as many faces whole as possible, giving extra weight to prominent and named subjects. If a lone cat won’t fit, Stillroom tries to keep its head in view. Check the crop in **Frames → Preview**. [Who’s visible in the crop](photo-selection.md#why-do-i-see-some-people-more-often) affects how Stillroom varies upcoming picks.
+
+**Smart Enhance** is optional per frame. It lifts shadows and boosts color in darker scenes. It doesn’t change what Stillroom recognizes, which photo it picks or the saved library image.
+
+## What stays on the server
+
+The worker analyzes photos locally on the CPU, without network access. Stillroom saves an upright JPEG and a thumbnail stripped of the original metadata. The catalog stores the filename, capture time when available, boxes, reviews and numeric descriptions of scenes, faces and cats for comparison. Keep [backups](../DEPLOYMENT.md#back-up-and-restore) private and save your originals separately.
+
+- **Exclude from frames** stops rotation, frame downloads and automatic subject matching for that photo. You can still edit it and restore it to rotation with your reviews intact.
+- **Delete photo** removes the photo’s images, labels and analysis. Stillroom warns if a file couldn’t be removed. [Delivery records](frame-delivery.md#from-preview-to-current) remain, including the photo’s content ID and the reason it was picked, which can mention a name or date. Deletion doesn’t erase copies on frames or in backups.
+
+For model choices, matching thresholds and indexing details, see the [worker guide](../worker/README.md).

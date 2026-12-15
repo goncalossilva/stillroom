@@ -31,7 +31,7 @@ Run `docker compose up -d`, then open that address.
 
 ## Guides
 
-[Using Stillroom](docs/dashboard.md) · [Photo selection](docs/photo-selection.md) · [Frame delivery](docs/frame-delivery.md)
+[Using Stillroom](docs/dashboard.md) · [Photo analysis](docs/photo-analysis.md) · [Photo selection](docs/photo-selection.md) · [Frame delivery](docs/frame-delivery.md)
 
 [Deployment and backups](DEPLOYMENT.md) · [Models and indexing](worker/README.md) · [Frame simulator](tests/frame_simulator/README.md)
 
