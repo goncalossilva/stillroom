@@ -661,11 +661,15 @@ export function createSubjects({
       return;
     }
     linkDialog('merge');
+    const title = `Merge ${group.name || subjectTitle(group).toLowerCase()} with…`;
     dialog(
-      `Merge ${group.name || 'subject'} with…`,
+      title,
       `<div class="subjects merge-picker">${formErrorMarkup()}${subjectGallery(others, true, detail.likely_matches)}</div>`,
       true,
     );
+    $('.dialog-head h2', modal).innerHTML =
+      `<span class="merge-source" aria-hidden="true">${portraitImage(group.cover)}</span>
+      <span class="merge-source-title" title="${html(title)}">${html(title)}</span>`;
     const picker = $('.merge-picker', modal);
     if (linkedTarget) formError(picker, 'This match is no longer available.');
     picker.onclick = event => {

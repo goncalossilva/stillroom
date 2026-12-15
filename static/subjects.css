@@ -55,6 +55,14 @@
 .appearance input[type='checkbox'], .split-grid input[type='checkbox'] { position: absolute; left: .5rem; top: .5rem; cursor: pointer; width: 1.5rem; height: 1.5rem; accent-color: var(--ink); }
 .appearance:has(:checked) .photo-tile, .split-grid label:has(:checked) .portrait-crop { outline: 2px solid var(--ink); outline-offset: 2px; }
 .split-grid label { cursor: pointer; }
+/* Scroll the choices without losing the source portrait. */
+dialog[open]:has(.merge-picker) { display: flex; flex-direction: column; }
+dialog:has(.merge-picker) .dialog-head { position: static; flex: none; }
+.dialog-body:has(.merge-picker) { overflow-y: auto; scroll-padding-block: .5rem; }
+.dialog-head h2:has(.merge-source) { display: flex; align-items: center; gap: .75rem; min-width: 0; }
+.merge-source { flex: 0 0 3rem; }
+.merge-source .portrait-crop { border-radius: 50%; }
+.merge-source-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .merge-pair { display: flex; align-items: center; gap: 1rem; justify-content: center; }
 .merge-pair .portrait-crop { max-width: 7.5rem; }
 .merge-review { grid-template-columns: repeat(auto-fill, minmax(min(100%, 7rem), 1fr)); gap: .5rem; }
