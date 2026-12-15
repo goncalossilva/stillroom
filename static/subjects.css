@@ -28,6 +28,7 @@
 .portrait-crop img.loaded { opacity: 1; }
 .portrait-unavailable { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); }
 .subject .portrait-crop { width: 82%; max-width: 134px; border-radius: 50%; margin-bottom: .7rem; }
+.subject .portrait-crop:only-child { margin-bottom: 0; }
 .subject:hover .portrait-crop { outline: 1px solid var(--accent); outline-offset: 3px; }
 .recommended-merge, .recommended-pair { display: flex; flex-wrap: wrap; align-items: center; gap: .85rem 1.5rem; }
 .recommended-merge { justify-content: center; padding: .75rem 0 0; column-gap: 3.5rem; }

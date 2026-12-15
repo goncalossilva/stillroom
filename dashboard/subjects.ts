@@ -823,25 +823,28 @@ function subjectGallery(groups: Group[], picking = false, matches: string[] = []
     return group ? [group] : [];
   });
   const rest = groups.filter(g => !likely.includes(g));
-  const sections: [title: string, items: Group[], collapsible?: boolean][] = [
+  const sections: [title: string, items: Group[], singles?: boolean][] = [
     ['Likely matches', likely],
     ['Named', rest.filter(g => g.name)],
     ['Unidentified', rest.filter(g => !g.name && g.count > 1)],
     ['Single appearances', rest.filter(g => !g.name && g.count === 1), true],
   ];
   return sections
-    .map(([title, items, collapsible]) => {
+    .map(([title, items, singles]) => {
       if (!items.length) return '';
       const grid = `<div class="subject-grid">${items
-        .map(group => {
-          const portrait = `${portraitImage(group.cover)}<span>${html(group.name || kindLabel(group.kind))}</span>
+        .map((group, index) => {
+          const label = singles ? ` aria-label="${kindLabel(group.kind)} ${index + 1}"` : '';
+          const portrait = singles
+            ? portraitImage(group.cover)
+            : `${portraitImage(group.cover)}<span>${html(group.name || kindLabel(group.kind))}</span>
         <span class="help">${photoCount(group.photos)}</span>${group.suggestions && !picking ? `<span class="review-count">${group.suggestions} to review</span>` : ''}`;
           return picking
-            ? `<button type="button" class="subject" data-merge="${html(group.cover.id)}">${portrait}</button>`
-            : `<a class="subject" href="${subjectUrl(group.cover.id)}">${portrait}</a>`;
+            ? `<button type="button" class="subject" data-merge="${html(group.cover.id)}"${label}>${portrait}</button>`
+            : `<a class="subject" href="${subjectUrl(group.cover.id)}"${label}>${portrait}</a>`;
         })
         .join('')}</div>`;
-      if (!collapsible) return `<section><h2>${title}</h2>${grid}</section>`;
+      if (!singles) return `<section><h2>${title}</h2>${grid}</section>`;
       const actions = picking
         ? ''
         : `<div class="section-actions">${button('Select', 'singles-select', { plain: true })}</div>`;
