@@ -34,6 +34,7 @@ pub(crate) fn crop_subject(row: &Row<'_>) -> rusqlite::Result<crate::device::Cro
 }
 
 pub const PHOTO_NOT_FOUND: &str = "Photo not found";
+pub const RULE_CHANGED: &str = "This special date changed. Reopen it to review the latest version.";
 const PAGE_SIZE: i64 = 48;
 const NAME_LIMIT: usize = 120;
 const ID_LIMIT: usize = 255;
@@ -128,8 +129,7 @@ pub fn library(c: &Connection, offset: usize) -> Result<Value, String> {
     )?;
     let rules = rows(
         c,
-        "SELECT id, title, kind, start, end, frame_ids, names, themes, priority, cadence, times, cadence_unit
-         FROM rules ORDER BY priority DESC, id",
+        &format!("{RULES} ORDER BY priority DESC, id"),
         [],
         read_rule,
     )?;
@@ -267,8 +267,26 @@ fn save_theme(c: &Connection, input: &Value) -> Result<(), String> {
     Ok(())
 }
 
+const RULES: &str = "SELECT id, title, kind, start, end, frame_ids, names, themes, priority,
+                     cadence, times, cadence_unit FROM rules";
+
+fn check_rule(c: &Connection, id: i64, previous: &Value) -> Result<(), String> {
+    // Subject and theme renames can rewrite filters while the editor is open.
+    let current = c
+        .query_row(&format!("{RULES} WHERE id=?"), [id], read_rule)
+        .optional()
+        .map_err(db_error)?;
+    if current.as_ref() != Some(previous) {
+        return Err(RULE_CHANGED.into());
+    }
+    Ok(())
+}
+
 fn save_rule(c: &Connection, input: &Value) -> Result<(), String> {
     let id = optional_integer(input, "id", 1, i64::MAX)?;
+    if let Some(id) = id {
+        check_rule(c, id, &input["previous"])?;
+    }
     let title = text(input, "title", NAME_LIMIT)?;
     let kind = text(input, "kind", 8)?;
     let start = optional_text(input, "start", 10)?;
@@ -313,6 +331,7 @@ fn save_rule(c: &Connection, input: &Value) -> Result<(), String> {
 
 fn delete_rule(c: &Connection, input: &Value) -> Result<(), String> {
     let id = integer(input, "id", 1, i64::MAX)?;
+    check_rule(c, id, &input["previous"])?;
     require_change(c.execute("DELETE FROM rules WHERE id = ?1", [id]), "Rule")
 }
 
@@ -852,6 +871,7 @@ mod tests {
         assert_eq!(saved["names"], json!(["Mittens"]));
         let id = saved["id"].as_i64().ok_or("expected integer rule ID")?;
         rule["id"] = json!(id);
+        rule["previous"] = saved;
         rule["kind"] = json!("easter");
         assert!(mutate(&c, &rule).is_err());
         rule["start"] = Value::Null;
@@ -867,7 +887,9 @@ mod tests {
         assert_eq!(updated["cadence_unit"], "hours");
         assert_eq!(updated["cadence"], 3);
         assert!(updated["start"].is_null());
-        let delete = json!({"op":"rule_delete", "id":id});
+        rule["title"] = json!("Stale edit");
+        assert_eq!(mutate(&c, &rule), Err(RULE_CHANGED.into()));
+        let delete = json!({"op":"rule_delete", "id":id, "previous":updated});
         mutate(&c, &delete)?;
         assert_eq!(library(&c, 0)?["rules"], json!([]));
         assert!(mutate(&c, &delete).is_err());

@@ -194,7 +194,7 @@ export function createCalendar({ state, save }: { state: () => State; save: Save
       return save(
         {
           op: 'rule_save',
-          ...(rule && { id: rule.id }),
+          ...(rule && { id: rule.id, previous: rule }),
           title: value(form, 'title'),
           kind: selectedKind,
           start,
@@ -217,7 +217,7 @@ export function createCalendar({ state, save }: { state: () => State; save: Save
       `<form class="stack"><p>“${html(rule.title)}” will no longer affect your frames. Your photos and themes are not changed.</p>${formErrorMarkup()}<div class="form-footer">${button('Keep rule', 'rule-edit', { id: rule.id })}<button type="submit" class="button danger">Delete rule</button></div></form>`,
     );
     bindForm(required('.dialog-body form', HTMLFormElement, modal), () =>
-      save({ op: 'rule_delete', id: rule.id }, 'Special date deleted.', { close: true }),
+      save({ op: 'rule_delete', id: rule.id, previous: rule }, 'Special date deleted.', { close: true }),
     );
   }
 }

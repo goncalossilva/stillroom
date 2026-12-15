@@ -14,6 +14,7 @@ import {
   type DateKind,
   type Kind,
   type Orientation,
+  type Rule,
   type Settings,
   type Unit,
 } from './contracts.js';
@@ -40,10 +41,11 @@ export type Action =
   | ({ op: 'region_add'; photo_id: string; kind: Kind; name: string } & Crop)
   | ({ op: 'settings' } & Settings)
   | { op: 'theme_save'; id?: number; name: string; description: string }
-  | { op: 'rule_delete'; id: number }
+  | { op: 'rule_delete'; id: number; previous: Rule }
   | {
       op: 'rule_save';
       id?: number;
+      previous?: Rule;
       title: string;
       kind: DateKind;
       start: string | null;

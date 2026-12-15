@@ -314,7 +314,7 @@ async fn action(axum::Json(command): axum::Json<Value>) -> laravel::Result<Respo
             }
             Json(data).into_response()
         }
-        Err(message) if message == engine::PREVIEW_CHANGED => {
+        Err(message) if message == engine::PREVIEW_CHANGED || message == catalog::RULE_CHANGED => {
             failure(StatusCode::CONFLICT, &message)
         }
         Err(message) => failure(StatusCode::UNPROCESSABLE_ENTITY, &message),
