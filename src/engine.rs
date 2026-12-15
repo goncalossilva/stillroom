@@ -82,10 +82,6 @@ pub fn action(path: &Path, origin: &str, input: &Value) -> Result<Value> {
     }
     transact(path, |tx| {
         catalog::mutate(tx, input)?;
-        // Editing a frame doesn't change which photo was picked.
-        if input["op"] != "frame_update" {
-            tx.execute("DELETE FROM plans", [])?;
-        }
         Ok(json!({"ok":true}))
     })
     .map_err(message)

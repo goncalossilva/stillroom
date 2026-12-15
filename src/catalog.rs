@@ -41,7 +41,7 @@ const ID_LIMIT: usize = 255;
 pub fn mutate(c: &Connection, input: &Value) -> Result<(), String> {
     match text(input, "op", 30)? {
         "settings" => save_settings(c, input),
-        "frame_update" => update_frame(c, input),
+        "frame_update" => return update_frame(c, input),
         "theme_save" => save_theme(c, input),
         "rule_save" => save_rule(c, input),
         "rule_delete" => delete_rule(c, input),
@@ -52,7 +52,13 @@ pub fn mutate(c: &Connection, input: &Value) -> Result<(), String> {
         "exclude" => exclude(c, input),
         "photo_theme" => set_photo_theme(c, input),
         _ => Err("Unknown catalog operation".into()),
-    }
+    }?;
+    // Notify open dashboards immediately. Only some edits get a later worker pass.
+    c.execute_batch(
+        "DELETE FROM plans;
+         UPDATE config SET library_revision=library_revision+1;",
+    )
+    .map_err(db_error)
 }
 
 const PHOTO_COLUMNS: &str =

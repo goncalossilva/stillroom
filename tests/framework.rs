@@ -304,6 +304,7 @@ fn lan_dashboard_works_without_a_session_and_shares_the_worker_catalog() -> Test
         200
     );
     assert_eq!(count()?, 1, "startup and theme edits must coalesce");
+    let edited: i64 = db.query_row("SELECT library_revision FROM config", [], |r| r.get(0))?;
 
     // Exercise the real subprocess boundary without installing models. First fail, then let
     // a fresh official worker reclaim the delayed job and acknowledge it successfully.
@@ -349,10 +350,19 @@ fn lan_dashboard_works_without_a_session_and_shares_the_worker_catalog() -> Test
     assert_eq!(lines.next().transpose()?.as_deref(), Some("event: update"));
     let payload = lines.next().ok_or("missing update")??;
     let update: serde_json::Value = serde_json::from_str(payload.trim_start_matches("data: "))?;
-    assert_eq!(update["library"], 1);
+    assert_eq!(update["library"], edited + 1);
     assert!(update["pending"].is_null());
     verify_theme_dispatch(&agent, &backend, &db)?;
     verify_image_origin(&agent, &backend, &db)?;
+
+    // A drawn label can contradict a name suggestion computed by an active pass.
+    db.execute("UPDATE jobs SET reserved_at=created_at", [])?;
+    let active = count()?;
+    let region = json!({"op":"region_add", "photo_id":"one", "kind":"person", "name":"Ana",
+                        "x":0.1, "y":0.1, "w":0.5, "h":0.5});
+    let response = action().header("origin", ORIGIN).send_json(region)?;
+    assert_eq!(response.status(), 200);
+    assert_eq!(count()?, active + 1);
     Ok(())
 }
 

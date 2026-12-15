@@ -271,7 +271,14 @@ async fn action(axum::Json(command): axum::Json<Value>) -> laravel::Result<Respo
     let refresh = matches!(
         op,
         Some(
-            "theme_save" | "photo_delete" | "label" | "unlabel" | "confirm" | "reject" | "exclude"
+            "theme_save"
+                | "photo_delete"
+                | "region_add"
+                | "label"
+                | "unlabel"
+                | "confirm"
+                | "reject"
+                | "exclude"
         )
     );
     // A blocking task outlives a timed-out request. Never queue an immediate
