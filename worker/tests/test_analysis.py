@@ -374,6 +374,7 @@ class ConcurrentEditsTest(unittest.TestCase):
                 "UPDATE photos SET model=?,embedding=?",
                 (self.analysis.version, self.vector.tobytes()),
             )
+            self.db.execute("UPDATE photos SET excluded=1 WHERE id='b'")
             self.db.execute("""INSERT INTO regions(id,photo_id,kind,x,y,w,h,model) VALUES
                 ('worker:face','b','person',0,0,.2,.3,'yunet23:v3'),
                 ('known','c','cat',.1,.2,.4,.5,'manual')""")
@@ -382,6 +383,10 @@ class ConcurrentEditsTest(unittest.TestCase):
         cats = [Region("cat", (x, 0.1, 0.3, 0.4), CAT_MODEL) for x in (0.1, 0.6)]
         self.analysis.regions.side_effect = [[], InterruptedError, cats]
         with patch("worker.index.Analyzer", return_value=self.analysis), patch("builtins.print"):
+            run(self.data)
+            self.analysis.regions.assert_called_once()  # Only a is included and lacks a cat.
+            with self.writer:
+                self.writer.execute("UPDATE photos SET excluded=0 WHERE id='b'")
             with self.assertRaises(InterruptedError):
                 run(self.data)
             run(self.data)

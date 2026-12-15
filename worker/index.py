@@ -38,7 +38,7 @@ ASCII_LOWER = str.maketrans(ascii_uppercase, ascii_lowercase)
 NAME_FLOORS = {PERSON_MODEL: 0.52, CAT_MODEL: 0.80}
 
 AUTOMATIC_CAT = "r.kind='cat' AND r.model=? AND r.id GLOB 'worker:*' AND r.w>0 AND r.h>0"
-CAT_RETRYABLE = """p.available AND NOT p.excluded AND p.model!=''
+CAT_RECOVERY_CANDIDATE = """p.available AND p.model!=''
     AND NOT EXISTS(SELECT 1 FROM regions WHERE photo_id=p.id AND kind='cat')"""
 
 LEGACY_FACE_MISSES = {
@@ -85,7 +85,10 @@ def worker_tables(db: sqlite3.Connection) -> None:
           prompt TEXT NOT NULL, model TEXT NOT NULL, embedding BLOB NOT NULL)
     """)
     # Snapshot existing photos before analyzing new uploads. Empty queues record completion.
-    snapshot_photos(db, "worker_cat_recovery", f"SELECT p.id FROM photos p WHERE {CAT_RETRYABLE}")
+    # Excluded photos stay in the snapshot until they are included again.
+    snapshot_photos(
+        db, "worker_cat_recovery", f"SELECT p.id FROM photos p WHERE {CAT_RECOVERY_CANDIDATE}"
+    )
     snapshot_photos(
         db,
         "worker_cat_cleanup",
@@ -143,7 +146,8 @@ def cleanup_photo_cats(db: sqlite3.Connection, pid: str) -> None:
 
 def recover_cats(db: sqlite3.Connection, analysis: Analyzer) -> None:
     pending = f"""SELECT q.photo_id,p.source FROM worker_cat_recovery q
-                  JOIN photos p ON p.id=q.photo_id WHERE {CAT_RETRYABLE}"""
+                  JOIN photos p ON p.id=q.photo_id
+                  WHERE {CAT_RECOVERY_CANDIDATE} AND NOT p.excluded"""
     last = ""
     while True:
         batch = db.execute(
