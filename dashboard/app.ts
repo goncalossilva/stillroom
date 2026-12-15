@@ -74,13 +74,13 @@ function openDashboard(initial: State) {
       if (route().main === 'calendar' && command.op !== 'settings') calendar.refreshCalendarLists(before);
       else render();
       if (modal.open && body?.isConnected) {
-        const { photoId, themeFocus, focusAction, focusId } = options;
+        const { photoId, themeFocus, focusAction } = options;
         if (options.close) modal.close();
         if (photoId != null) {
           try {
             const photo = itemById(data.photos, photoId) ?? (await getPhoto(photoId));
             if (modal.open && body.isConnected) {
-              photos.openPhoto(photo, { ...(focusAction && { focusAction }), ...(focusId && { focusId }) });
+              photos.openPhoto(photo, focusAction ? { focusAction } : {});
               if (themeFocus) {
                 for (const input of modal.querySelectorAll('input')) {
                   if (input.dataset['photoTheme'] === themeFocus) input.focus();

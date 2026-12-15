@@ -241,6 +241,9 @@ button.region-box:focus-visible { outline: 2px solid white; box-shadow: 0 0 0 6p
 .delete-thumb img { object-fit: contain; }
 .delete-preview figcaption:not(:empty) { margin-top: .5rem; }
 .photo-detail li { gap: 0 1rem; }
+.photo-detail ol li { flex-wrap: nowrap; padding-block: .4rem; }
+.photo-detail ol li:has(.actions) { flex-wrap: wrap; }
+.region-editor > .danger { justify-self: start; }
 .background-regions summary { width: fit-content; padding-block: .6rem; }
 
 /* Calendar and forms */

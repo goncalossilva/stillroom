@@ -65,7 +65,6 @@ export type Save = (
     photoId?: string;
     themeFocus?: string;
     focusAction?: string;
-    focusId?: string;
   },
 ) => Promise<void>;
 

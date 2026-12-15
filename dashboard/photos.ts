@@ -68,7 +68,7 @@ type Selection = {
   anchor?: number;
 };
 
-type OpenPhotoOptions = { focusAction?: string; focusId?: string; backgroundId?: string };
+type OpenPhotoOptions = { focusAction?: string; backgroundId?: string };
 type Box = [number, number, number, number];
 type Point = [number, number];
 
@@ -87,6 +87,9 @@ export function createPhotos({
   let photoGrid: PhotoGrid | undefined;
   let lastPosition: GridPosition | undefined;
   let activePhoto: Photo | undefined;
+  let editorReturn:
+    | { top: number; selector: string; backgroundOpen: boolean; boxesHidden: boolean }
+    | undefined;
   let photoSelection: Selection | undefined;
   let photoUpload: UploadBatch | undefined;
   let deletingPhotos = false;
@@ -143,6 +146,7 @@ export function createPhotos({
     deleting: () => deletingPhotos,
     closePhoto: () => {
       activePhoto = undefined;
+      editorReturn = undefined;
     },
     restoreFocus,
     openPhotoById,
@@ -260,11 +264,11 @@ export function createPhotos({
         return;
       }
       case 'region-draw':
-        if (photo) regionEditor(photo);
+        if (photo) regionEditor(photo, undefined, control);
         return;
       case 'region-label': {
         const found = regionData(id);
-        if (found) regionEditor(found.photo, found.region);
+        if (found) regionEditor(found.photo, found.region, control);
         return;
       }
       case 'region-unlabel': {
@@ -272,20 +276,16 @@ export function createPhotos({
         if (!found) return;
         const { photo: owner, region } = found;
         if (!region.label && !region.manual) return;
-        const disappears = region.manual || region.body_only;
+        const form = required('form.region-editor', HTMLFormElement, modal);
         void run(
           control,
           () =>
             save(
               { op: 'unlabel', region_id: region.id },
               region.manual ? 'Region removed.' : 'Name removed from region.',
-              {
-                photoId: owner.id,
-                focusAction: disappears ? 'region-draw' : 'region-label',
-                focusId: disappears ? owner.id : region.id,
-              },
+              { photoId: owner.id },
             ),
-          photoError,
+          error => formError(form, error.message),
         );
         return;
       }
@@ -367,17 +367,19 @@ export function createPhotos({
     }
   }
 
-  function openPhoto(photo: Photo, { focusAction, focusId, backgroundId }: OpenPhotoOptions = {}): void {
+  function openPhoto(photo: Photo, { focusAction, backgroundId }: OpenPhotoOptions = {}): void {
     linkDialog(backgroundId == null ? { photo: photo.id } : { photo: photo.id, region: backgroundId });
     const regions = photo.regions.filter(region => region.labelable);
     const background = photo.regions.filter(region => !region.labelable);
     const hasBodies = background.some(region => region.body_only);
     const samePhoto = activePhoto?.id === photo.id && backgroundId == null;
-    const previousBackground = find('.background-regions', modal);
+    const returning = samePhoto ? editorReturn : undefined;
+    editorReturn = undefined;
     const backgroundOpen =
       backgroundId != null ||
-      (samePhoto && previousBackground instanceof HTMLDetailsElement && previousBackground.open);
-    const boxesHidden = samePhoto && find('.region-board', modal)?.classList.contains('boxes-hidden');
+      returning?.backgroundOpen ||
+      (samePhoto && find('.background-regions[open]', modal));
+    const boxesHidden = returning?.boxesHidden ?? (samePhoto && find('.region-board.boxes-hidden', modal));
     activePhoto = photo;
     const { themes } = state();
     const title = photoTitle(photo, 'Photo details');
@@ -429,15 +431,11 @@ export function createPhotos({
     };
     image.addEventListener('error', broken, { once: true });
     if (image.complete && !image.naturalWidth) broken();
-    if (focusAction) {
-      const control = [...modal.querySelectorAll('[data-action]:not(.region-box)')].find(
-        candidate =>
-          candidate instanceof HTMLElement &&
-          candidate.dataset['action'] === focusAction &&
-          (focusId == null || candidate.dataset['id'] === focusId),
-      );
-      if (control instanceof HTMLElement) control.focus();
-    }
+    if (returning) {
+      const trigger = find(returning.selector, modal) ?? $('[data-action="region-draw"]', modal);
+      trigger.focus({ preventScroll: true });
+      modal.scrollTop = returning.top;
+    } else if (focusAction) find(`[data-action="${CSS.escape(focusAction)}"]`, modal)?.focus();
     for (const checkbox of modal.querySelectorAll('input[data-photo-theme]')) {
       if (!(checkbox instanceof HTMLInputElement)) continue;
       const name = checkbox.dataset['photoTheme'];
@@ -768,21 +766,18 @@ export function createPhotos({
   }
 
   function renderRegion(region: Region, index: number, excluded: boolean): string {
-    const { id, kind, label, suggested_name: suggestion, manual } = region;
-    let status = suggestion ? `Suggested: ${html(suggestion)}` : 'No label yet';
+    const { id, kind, label, suggested_name: suggestion } = region;
     if (label) {
       const examples = state().examples.find(e => e.kind === kind && sameName(e.name, label))?.count || 0;
       const hint = recognitionHint(region, excluded) || exampleHint(kind, examples);
-      status = `Confirmed · <a class="subject-link" href="${subjectUrl(id)}">View subject</a>${hint ? `<br>${hint}` : ''}`;
+      return `<li><div><h3>${index + 1}. <a class="subject-link" href="${subjectUrl(id)}">${html(label)}</a></h3>
+        ${hint ? `<p class="help">${hint}</p>` : ''}</div>
+        ${button('Edit', 'region-label', { id, plain: true, extra: `aria-label="Edit label for ${html(label)}"` })}</li>`;
     }
-    const remove = manual
-      ? `Remove region ${index + 1}`
-      : `Remove label ${html(label)} from region ${index + 1}`;
-    return `<li><div><h3>${index + 1}. ${html(kindLabel(kind))}${label ? ` · ${html(label)}` : ''}</h3>
-    <p class="help">${status}</p></div>
-    <div class="actions">${!label && suggestion ? button('Confirm', 'suggestion-confirm', { id, compact: true, primary: true }) + button('Reject', 'suggestion-reject', { id, plain: true }) : ''}
-    ${button(label ? 'Rename' : 'Label', 'region-label', { id, plain: true })}
-    ${manual || label ? button(manual ? 'Remove region' : 'Remove label', 'region-unlabel', { id, plain: true, extra: `aria-label="${remove}"` }) : ''}</div></li>`;
+    return `<li><div><h3>${index + 1}. ${kindLabel(kind)}</h3>
+    <p class="help">${suggestion ? `Suggested: ${html(suggestion)}` : 'No label yet'}</p></div>
+    <div class="actions">${suggestion ? button('Confirm', 'suggestion-confirm', { id, compact: true, primary: true }) + button('Reject', 'suggestion-reject', { id, plain: true }) : ''}
+    ${button('Label', 'region-label', { id, plain: true })}</div></li>`;
   }
 
   function savePhotoTheme(photoId: string, name: string, enabled: boolean, success: string): Promise<void> {
@@ -792,19 +787,38 @@ export function createPhotos({
     });
   }
 
-  function regionEditor(photo: Photo, region?: Region): void {
+  function regionEditor(photo: Photo, region?: Region, trigger?: HTMLElement): void {
     if (region && !region.labelable) {
       openPhoto(photo, { backgroundId: region.id });
       return;
+    }
+    if (trigger) {
+      editorReturn = {
+        top: modal.scrollTop,
+        selector: region
+          ? `${trigger.matches('.region-box') ? '.region-box' : 'li button'}[data-action="region-label"][data-id="${CSS.escape(region.id)}"]`
+          : '[data-action="region-draw"]',
+        backgroundOpen: !!find('.background-regions[open]', modal),
+        boxesHidden: !!find('.region-board.boxes-hidden', modal),
+      };
     }
     linkDialog({ photo: photo.id, region: region?.id ?? 'new' });
     activePhoto = photo;
     if (region) {
       const hint = recognitionHint(region, photo.excluded);
       const portrait = portraitImage({ ...region, photo_id: photo.id }, '', 'Region being labeled');
+      const remove =
+        region.manual || region.label
+          ? button(region.manual ? 'Remove region' : 'Remove label', 'region-unlabel', {
+              id: region.id,
+              plain: true,
+              danger: true,
+            })
+          : '';
       dialog(
-        'Label this region',
-        `<form class="stack"><p class="help">${hint ? `${hint} The name will apply to this photo only.` : 'Confirm the same name in two different photos to get suggestions in Subjects.'}</p><div class="label-crop">${portrait}</div>${nameInput(region.label || region.suggested_name, state().names)}${formEnd('Save label', photo.id)}</form>`,
+        region.label ? 'Edit label' : 'Label this region',
+        `<form class="stack region-editor"><p class="help">${hint ? `${hint} The name will apply to this photo only.` : 'Confirm the same name in two different photos to get suggestions in Subjects.'}</p><div class="label-crop">${portrait}</div>${nameInput(region.label || region.suggested_name, state().names)}
+        ${formEnd(region.label ? 'Rename' : 'Save label', photo.id)}${remove}</form>`,
       );
       const form = required('.dialog-body form', HTMLFormElement, modal);
       const input = required('input[name="name"]', HTMLInputElement, form);

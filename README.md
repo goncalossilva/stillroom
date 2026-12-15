@@ -54,7 +54,7 @@ Deletion removes Stillroom’s copies, names, annotations and scores for those p
 
 In **Subjects**, review possible matches between unnamed groups. When available, each portrait shows the camera’s original date and time. **Merge** keeps the two groups together without naming them. **Separate** remembers they’re different, while **Skip** leaves the decision for later. When there’s more than one pair, choose **Review all** to mark pairs individually and save your decisions together. Unmarked pairs stay undecided. You can also merge groups yourself or **Split** out appearances that don’t belong.
 
-In a photo, click a numbered box to label or rename that person or cat. Click outside the boxes to hide them, then click the photo again to bring them back. The eye button does the same.
+In a photo, choose a box to label a person or cat. Choose a name below the photo to open that subject, or **Edit** to rename or remove the label. Click outside the boxes to hide them, then click the photo again to bring them back. The eye button does the same.
 
 Stillroom only asks you to name a detected person when it finds a face. Body-only detections stay under **Other detections** in the photo and can still help frame it. Existing confirmations remain editable. Small, distant people are marked as background and don’t affect matches, calendar rules, cropping or variety. On upgrade, Stillroom removes existing labels from [detections classified as background](worker/README.md#what-the-models-do). Cats and boxes you draw yourself are unaffected.
 
