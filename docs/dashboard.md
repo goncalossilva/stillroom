@@ -8,7 +8,7 @@ If **Add frame** doesn’t find your Canvas, keep the frame awake and choose **A
 
 **Current** shows the last photo the frame confirmed, or a previous gallery thumbnail if available before the first confirmation.
 
-Select the frame’s name for its last contact, battery, firmware and display history. A battery icon appears at 20% or less. Stillroom flags a wake that’s more than five minutes late.
+Select the frame’s name for its last contact, battery, firmware and [display history](frame-delivery.md#from-preview-to-current). A battery icon appears at 20% or less. Stillroom flags a wake that’s more than five minutes late.
 
 **Preview** shows the next crop for each frame. Switch between views without sending anything. Use **?** to see why Stillroom picked a photo, or open a current, upcoming or past photo to see its details.
 
