@@ -113,7 +113,7 @@ function watchUpdates() {
   let stream, latest, retry;
   let syncing = false;
   const behind = () => latest && (latest.library > data.library_revision || latest.frames > data.frame_revision);
-  const busy = () => updating || photoUpload?.busy || modal.open || $('.single-selection, .matches input:checked, .frame-picture canvas, .pick-help [role="tooltip"]:not([hidden])', workspace);
+  const busy = () => updating || photoUpload?.busy || modal.open || $('.single-selection, .matches input:checked, .frame-picture canvas, .frame-help [role="tooltip"]:not([hidden])', workspace);
 
   async function sync() {
     clearTimeout(retry);
@@ -200,7 +200,7 @@ function render({ preservePhotos = true } = {}) {
   $('#tools').innerHTML = tools(main);
   if (main === 'frames') {
     workspace.innerHTML = renderFrames(preview);
-    bindPickHelp(workspace);
+    bindFrameHelp(workspace);
   }
   if (main === 'photos') {
     workspace.innerHTML = page('Photos', photoDetail()) + renderPhotos();
@@ -291,10 +291,12 @@ function picture(src, crop, attributes = '') {
   return `<img src="${html(src)}" alt="" loading="lazy"${clip}${attributes}>`;
 }
 
-function frameScreen(panel, image) {
+function frameScreen(panel, image, help = '') {
   const portrait = panel.orientation === 'portrait';
   const canvas285 = Math.min(panel.width, panel.height) === 2160 && Math.max(panel.width, panel.height) === 3060;
-  return `<div class="frame-screen${portrait ? ' portrait' : ''}${canvas285 ? ' canvas-285' : ''}" style="--panel-aspect:${panelAspect(panel)}"><span class="mat">${imageMedia(image, 'frame-picture')}</span></div>`;
+  return `<div class="frame-image">
+    <div class="frame-screen${portrait ? ' portrait' : ''}${canvas285 ? ' canvas-285' : ''}" style="--panel-aspect:${panelAspect(panel)}"><span class="mat">${imageMedia(image, 'frame-picture')}</span></div>
+    ${help}</div>`;
 }
 
 function panelAspect({ width, height, orientation }) {
@@ -308,7 +310,7 @@ function deliveryPanel(frame, entry) {
   return { width: entry.width ?? frame.width, height: entry.height ?? frame.height, orientation: entry.orientation ?? frame.orientation };
 }
 
-function renderFrames(preview) {
+function renderFrames(preview = false) {
   if (!data.frames.length) {
     const schedule = scheduleLabel(data.settings, ' · ');
     return `<section class="setup">
@@ -329,11 +331,11 @@ function renderFrames(preview) {
   });
   return `<section class="frame-gallery${preview ? ' previewing' : ''}">
     <header class="page-head">
-      <p class="caption" aria-live="polite"><span class="on-current">BLOOMIN8 Canvas</span><span class="on-preview">Next scheduled photos · ${html(data.settings.timezone)}</span></p>
+      <p class="caption" aria-live="polite"><span>BLOOMIN8 Canvas</span><span>Next scheduled photos · ${html(data.settings.timezone)}</span></p>
       <h1>Frames</h1>
       <button type="button" class="frame-switch" data-action="frame-switch">
-        <span class="on-current">${framePrints(next)}Preview${icon('arrow')}</span>
-        <span class="on-preview">${framePrints(current)}Current${icon('arrow')}</span>
+        <span aria-hidden="${preview}">${framePrints(next)}<span class="switch-label">Preview${icon('arrow')}</span></span>
+        <span aria-hidden="${!preview}"><span class="switch-label">${icon('arrow')}Current</span>${framePrints(current)}</span>
       </button>
     </header>
     <div class="frame-grid">${cards.join('')}</div></section>`;
@@ -341,19 +343,19 @@ function renderFrames(preview) {
 
 function frameCard(frame, current, next, shared) {
   const { panel, src, crop, label, missing } = current;
-  const battery = frame.battery == null ? '' : frame.battery <= 20
-    ? ` · <span class="frame-warning">Low battery (${frame.battery}%)</span>` : ` · ${frame.battery}% battery`;
+  const battery = frame.battery != null && frame.battery >= 0 && frame.battery <= 20
+    ? frameHelp(frame, 'battery', icon('battery'), `Low battery · ${frame.battery}%`) : '';
   return `<article>
     <div class="frame-pair">
-      ${frameScreen(panel, picture(src, crop, ` data-picture-unavailable="${missing}"`))}
+      ${frameScreen(panel, picture(src, crop, ` data-picture-unavailable="${missing}"`), battery)}
       ${previewImage(frame, next)}
     </div>
     <div>
-      <p class="caption"><span class="on-current">${html(panel.orientation)} · <span data-picture-status>${label}</span></span>
-        <span class="on-preview">${html(frame.orientation)} · <span data-preview-status>${next.src ? 'Next photo' : 'No new photo'}</span></span></p>
+      <p class="caption"><span>${html(panel.orientation)}<span data-picture-status>${src ? label : missing}</span></span>
+        <span>${html(frame.orientation)}<span data-preview-status>${next.src ? '' : 'No new photo'}</span></span></p>
       ${frameTitle(frame)}
       <div class="spread preview-status">
-        <p class="help" role="status">${frameWake(frame)}<span class="on-current">${battery}</span>${shared ? '<span class="on-preview"> · Shared pick</span>' : ''}</p>
+        <p class="help" role="status">${frameWake(frame)}${shared ? '<span class="on-preview"> · Shared pick</span>' : ''}</p>
         ${next.src ? button('Show now', 'frame-show', { id: frame.id, plain: true, extra: `aria-label="Show now on ${html(frame.name)}"` }) : ''}
       </div>
     </div>
@@ -362,13 +364,13 @@ function frameCard(frame, current, next, shared) {
 
 function currentPicture(frame) {
   const last = frame.history?.find(item => item.confirmed === true);
-  const missing = last ? 'Confirmed picture unavailable' : 'No confirmed display';
-  if (last?.photo_id != null) return {
-    panel: deliveryPanel(frame, last), src: thumbUrl(last.photo_id, last.smart_enhance), crop: last.crop,
-    label: 'Display confirmed', missing,
+  if (last) return {
+    panel: deliveryPanel(frame, last), crop: last.crop,
+    src: last.photo_id == null ? '' : thumbUrl(last.photo_id, last.smart_enhance),
+    label: '', missing: 'Confirmed picture unavailable',
   };
   const src = frame.snapshot ? `/api/frames/${encodeURIComponent(frame.id)}/snapshot` : '';
-  return { panel: frame, src, label: src ? 'Last known picture' : missing, missing };
+  return { panel: frame, src, label: 'Last known picture', missing: 'No confirmed display' };
 }
 
 function nextPicture(frame) {
@@ -385,10 +387,14 @@ function framePrints(pictures) {
 
 function switchFrameView(gallery, preview = false) {
   if (gallery.classList.contains('previewing') === preview) return;
-  if (!preview && document.activeElement?.matches('[data-frame-reason], [data-action="frame-show"]')) {
-    $('.frame-switch', gallery).focus({ preventScroll: true });
+  const control = $('.frame-switch', gallery);
+  if (document.activeElement?.matches('.frame-help button, [data-action="frame-show"]')) {
+    control.focus({ preventScroll: true });
   }
   gallery.classList.toggle('previewing', preview);
+  const [toPreview, toCurrent] = control.children;
+  toPreview.setAttribute('aria-hidden', preview);
+  toCurrent.setAttribute('aria-hidden', !preview);
   for (const tip of gallery.querySelectorAll('[role="tooltip"]')) tip.hidden = true;
   refreshFramePictures(gallery, preview);
 }
@@ -437,20 +443,30 @@ function frameFacts(frame) {
 function previewImage(frame, { src, crop }, context = 'preview') {
   const reason = frame.preview?.reason;
   if (!src) return `<div class="frame-screen"><p class="help">${html(reason || 'No photo is predicted yet.')}</p></div>`;
-  const id = `${context}-reason-${encodeURIComponent(frame.id)}`;
-  return `<div class="preview-image">${frameScreen(frame, picture(src, crop))}
-    <div class="pick-help"><button type="button" data-frame-reason="${html(frame.id)}" aria-label="Why this photo?" aria-describedby="${id}"><span aria-hidden="true">?</span></button>
-      <p role="tooltip" id="${id}" hidden>${html(reason)}</p></div></div>`;
+  const help = frameHelp(frame, `${context}-reason`, '<span aria-hidden="true">?</span>', 'Why this photo?', reason);
+  return frameScreen(frame, picture(src, crop), help);
 }
 
-function bindPickHelp(root) {
-  for (const help of root.querySelectorAll('.pick-help')) {
+function frameHelp(frame, kind, symbol, label, description) {
+  const id = `${kind}-${encodeURIComponent(frame.id)}`;
+  const describedBy = description ? ` aria-describedby="tip-${id}"` : '';
+  return `<div class="frame-help"><button type="button" id="${id}" aria-label="${html(label)}"${describedBy}>${symbol}</button>
+    <p role="tooltip" id="tip-${id}" hidden>${html(description ?? label)}</p></div>`;
+}
+
+function bindFrameHelp(root) {
+  for (const help of root.querySelectorAll('.frame-help')) {
     const trigger = $('button', help);
     const tip = $('[role="tooltip"]', help);
-    help.onpointerenter = event => {
-      if (event.pointerType === 'mouse') tip.hidden = false;
+    // A view change can put the other help button under a stationary pointer.
+    let hovering = false;
+    help.onpointermove = event => {
+      if (event.pointerType !== 'mouse' || hovering) return;
+      hovering = true;
+      tip.hidden = false;
     };
     help.onpointerleave = event => {
+      hovering = false;
       if (event.pointerType === 'mouse' && !trigger.matches(':focus-visible')) tip.hidden = true;
     };
     trigger.onfocus = () => {
@@ -480,7 +496,7 @@ function openFrame(frame) {
     <div><div class="spread frame-modal-tools"><p class="caption">${html(frame.orientation || 'Canvas')}${frame.smart_enhance ? ' · Smart Enhance' : ''}</p><div class="actions">${button('Sync now', 'frame-sync', { id: frame.id, plain: true })}${button('Edit frame', 'frame-edit', { id: frame.id, plain: true })}</div></div>
     <p class="frame-action-status help" data-frame-sync-status role="status"></p></div>
     <div class="stack" data-frame-facts>${frameFacts(frame)}</div></div>`);
-  bindPickHelp(modal);
+  bindFrameHelp(modal);
   updateWakeAlerts();
 }
 
@@ -525,7 +541,7 @@ function syncFrame(control, frame) {
         const sections = [...facts.querySelectorAll('details')].map(section => section.open);
         facts.innerHTML = frameFacts(current);
         facts.querySelectorAll('details').forEach((section, index) => { section.open = sections[index]; });
-        bindPickHelp(facts);
+        bindFrameHelp(facts);
         updateWakeAlerts();
       }
     },
@@ -1755,8 +1771,7 @@ function regionData(id) {
 
 function replacementControl(trigger) {
   if (trigger?.href) return [...workspace.querySelectorAll('a')].find(link => link.href === trigger.href);
-  if (trigger?.dataset.frameReason != null) return [...workspace.querySelectorAll('[data-frame-reason]')]
-    .find(button => button.dataset.frameReason === trigger.dataset.frameReason);
+  if (trigger?.matches('.frame-help button')) return document.getElementById(trigger.id);
   return [...document.querySelectorAll('#tools [data-action], main [data-action]')]
     .find(control => control.dataset.action === trigger?.dataset.action && control.dataset.id === trigger?.dataset.id);
 }
@@ -1839,7 +1854,7 @@ $('.skip-link').addEventListener('click', event => {
 
 document.addEventListener('keydown', event => {
   if (event.key !== 'Escape') return;
-  const tip = $('.pick-help [role="tooltip"]:not([hidden])', modal.open ? modal : workspace);
+  const tip = $('.frame-help [role="tooltip"]:not([hidden])', modal.open ? modal : workspace);
   if (tip) {
     event.preventDefault();
     tip.hidden = true;
@@ -1887,7 +1902,12 @@ document.addEventListener('error', event => {
   const img = event.target;
   if (!(img instanceof HTMLImageElement) || !img.closest('.media')) return;
   if (img.dataset.pictureUnavailable) $('[data-picture-status]', img.closest('article')).textContent = img.dataset.pictureUnavailable;
-  if (img.closest('.frame-pair .preview-image')) $('[data-preview-status]', img.closest('article')).textContent = 'Preview unavailable';
+  else if (img.closest('.frame-pair')) $('[data-preview-status]', img.closest('article')).textContent = 'Preview unavailable';
+  const prints = img.closest('.frame-prints');
+  if (prints) {
+    img.closest('.frame-prints > span').remove();
+    if (!prints.childElementCount) prints.remove();
+  }
   img.hidden = true;
 }, true);
 document.addEventListener('visibilitychange', updateWakeAlerts);
