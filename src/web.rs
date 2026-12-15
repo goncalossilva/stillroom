@@ -300,7 +300,6 @@ async fn action(axum::Json(command): axum::Json<Value>) -> laravel::Result<Respo
         let delete = (command["op"] == "photo_delete").then(|| PHOTO_FILES.blocking_write());
         let result = engine::action(&database_path(), &origin, &command);
         if let Some(mut files) = delete {
-            // File cleanup can report an error even after SQLite committed the deletion.
             files.get_mut().clear();
         }
         result

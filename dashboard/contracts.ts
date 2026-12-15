@@ -166,7 +166,9 @@ export function decodeUpload(input: unknown): { status: 'added' | 'duplicate' } 
 }
 
 export function confirmMutation(input: unknown) {
-  if (!isRecord(input) || input['ok'] !== true) throw new Error('The server did not confirm the change.');
+  const data = record(input);
+  if (data['ok'] !== true) throw new Error('The server did not confirm the change.');
+  return data['warning'] === undefined ? undefined : text(data['warning']);
 }
 
 function frame(input: unknown) {

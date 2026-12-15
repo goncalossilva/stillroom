@@ -67,13 +67,14 @@ pub(super) fn delete(path: &Path, ids: &Value) -> StoreResult<Value> {
         )?;
         Ok(files)
     })?;
-    // Never unlink files if validation failed or SQLite rolled the deletion back.
+    // The catalog deletion committed. Try every file even if one cannot be removed.
+    let mut result = json!({"ok":true});
     for file in files {
         match std::fs::remove_file(file) {
             Ok(()) => {}
             Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(_) => return Err("Photos removed from the catalog, but file cleanup failed".into()),
+            Err(_) => result["warning"] = json!("Some photo files could not be removed from disk."),
         }
     }
-    Ok(json!({"ok":true}))
+    Ok(result)
 }

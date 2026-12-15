@@ -713,6 +713,7 @@ export function createPhotos({
       for (const control of controls) control.disabled = true;
       const progress = $('#photo-delete-progress', form);
       let confirmed = 0;
+      let warning: string | undefined;
       let failure = '';
       try {
         // Keep requests within the dashboard's JSON limit, even for a whole library.
@@ -722,7 +723,7 @@ export function createPhotos({
           progress.textContent =
             ids.length === 1 ? 'Deleting photo…' : `Deleting photos · ${confirmed} of ${ids.length}`;
           try {
-            await action({ op: 'photo_delete', ids: chunk });
+            warning = (await action({ op: 'photo_delete', ids: chunk })) ?? warning;
             confirmed += chunk.length;
           } catch (error) {
             failure =
@@ -743,8 +744,8 @@ export function createPhotos({
         }
         if (modal.open && form.isConnected) closeDeletion(confirmed > 0);
         flash(
-          [failure || `Deleted ${photoCount(confirmed)}.`, reloadError].join(' ').trim(),
-          Boolean(failure || reloadError),
+          [failure || `Deleted ${photoCount(confirmed)}.`, warning, reloadError].filter(Boolean).join(' '),
+          Boolean(failure || warning || reloadError),
         );
       } finally {
         deletingPhotos = false;
