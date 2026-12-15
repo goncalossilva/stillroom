@@ -80,7 +80,7 @@ docker build --target rust-check .
 docker build --target python-check .
 ```
 
-To work without Docker, use Node 24 (including npm) and the Rust toolchain in `rust-toolchain.toml`. From the repository root:
+To work without Docker, use Node 26 (including npm) and the Rust toolchain in `rust-toolchain.toml`. From the repository root:
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund
