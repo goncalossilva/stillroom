@@ -14,6 +14,7 @@ from worker import models
 from worker.index import (
     analyze_photos,
     candidate,
+    cleanup_cat_boxes,
     cluster_subjects,
     find_cat_heads,
     recover_faces,
@@ -399,6 +400,106 @@ class ConcurrentEditsTest(unittest.TestCase):
             self.db.execute("SELECT * FROM subject_separations").fetchall(),
             [("worker:face", "apart", 1)],
         )
+
+    def add_saved_cats(self) -> bytes:
+        embedding = np.eye(1, 512, dtype=VECTOR_DTYPE).tobytes()
+        with self.db:
+            self.db.execute("DELETE FROM themes")
+            self.db.execute(
+                "UPDATE photos SET model=?,embedding=?",
+                (self.analysis.version, self.vector.tobytes()),
+            )
+            self.db.execute(
+                """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,embedding)
+                   SELECT 'worker:body:'||id,id,'cat',.1,.2,.8,.4,?,? FROM photos
+                   UNION ALL
+                   SELECT 'worker:head:'||id,id,'cat',.45,.24,.45,.36,?,NULL FROM photos""",
+                (CAT_MODEL, embedding, CAT_MODEL),
+            )
+        return embedding
+
+    def test_upgrade_cleans_saved_cats_once_without_reanalysis(self) -> None:
+        embedding = self.add_saved_cats()
+        with self.db:
+            self.db.execute("UPDATE photos SET excluded=1 WHERE id='b'")
+            self.db.execute("""INSERT INTO regions(id,photo_id,kind,x,y,w,h,model) VALUES
+                ('drawn','a','cat',.45,.24,.45,.36,'manual'),
+                ('face','a','person',.45,.24,.45,.36,'manual')""")
+            self.db.execute("""INSERT INTO labels VALUES
+                ('worker:body:a','Fern'),('worker:head:c','Fern'),('drawn','Ash')""")
+        with (
+            patch("worker.index.Analyzer", return_value=self.analysis),
+            patch("worker.index.CatHeadFinder.locate", return_value=None) as locate,
+            patch("builtins.print"),
+        ):
+            run(self.data)
+            self.assertEqual(
+                self.db.execute("SELECT id FROM regions WHERE id GLOB 'worker:head:*'").fetchall(),
+                [("worker:head:b",)],
+            )
+            with self.writer:
+                self.writer.execute("UPDATE photos SET excluded=0 WHERE id='b'")
+            run(self.data)
+            with patch("worker.index.cleanup_photo_cats", side_effect=AssertionError("repeated")):
+                run(self.data)
+        self.analysis.regions.assert_not_called()
+        self.analysis.image_vector.assert_not_called()
+        self.assertEqual(locate.call_count, 2)  # Only b and c are now lone cats.
+        self.assertEqual(
+            [rid for (rid,) in self.db.execute("SELECT id FROM regions ORDER BY id")],
+            ["drawn", "face", "worker:body:a", "worker:body:b", "worker:body:c"],
+        )
+        self.assertEqual(
+            self.db.execute("""SELECT id,x,y,w,h,embedding,name FROM regions
+                JOIN labels ON region_id=id ORDER BY id""").fetchall(),
+            [
+                ("drawn", 0.45, 0.24, 0.45, 0.36, None, "Ash"),
+                ("worker:body:a", 0.1, 0.2, 0.8, 0.4, embedding, "Fern"),
+            ],
+        )
+        # C's body did not inherit the head's confirmation. It can group normally with B.
+        groups = dict(
+            self.db.execute("SELECT photo_id,cluster_id FROM regions WHERE photo_id!='a'")
+        )
+        self.assertIsNotNone(groups["b"])
+        self.assertEqual(groups["b"], groups["c"])
+
+    def test_cat_cleanup_discards_only_reviews_on_removed_boxes(self) -> None:
+        self.add_saved_cats()
+        worker_tables(self.db)
+        with self.writer:
+            # Even reviews made after the snapshot must not change which crop wins.
+            self.writer.execute("""INSERT INTO labels VALUES
+                ('worker:head:a','Fern'),('worker:body:a','Ash')""")
+            self.writer.execute("""INSERT INTO rejections VALUES
+                ('worker:head:b','Rose'),('worker:body:b','Ivy')""")
+            self.writer.execute(
+                "UPDATE regions SET cluster_id='manual:split:kept' WHERE id='worker:body:b'"
+            )
+            self.writer.execute("""INSERT INTO subject_separations VALUES
+                ('worker:head:c','apart',0),('worker:body:b','apart',0),('worker:body:c','apart',1)""")
+            self.writer.execute("""INSERT INTO subject_matches VALUES
+                ('worker:body:c',1,1),('worker:head:b',1,1)""")
+        cleanup_cat_boxes(self.db)
+        self.assertEqual(
+            self.db.execute("SELECT id,cluster_id FROM regions ORDER BY id").fetchall(),
+            [
+                ("worker:body:a", None),
+                ("worker:body:b", "manual:split:kept"),
+                ("worker:body:c", None),
+            ],
+        )
+        self.assertEqual(
+            self.db.execute("SELECT * FROM labels").fetchall(), [("worker:body:a", "Ash")]
+        )
+        self.assertEqual(
+            self.db.execute("SELECT * FROM rejections").fetchall(), [("worker:body:b", "Ivy")]
+        )
+        self.assertEqual(
+            self.db.execute("SELECT * FROM subject_separations ORDER BY region_id").fetchall(),
+            [("worker:body:b", "apart", 0), ("worker:body:c", "apart", 1)],
+        )
+        self.assertIsNone(self.db.execute("SELECT 1 FROM subject_matches").fetchone())
 
     def test_cat_framing_keeps_reviews_and_does_not_repeat_misses_or_race_an_edit(self) -> None:
         blob = self.vector.tobytes()

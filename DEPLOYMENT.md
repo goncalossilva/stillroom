@@ -27,6 +27,8 @@ The supplied Compose file pulls `ghcr.io/goncalossilva/stillroom:latest` for `li
 
 Back up before updating. Keep the same Compose project to reuse the data volume. Upgrade between wakes: the JPEG path changes from `/images/*` to `/eink_images/*`. Update any proxy path filters at the same time. A frame holding an old URL needs to repeat its pull to get the new URL. If upgrading from a version that used a photo mount, replace the old Compose file with the supplied one and remove the old library settings, keeping your `APP_URL` and updating any image pin. Active photos with cached JPEGs carry over. If a copy is missing, re-upload the same original to repair it.
 
+The first indexing pass after upgrade automatically removes duplicate cat detections from existing photos. **A name confirmed only on a discarded box is lost, not transferred.** Check affected cats in **Subjects** after indexing, especially if their names are used in calendar rules. Hand-drawn boxes are unaffected.
+
 To update, run:
 
 ```sh

@@ -27,6 +27,7 @@ from .inference import (
     Analyzer,
     Region,
     Vector,
+    duplicate_cats,
     theme_score,
 )
 from .library import connect
@@ -36,6 +37,7 @@ from .subjects import Group, identity_groups, possible_merges
 ASCII_LOWER = str.maketrans(ascii_uppercase, ascii_lowercase)
 NAME_FLOORS = {PERSON_MODEL: 0.52, CAT_MODEL: 0.80}
 
+AUTOMATIC_CAT = "r.kind='cat' AND r.model=? AND r.id GLOB 'worker:*' AND r.w>0 AND r.h>0"
 CAT_RETRYABLE = """p.available AND NOT p.excluded AND p.model!=''
     AND NOT EXISTS(SELECT 1 FROM regions WHERE photo_id=p.id AND kind='cat')"""
 
@@ -63,6 +65,7 @@ def run(data: Path, *, model_dir: Path = MODEL_DIR) -> None:
         worker_tables(db)
         if not db.execute("SELECT 1 FROM photos WHERE available LIMIT 1").fetchone():
             return
+        cleanup_cat_boxes(db)
         analysis = Analyzer(model_dir)
         recover_cats(db, analysis)
         analyzed = analyze_photos(db, analysis)
@@ -81,15 +84,61 @@ def worker_tables(db: sqlite3.Connection) -> None:
           id INTEGER PRIMARY KEY REFERENCES themes(id) ON DELETE CASCADE,
           prompt TEXT NOT NULL, model TEXT NOT NULL, embedding BLOB NOT NULL)
     """)
-    # Snapshot old misses before first analysis of any new uploads. The empty table
-    # records completion, so a negative result never needs another detector pass.
-    if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='worker_cat_recovery'").fetchone():
+    # Snapshot existing photos before analyzing new uploads. Empty queues record completion.
+    snapshot_photos(db, "worker_cat_recovery", f"SELECT p.id FROM photos p WHERE {CAT_RETRYABLE}")
+    snapshot_photos(
+        db,
+        "worker_cat_cleanup",
+        f"""SELECT r.photo_id FROM regions r WHERE {AUTOMATIC_CAT}
+            GROUP BY r.photo_id HAVING count(*) > 1""",
+        (CAT_MODEL,),
+    )
+
+
+def snapshot_photos(
+    db: sqlite3.Connection, table: str, query: str, params: tuple[str, ...] = ()
+) -> None:
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE name=?", (table,)).fetchone():
+        return
+    with write_snapshot(db):
+        db.execute(f"""CREATE TABLE {table}(
+            photo_id TEXT PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE)""")
+        db.execute(f"INSERT INTO {table} {query}", params)
+
+
+def cleanup_cat_boxes(db: sqlite3.Connection) -> None:
+    # Commit each batch of removals and its progress together, without running inference.
+    while True:
         with write_snapshot(db):
-            db.execute("""CREATE TABLE worker_cat_recovery(
-                photo_id TEXT PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE)""")
-            db.execute(
-                f"INSERT INTO worker_cat_recovery SELECT p.id FROM photos p WHERE {CAT_RETRYABLE}"
-            )
+            batch = db.execute("""SELECT q.photo_id FROM worker_cat_cleanup q
+                JOIN photos p ON p.id=q.photo_id WHERE p.available AND NOT p.excluded
+                ORDER BY q.photo_id LIMIT 32""").fetchall()
+            if not batch:
+                return
+            for (pid,) in batch:
+                cleanup_photo_cats(db, pid)
+            db.executemany("DELETE FROM worker_cat_cleanup WHERE photo_id=?", batch)
+
+
+def cleanup_photo_cats(db: sqlite3.Connection, pid: str) -> None:
+    rows = db.execute(
+        f"""SELECT r.id,r.x,r.y,r.w,r.h FROM regions r
+            WHERE r.photo_id=? AND {AUTOMATIC_CAT} ORDER BY r.id""",
+        (pid, CAT_MODEL),
+    ).fetchall()
+    boxes = [(x, y, w, h) for _, x, y, w, h in rows]
+    for i in duplicate_cats(boxes):
+        rid = rows[i][0]
+        # Reviews belong to the exact crop. Never transfer them to the surviving region.
+        db.execute("DELETE FROM labels WHERE region_id=?", (rid,))
+        db.execute("DELETE FROM rejections WHERE region_id=?", (rid,))
+        # Remove both sides of stale pairs even if the worker stops before regrouping.
+        db.execute(
+            """DELETE FROM subject_matches WHERE pair IN
+               (SELECT pair FROM subject_matches WHERE region_id=?)""",
+            (rid,),
+        )
+        db.execute("DELETE FROM regions WHERE id=?", (rid,))
 
 
 def recover_cats(db: sqlite3.Connection, analysis: Analyzer) -> None:
