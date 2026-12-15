@@ -6,7 +6,7 @@ use jiff::{
     civil::{Date, Time, date},
     tz::{AmbiguousOffset, TimeZone},
 };
-use rusqlite::{Connection, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::calendar::{Cadence, RuleDates, parse_times, parse_timezone};
 use crate::catalog;
@@ -501,7 +501,6 @@ impl<'a> Match<'a> {
     }
 }
 
-#[derive(Default)]
 struct History {
     recent: Vec<String>,
     confirmed: Option<String>,
@@ -887,25 +886,29 @@ fn load_themes(db: &Connection, photos: &mut BTreeMap<String, Photo>) -> rusqlit
 }
 
 fn load_history(db: &Connection) -> rusqlite::Result<BTreeMap<String, History>> {
-    let mut statement = db.prepare(
-        "WITH offers AS (
-            SELECT frame_id, photo_id, confirmed,
-              row_number() OVER (PARTITION BY frame_id ORDER BY offered_at DESC, rowid DESC) AS recent,
-              row_number() OVER (PARTITION BY frame_id, confirmed ORDER BY offered_at DESC, rowid DESC) AS status_rank
-            FROM deliveries WHERE photo_id IS NOT NULL AND confirmed IS NOT 0
-         ) SELECT frame_id, photo_id, confirmed, recent FROM offers
-           WHERE recent <= ?1 OR (confirmed = 1 AND status_rank = 1) ORDER BY frame_id, recent",
+    let mut frames = db.prepare("SELECT id FROM frames")?;
+    let mut recent_offers = db.prepare(
+        "SELECT photo_id FROM deliveries
+         WHERE frame_id=?1 AND photo_id IS NOT NULL AND confirmed IS NOT 0
+         ORDER BY offered_at DESC,rowid DESC LIMIT ?2",
     )?;
-    let mut rows = statement.query([RECENT_OFFERS])?;
-    let mut history = BTreeMap::<String, History>::new();
-    while let Some(row) = rows.next()? {
-        let frame = history.entry(row.get(0)?).or_default();
-        let photo: String = row.get(1)?;
-        if row.get::<_, Option<bool>>(2)? == Some(true) && frame.confirmed.is_none() {
-            frame.confirmed = Some(photo.clone());
-        }
-        if row.get::<_, i64>(3)? <= RECENT_OFFERS {
-            frame.recent.push(photo);
+    let mut latest_confirmation = db.prepare(
+        "SELECT photo_id FROM deliveries
+         WHERE frame_id=?1 AND photo_id IS NOT NULL AND confirmed=1
+         ORDER BY offered_at DESC,rowid DESC LIMIT 1",
+    )?;
+    let mut history = BTreeMap::new();
+    let mut frames = frames.query([])?;
+    while let Some(row) = frames.next()? {
+        let id: String = row.get(0)?;
+        let recent = recent_offers
+            .query_map(params![id, RECENT_OFFERS], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let confirmed = latest_confirmation
+            .query_row([&id], |row| row.get(0))
+            .optional()?;
+        if !recent.is_empty() {
+            history.insert(id, History { recent, confirmed });
         }
     }
     Ok(history)
@@ -1374,6 +1377,31 @@ mod tests {
         db.execute("UPDATE deliveries SET confirmed=1", [])?;
         let confirmed = plan(&db, &slots)?;
         assert!(confirmed["hall"].reason.contains("confirmed displaying"));
+        Ok(())
+    }
+
+    #[test]
+    fn history_breaks_timestamp_ties_and_keeps_older_confirmations() -> TestResult {
+        let db = catalog()?;
+        frame(&db, "hall")?;
+        for id in ["confirmed", "recent", "latest"] {
+            photo(&db, id, None, &[], None)?;
+        }
+        delivery(&db, "hall", "confirmed", "2026-06-01T08:00:00Z", Some(true))?;
+        for day in 2..=13 {
+            let id = if day == 13 { "latest" } else { "recent" };
+            let slot = format!("2026-06-{day:02}T08:00:00Z");
+            delivery(&db, "hall", id, &slot, None)?;
+        }
+        db.execute(
+            "UPDATE deliveries SET offered_at=?1 WHERE slot=?2",
+            ["2026-06-12T08:00:00Z", "2026-06-13T08:00:00Z"],
+        )?;
+        let history = load_history(&db)?;
+        let hall = &history["hall"];
+        assert_eq!(hall.recent[0], "latest");
+        assert_eq!(hall.recent[1..], ["recent"; 11]);
+        assert_eq!(hall.confirmed.as_deref(), Some("confirmed"));
         Ok(())
     }
 
