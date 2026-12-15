@@ -33,6 +33,7 @@ pub(crate) struct CropSubject {
     pub(crate) rect: CropRect,
     pub(crate) face: bool,
     pub(crate) confirmed: bool,
+    pub(crate) cat_head: Option<CropRect>,
 }
 
 pub(crate) fn cover_crop<'a>(
@@ -233,14 +234,28 @@ fn subject_offset<'a>(
             // outweigh the number of people we can keep whole.
             let area = (end.0 - start.0) * (end.1 - start.1);
             let weight = 1.0 + area.sqrt() + f64::from(u8::from(s.confirmed));
-            Some((axis(start), axis(end), s.face, weight))
+            Some((axis(start), axis(end), s.face, weight, s.cat_head))
         })
         .collect();
+    // Never trade another subject for a head estimate. If the cat alone is too
+    // wide or tall, shift its centered crop only as far as the head needs.
+    if let &[(lo, hi, _, _, Some(head))] = spans.as_slice()
+        && hi - lo > length
+    {
+        let size = axis((head.w, head.h));
+        let middle = axis((head.x, head.y)) + size / 2.0;
+        if size > 0.0 && (lo..=hi).contains(&middle) {
+            // Leave 15% breathing room on either side. If that won't fit, center the head.
+            let slack = ((length - 1.3 * size) / 2.0).max(0.0);
+            let target = f64::midpoint(lo, hi).clamp(middle - slack, middle + slack);
+            return (target - length / 2.0).clamp(0.0, 1.0 - length);
+        }
+    }
     let center = (1.0 - length) / 2.0;
     let score = |start: f64| {
         let end = start + length;
         let mut score = [0.0; 6];
-        for &(lo, hi, face, weight) in &spans {
+        for &(lo, hi, face, weight, _) in &spans {
             let visible = ((hi.min(end) - lo.max(start)) / (hi - lo)).clamp(0.0, 1.0);
             let kind = if face { 0 } else { 2 };
             // Keep as many faces whole as possible. Compare their visible coverage
@@ -259,7 +274,7 @@ fn subject_offset<'a>(
     // Also sample between those offsets to leave room around a group when it fits,
     // and center on individual subjects even if they are too wide to fit.
     let mut edges = vec![0.0, 1.0 - length];
-    for &(lo, hi, _, _) in &spans {
+    for &(lo, hi, ..) in &spans {
         edges.extend([lo, hi, lo - length, hi - length].map(|x| x.clamp(0.0, 1.0 - length)));
     }
     edges.sort_unstable_by(f64::total_cmp);
@@ -271,7 +286,7 @@ fn subject_offset<'a>(
         .chain(
             spans
                 .iter()
-                .map(|&(lo, hi, _, _)| ((lo + hi - length) / 2.0).clamp(0.0, 1.0 - length)),
+                .map(|&(lo, hi, ..)| ((lo + hi - length) / 2.0).clamp(0.0, 1.0 - length)),
         );
 
     let mut best = (center, score(center));

@@ -15,6 +15,7 @@ from worker.index import (
     analyze_photos,
     candidate,
     cluster_subjects,
+    find_cat_heads,
     recover_faces,
     replace_regions,
     run,
@@ -396,6 +397,39 @@ class ConcurrentEditsTest(unittest.TestCase):
         self.assertEqual(
             self.db.execute("SELECT * FROM subject_separations").fetchall(),
             [("worker:face", "apart", 1)],
+        )
+
+    def test_cat_framing_keeps_reviews_and_does_not_repeat_misses_or_race_an_edit(self) -> None:
+        blob = self.vector.tobytes()
+        with self.db:
+            self.db.execute(
+                """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,embedding)
+                   SELECT id,id,'cat',.1,.1,.8,.7,?,? FROM photos""",
+                (CAT_MODEL, blob),
+            )
+            self.db.execute("INSERT INTO labels VALUES('a','Fern')")
+
+        def locate(image: Image.Image, box: tuple[float, ...]) -> tuple[float, ...] | None:
+            if scan.call_count == 1:
+                return (0.6, 0.2, 0.2, 0.2)
+            if scan.call_count == 3:
+                with self.writer:
+                    self.writer.execute("""INSERT INTO regions(id,photo_id,kind,x,y,w,h,model)
+                        VALUES('other','c','cat',0,0,.2,.3,'manual')""")
+            return None
+
+        with patch("worker.index.CatHeadFinder.locate", side_effect=locate) as scan:
+            find_cat_heads(self.db)
+            find_cat_heads(self.db)
+        self.assertEqual(scan.call_count, 3)
+        self.assertEqual(
+            self.db.execute("SELECT id,cat_head FROM regions ORDER BY id").fetchall(),
+            [("a", "[0.6, 0.2, 0.2, 0.2]"), ("b", "null"), ("c", None), ("other", None)],
+        )
+        self.assertEqual(
+            self.db.execute("""SELECT x,y,w,h,model,embedding,name FROM regions
+                JOIN labels ON region_id=id""").fetchone(),
+            (0.1, 0.1, 0.8, 0.7, CAT_MODEL, blob, "Fern"),
         )
 
     def test_cat_recovery_yields_to_deletion_and_a_hand_drawn_cat(self) -> None:

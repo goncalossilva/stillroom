@@ -61,6 +61,7 @@ fn catalog_upgrade_preserves_photos_and_reviews_without_mount_state() -> Test {
             VALUES('Holiday','annual','06-24','[]','[]','[]',1,2);
         ALTER TABLE photos DROP COLUMN filename;
         ALTER TABLE regions DROP COLUMN cluster_id;
+        ALTER TABLE regions DROP COLUMN cat_head;
         ALTER TABLE frames DROP COLUMN version;
         ALTER TABLE frames DROP COLUMN snapshot;
         ALTER TABLE frames DROP COLUMN smart_enhance;
@@ -98,7 +99,7 @@ fn catalog_upgrade_preserves_photos_and_reviews_without_mount_state() -> Test {
         |row| row.get::<_, bool>(0),
     )?);
     let annotation: (bool, String, String, bool) = db.query_row(
-        "SELECT p.embedding IS NULL AND r.cluster_id IS NULL,l.name,hex(r.embedding),pt.enabled FROM photos p
+        "SELECT p.embedding IS NULL AND r.cluster_id IS NULL AND r.cat_head IS NULL,l.name,hex(r.embedding),pt.enabled FROM photos p
          JOIN regions r ON r.photo_id=p.id JOIN labels l ON l.region_id=r.id JOIN photo_themes pt ON pt.photo_id=p.id",
         [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )?;

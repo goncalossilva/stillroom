@@ -16,7 +16,8 @@ CREATE TABLE IF NOT EXISTS regions (
     id TEXT PRIMARY KEY, photo_id TEXT NOT NULL REFERENCES photos(id),
     kind TEXT NOT NULL CHECK (kind IN ('person','cat')),
     x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,
-    embedding BLOB, model TEXT NOT NULL DEFAULT '', suggested_name TEXT, cluster_id TEXT
+    embedding BLOB, model TEXT NOT NULL DEFAULT '', suggested_name TEXT, cluster_id TEXT,
+    cat_head TEXT -- Cover-only rectangle. SQL NULL is pending; JSON null records a miss.
 );
 CREATE INDEX IF NOT EXISTS regions_by_photo ON regions (photo_id);
 CREATE TABLE IF NOT EXISTS labels (

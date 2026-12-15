@@ -404,6 +404,7 @@ fn cover_keeps_the_cluster_of_faces_whole_instead_of_averaging_in_the_outlier() 
         },
         face: true,
         confirmed: false,
+        cat_head: None,
     };
     let crop = cover_crop(
         (180, 90),
@@ -426,6 +427,7 @@ fn landscape_cover_centers_on_an_oversized_subject_and_ignores_invalid_boxes() -
         },
         face: true,
         confirmed: false,
+        cat_head: None,
     };
     let cat = CropSubject {
         rect: CropRect {
@@ -436,6 +438,7 @@ fn landscape_cover_centers_on_an_oversized_subject_and_ignores_invalid_boxes() -
         },
         face: false,
         confirmed: false,
+        cat_head: None,
     };
     let crop = cover_crop(
         (120, 240),

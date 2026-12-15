@@ -17,6 +17,7 @@ from string import ascii_lowercase, ascii_uppercase
 import numpy as np
 from PIL import Image
 
+from .cat_head import CatHeadFinder
 from .inference import (
     BODY_MODEL,
     CAT_MODEL,
@@ -64,6 +65,7 @@ def run(data: Path, *, model_dir: Path = MODEL_DIR) -> None:
         analyzed = analyze_photos(db, analysis)
         recover_faces(db, analysis)
         analysis.release_image_models()
+        find_cat_heads(db)
         scored = score_themes(db, analysis)
         suggestions(db)
         cluster_subjects(db)
@@ -212,6 +214,34 @@ def retry_photo_faces(db: sqlite3.Connection, analysis: Analyzer, pid: str, sour
         db.executemany("UPDATE regions SET model=? WHERE id=?", misses)
         db.executemany("UPDATE regions SET x=?,y=?,w=?,h=?,model=?,embedding=? WHERE id=?", hits)
         clear_background_names(db, pid)
+
+
+def find_cat_heads(db: sqlite3.Connection) -> None:
+    # Only a lone foreground cat can shift the cover. Recheck after inference so a
+    # concurrent annotation or deletion wins without locking the catalog during a scan.
+    pending = """SELECT r.id,p.source,r.x,r.y,r.w,r.h
+                 FROM regions r JOIN photos p ON p.id=r.photo_id
+                 WHERE p.available AND NOT p.excluded AND r.kind='cat' AND r.model=?
+                   AND r.cat_head IS NULL AND NOT EXISTS (
+                       SELECT 1 FROM classified_regions other WHERE other.photo_id=r.photo_id
+                           AND other.id<>r.id AND NOT other.background)"""
+    finder = CatHeadFinder()
+    last = ""
+    while batch := db.execute(
+        f"{pending} AND r.id>? ORDER BY r.id LIMIT 32", (CAT_MODEL, last)
+    ).fetchall():
+        last = batch[-1][0]
+        for row in batch:
+            rid, source, x, y, w, h = row
+            try:
+                with Image.open(source) as image:
+                    head = finder.locate(image, (x, y, w, h))
+            except FileNotFoundError:
+                continue
+            with write_snapshot(db):
+                if db.execute(f"{pending} AND r.id=?", (CAT_MODEL, rid)).fetchone() == row:
+                    # JSON null marks an attempted miss; SQL NULL still needs analysis.
+                    db.execute("UPDATE regions SET cat_head=? WHERE id=?", (json.dumps(head), rid))
 
 
 def replace_regions(db: sqlite3.Connection, photo: str, regions: list[Region]) -> None:

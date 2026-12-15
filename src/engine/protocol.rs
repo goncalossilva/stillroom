@@ -6,9 +6,9 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{Result, StoreResult, connect, derived, message};
-use crate::device;
 use crate::selection::Planner;
 use crate::timestamps::{parse, stamp};
+use crate::{catalog, device};
 
 pub fn pull(
     db: &Path,
@@ -228,26 +228,12 @@ pub(crate) fn photo_crop(
         [photo_id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    // A hand-drawn person box can enclose an independently detected face.
-    // Keep its confirmed-subject weight without counting it as a second face.
-    let mut q = c.prepare_cached(
-        "SELECT r.x,r.y,r.w,r.h,r.kind='person' AND r.model GLOB 'yunet*',
-                EXISTS(SELECT 1 FROM labels l WHERE l.region_id=r.id)
-         FROM classified_regions r WHERE r.photo_id=? AND NOT r.background ORDER BY r.id",
-    )?;
+    let mut q = c.prepare_cached(&format!(
+        "{} AND r.photo_id=? ORDER BY r.id",
+        catalog::CROP_REGIONS
+    ))?;
     let subjects = q
-        .query_map([photo_id], |r| {
-            Ok(device::CropSubject {
-                rect: device::CropRect {
-                    x: r.get(0)?,
-                    y: r.get(1)?,
-                    w: r.get(2)?,
-                    h: r.get(3)?,
-                },
-                face: r.get(4)?,
-                confirmed: r.get(5)?,
-            })
-        })?
+        .query_map([photo_id], catalog::crop_subject)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(device::cover_crop(
         source_size,
@@ -288,6 +274,36 @@ mod tests {
     use image::{Rgb, RgbImage};
 
     use super::*;
+
+    #[test]
+    fn cover_protects_a_lone_cats_head_only_when_its_body_does_not_fit() -> StoreResult<()> {
+        let c = Connection::open_in_memory()?;
+        c.execute_batch(crate::catalog::SCHEMA)?;
+        c.execute_batch(
+            "INSERT INTO photos(id,width,height,source,thumb) VALUES('photo',1600,1200,'','');
+             INSERT INTO regions(id,photo_id,kind,x,y,w,h,model) VALUES
+             ('cat','photo','cat',.05,.05,.80,.90,'pet');",
+        )?;
+        let portrait = || photo_crop(&c, "photo", 120, 180, "portrait");
+        let centered = portrait()?;
+        let landscape = photo_crop(&c, "photo", 120, 180, "landscape")?;
+        assert!(centered.x + centered.w < 0.8);
+        c.execute("UPDATE regions SET cat_head='[0.60,0.2,0.20,0.27]'", [])?;
+        let shifted = portrait()?;
+        assert!((shifted.x + shifted.w - 0.83).abs() < 1e-9, "{shifted:?}");
+        assert_eq!(photo_crop(&c, "photo", 120, 180, "landscape")?, landscape);
+        c.execute("UPDATE regions SET cat_head='[0.10,0.2,0.20,0.27]'", [])?;
+        assert!(portrait()?.x < 0.1);
+        c.execute("UPDATE regions SET cat_head='null'", [])?;
+        assert_eq!(portrait()?, centered);
+        c.execute_batch(
+            "UPDATE regions SET cat_head='[0.60,0.2,0.20,0.27]';
+             INSERT INTO regions(id,photo_id,kind,x,y,w,h,model) VALUES
+             ('face','photo','person',.04,.2,.1,.1,'yunet23:v3');",
+        )?;
+        assert!(portrait()?.x <= 0.04);
+        Ok(())
+    }
 
     #[test]
     fn preview_and_render_use_the_stored_face_over_the_larger_body() -> StoreResult<()> {

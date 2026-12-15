@@ -9,6 +9,7 @@ use jiff::{
 use rusqlite::{Connection, Row, params};
 
 use crate::calendar::{Cadence, RuleDates, parse_times, parse_timezone};
+use crate::catalog;
 use crate::device::{CropRect, CropSubject, cover_crop};
 use crate::engine::StoreResult as Result;
 
@@ -827,22 +828,16 @@ fn load_photos(db: &Connection) -> rusqlite::Result<BTreeMap<String, Photo>> {
 }
 
 fn load_regions(db: &Connection, photos: &mut BTreeMap<String, Photo>) -> rusqlite::Result<()> {
-    // Keep face classification and subject order in sync with protocol::photo_crop.
-    let mut statement = db.prepare(
-        "SELECT r.photo_id,l.name,r.x,r.y,r.w,r.h,r.kind='cat',r.kind='person' AND r.model GLOB 'yunet*'
-         FROM classified_regions r LEFT JOIN labels l ON r.id=l.region_id
-         WHERE NOT r.background ORDER BY r.photo_id,r.id",
-    )?;
+    let mut statement = db.prepare(&format!(
+        "{} ORDER BY r.photo_id,r.id",
+        catalog::CROP_REGIONS
+    ))?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
-        if let Some(photo) = photos.get_mut(&row.get::<_, String>(0)?) {
-            let name = row.get::<_, Option<String>>(1)?.map(|name| key(&name));
-            let rect = CropRect {
-                x: row.get(2)?,
-                y: row.get(3)?,
-                w: row.get(4)?,
-                h: row.get(5)?,
-            };
+        if let Some(photo) = photos.get_mut(&row.get::<_, String>("photo_id")?) {
+            let name = row.get::<_, Option<String>>("name")?.map(|name| key(&name));
+            let subject = catalog::crop_subject(row)?;
+            let rect = subject.rect;
             if let Some(name) = &name {
                 add_weight(
                     &mut photo.names,
@@ -851,13 +846,9 @@ fn load_regions(db: &Connection, photos: &mut BTreeMap<String, Photo>) -> rusqli
                 );
             }
             photo.regions.push(Region {
-                subject: CropSubject {
-                    rect,
-                    confirmed: name.is_some(),
-                    face: row.get(7)?,
-                },
+                subject,
                 name,
-                is_cat: row.get(6)?,
+                is_cat: row.get("cat")?,
             });
         }
     }
