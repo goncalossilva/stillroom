@@ -33,7 +33,7 @@ import {
   required,
   value,
 } from './dom.js';
-import { PhotoGrid, photoPage } from './grid.js';
+import { PhotoGrid, photoPage, type GridPosition } from './grid.js';
 import { exampleHint, media, nameInput, portraitImage, sameName, subjectUrl, thumbUrl } from './portraits.js';
 import { pageHash, route } from './routing.js';
 
@@ -85,6 +85,7 @@ export function createPhotos({
 }) {
   let photoCatalog: Catalog = { total: 0, pages: new Map(), pending: new Map(), failed: new Set() };
   let photoGrid: PhotoGrid | undefined;
+  let lastPosition: GridPosition | undefined;
   let activePhoto: Photo | undefined;
   let photoSelection: Selection | undefined;
   let photoUpload: UploadBatch | undefined;
@@ -154,8 +155,8 @@ export function createPhotos({
     photoCatalog = { total, pages, pending: new Map(), failed: new Set() };
   }
 
-  function mount(preservePhotos: boolean): void {
-    const position = preservePhotos ? photoGrid?.position() : undefined;
+  function mount(top: number): void {
+    const position = photoGrid ? photoGrid.position() : lastPosition;
     photoGrid?.destroy();
     workspace.innerHTML = page('Photos', photoDetail()) + renderPhotos();
     syncPhotoUpload();
@@ -172,10 +173,13 @@ export function createPhotos({
       },
       position,
     );
+    if (!position) window.scrollTo(0, top);
   }
 
   function unmount(): void {
-    photoGrid?.destroy();
+    if (!photoGrid) return;
+    lastPosition = photoGrid.position();
+    photoGrid.destroy();
     photoGrid = undefined;
     photoSelection = undefined;
   }

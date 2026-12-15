@@ -1,20 +1,7 @@
 import type { Save } from './api.js';
 import { dateKind, type DateKind, type Rule, type State, type Theme } from './contracts.js';
 import { bindForm, dialog, formEnd, formErrorMarkup, linkDialog, modal, workspace } from './dialogs.js';
-import {
-  $,
-  button,
-  empty,
-  find,
-  formatDate,
-  html,
-  icon,
-  itemById,
-  page,
-  required,
-  value,
-  values,
-} from './dom.js';
+import { $, button, empty, formatDate, html, icon, itemById, page, required, value, values } from './dom.js';
 import { cadenceLabel, readSchedule, scheduleFields, scheduleLabel, setupSchedule } from './schedule.js';
 
 const dateKinds: Record<DateKind, string> = {
@@ -25,15 +12,19 @@ const dateKinds: Record<DateKind, string> = {
 };
 
 export function createCalendar({ state, save }: { state: () => State; save: Save }) {
+  const expanded = new Set<string>();
   return { mount, dispatch, openLinked, refreshCalendarLists };
 
   function mount(): void {
     const snapshot = state();
-    const themes = find('.themes', workspace);
-    const themesOpen = themes instanceof HTMLDetailsElement && themes.open;
     workspace.innerHTML = renderCalendar(snapshot);
-    if (themesOpen) {
-      required('.themes', HTMLDetailsElement, workspace).open = true;
+    for (const selector of ['.schedule', '.themes']) {
+      const section = required(selector, HTMLDetailsElement, workspace);
+      section.open = expanded.has(selector);
+      section.ontoggle = () => {
+        if (section.open) expanded.add(selector);
+        else expanded.delete(selector);
+      };
     }
     const form = required('#settings-form', HTMLFormElement, workspace);
     setupSchedule(form, snapshot.settings);

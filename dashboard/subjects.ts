@@ -54,6 +54,8 @@ export function createSubjects({
   // Background refreshes reuse the gallery root; revisiting Subjects gets a new one.
   const skippedRecommendations = new WeakMap<HTMLElement, Set<string>>();
   const subjectDialogs = new WeakMap<HTMLElement, (params: URLSearchParams) => boolean>();
+  let singlesOpen: boolean | undefined;
+  let preferCrops: boolean | undefined;
 
   return { loadSubjects, fetchSubjects, showSubjects, openLinkedSubject };
 
@@ -122,7 +124,7 @@ export function createSubjects({
     const skipped = skippedRecommendations.get(root) ?? new Set<string>();
     const pairs = recommendedMerges(groups).filter(pair => !skipped.has(pairKey(pair)));
     const current = find('.recommended-merge', root)?.dataset['pair'];
-    const expanded = root.querySelector('details')?.open;
+    const expanded = root.querySelector('details')?.open ?? singlesOpen;
     const compact = { compact: true };
     root.innerHTML = `${
       pairs.length
@@ -136,7 +138,12 @@ export function createSubjects({
         : ''
     }${subjectGallery(groups)}`;
     const singles = root.querySelector('details');
-    if (singles && expanded !== undefined) singles.open = expanded;
+    if (singles) {
+      if (expanded !== undefined) singles.open = expanded;
+      singles.ontoggle = () => {
+        singlesOpen = singles.open;
+      };
+    }
     const select = find('[data-action="singles-select"]', root);
     if (select) select.onclick = () => selectSingles(root, groups);
     const first = pairs[0];
@@ -522,7 +529,7 @@ export function createSubjects({
 
   function showSubject(root: HTMLElement, groups: Group[], group: Group, detail: SubjectDetail) {
     const { members, suggestions } = detail;
-    let crops = find('.members .appearance-grid', root)?.classList.contains('crops') ?? !group.name;
+    let crops = preferCrops ?? !group.name;
     const others = groups.filter(g => g.kind === group.kind && g.key !== group.key);
     const hint = group.name
       ? exampleHint(group.kind, group.examples)
@@ -565,6 +572,7 @@ export function createSubjects({
     const toggle = $('[data-action="subject-toggle"]', root);
     toggle.onclick = () => {
       crops = !crops;
+      preferCrops = crops;
       toggle.textContent = crops ? 'Show photos' : 'Show crops';
       $('.members .appearance-grid', root).outerHTML = appearanceGrid(members, crops);
     };

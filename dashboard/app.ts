@@ -118,6 +118,11 @@ function openDashboard(initial: State) {
       updateWakeAlerts();
     },
   });
+  // Native restoration runs before the virtual grid and async subject list are ready.
+  history.scrollRestoration = 'manual';
+  const positions = new Map<string, number>();
+  const framesLink = $('.navigation [href="#frames"]');
+  let mounted: string | undefined;
   document.addEventListener('click', dispatch);
   window.addEventListener('hashchange', navigate);
   const focus = document.activeElement === retry;
@@ -136,11 +141,16 @@ function openDashboard(initial: State) {
     photos.resetPhotoCatalog(snapshot.photo_total, new Map([[0, snapshot.photos]]));
   }
 
-  function render(preservePhotos = true) {
+  function render() {
     const { main, subjectId, preview } = route();
+    const key = main === 'frames' ? '#frames' : pageHash();
+    if (mounted) positions.set(mounted, window.scrollY);
     if (main !== 'photos') photos.unmount();
+    if (mounted !== key) window.scrollTo(0, 0);
+    mounted = key;
+    const top = positions.get(key) ?? 0;
     for (const link of $('.navigation').querySelectorAll('a')) {
-      if (link.hash.slice(1) === main) {
+      if (link.hash.split('/')[0] === `#${main}`) {
         link.setAttribute('aria-current', 'page');
         document.title = `${link.textContent} · Stillroom`;
       } else link.removeAttribute('aria-current');
@@ -151,19 +161,28 @@ function openDashboard(initial: State) {
         : '';
     switch (main) {
       case 'frames':
+        framesLink.setAttribute('href', preview ? '#frames/preview' : '#frames');
         frames.mount(preview);
         break;
       case 'photos':
-        photos.mount(preservePhotos);
+        photos.mount(top);
         break;
-      case 'subjects':
+      case 'subjects': {
         workspace.innerHTML = `${subjectId ? '' : page('Subjects')}<div class="subjects">${subjectsSkeleton(subjectId)}</div>`;
-        void subjects.loadSubjects($('.subjects', workspace));
+        const root = $('.subjects', workspace);
+        mounted = undefined;
+        void subjects.loadSubjects(root).then(() => {
+          if (!root.isConnected) return;
+          mounted = key;
+          window.scrollTo(0, top);
+        });
         break;
+      }
       case 'calendar':
         calendar.mount();
         break;
     }
+    if (main === 'frames' || main === 'calendar') window.scrollTo(0, top);
     updateWakeAlerts();
   }
 
@@ -209,10 +228,11 @@ function openDashboard(initial: State) {
     if (pageHash(new URL(event.oldURL).hash) !== pageHash()) {
       const { main, preview } = route();
       const gallery = find('.frame-gallery', workspace);
-      if (gallery && main === 'frames') switchFrameView(gallery, preview);
-      else {
-        window.scrollTo(0, 0);
-        render(false);
+      if (gallery && main === 'frames') {
+        framesLink.setAttribute('href', preview ? '#frames/preview' : '#frames');
+        switchFrameView(gallery, preview);
+      } else {
+        render();
         workspace.focus({ preventScroll: true });
       }
     }
