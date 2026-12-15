@@ -75,7 +75,11 @@ button[aria-disabled='true'] { opacity: .48; cursor: not-allowed; }
 .badge { display: inline-block; font: .7rem/1.4 var(--mono); padding: .2rem .55rem; background: #e4e9ed; color: #405368; border-radius: 6px; }
 .stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.1rem; }
 .actions, .form-footer, .check-list { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
-.actions:has(.text-button) { gap: 1.15rem; }
+.actions:has(.text-button) { --action-gap: 1.15rem; gap: var(--action-gap); }
+/* Hide the leading dot when actions wrap, leaving room for focus outlines. */
+.actions:has(> .text-button + .text-button) { clip-path: inset(-6px); }
+.actions > .text-button + .text-button { position: relative; }
+.actions > .text-button + .text-button::before { content: ''; position: absolute; inset-inline-start: calc((var(--action-gap) + .15rem) / -2); width: .15rem; height: .15rem; border-radius: 50%; background: var(--muted); pointer-events: none; }
 .spread, .section-head, .section-summary, .facts div, li { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
 .spread > .button, .section-head > .button, li > .button { flex: none; }
 .section-head { margin-bottom: 1.25rem; }
@@ -202,7 +206,6 @@ li:last-child { padding-bottom: 0; }
 #photo-library:not(.has-photos) { padding-block: clamp(2rem, 7vw, 6rem); text-align: center; }
 #photo-library:not(.has-photos) .caption, .is-drop-target .caption { display: none; }
 .has-photos:not(.is-drop-target) .photo-upload, .photo-choice .photo-status { display: none; }
-.photo-tools .actions { gap: clamp(.55rem, 3vw, 1.15rem); }
 .photo-tools #photo-selection-status { color: var(--muted); }
 .photo-load-error { position: absolute; inset: 100% auto auto 0; max-width: 100%; display: flex; align-items: center; gap: .75rem; box-shadow: 0 2px 12px #3a30231a; }
 .photo-upload { flex: 1; padding: .5rem; text-align: center; }
@@ -398,7 +401,6 @@ dialog::backdrop { background: #211d196b; }
   .button.compact { padding-inline: .75rem; font-size: .7rem; }
 }
 @media (max-width: 370px) {
-  .photo-tools .actions { gap: .55rem; }
   .form-grid.paired-fields { grid-template-columns: minmax(0, 1fr); }
 }
 @media (hover: hover) and (pointer: fine) {
