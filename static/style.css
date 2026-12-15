@@ -274,7 +274,14 @@ button.region-box:focus-visible { outline: 2px solid white; box-shadow: 0 0 0 6p
 .calendar { max-width: 860px; margin: auto; }
 .calendar section + section { margin-top: 2.5rem; }
 .calendar details .help { margin: .4rem 0 0; }
-.themes li, .rule-card { position: relative; display: flex; align-items: center; justify-content: space-between; padding: 1.25rem 0; border-top: 1px solid var(--line); }
+@supports selector(::details-content) {
+  .themes[open] { display: grid; grid-template-columns: 1fr auto; align-items: center; column-gap: 1rem; border-top: 1px solid var(--line); }
+  .themes[open]::details-content { display: contents; }
+  .themes[open] > summary { justify-content: start; gap: .5rem; border: 0; }
+  #theme-list { grid-column: 1 / -1; }
+}
+.themes .empty, .themes li, .rule-card { border-top: 1px solid var(--line); }
+.themes li, .rule-card { position: relative; display: flex; align-items: center; justify-content: space-between; padding: 1.25rem 0; }
 .themes li p { max-width: 70ch; }
 :is(.themes, .rule-card) .icon-button { flex: none; }
 :is(.themes, .rule-card) .icon-button::after { content: ''; position: absolute; inset: 0; }

@@ -251,6 +251,7 @@ function renderCalendar(snapshot: State): string {
     <section id="special-dates" aria-labelledby="rule-list-title">${renderRules(snapshot)}</section>
     <section aria-labelledby="themes-title"><details class="themes">
       <summary class="section-summary"><h2 id="themes-title">Themes</h2>${icon('chevron')}</summary>
+      ${button('Add theme', 'theme-add', { icon: 'plus', plain: true })}
       <div id="theme-list">${renderThemes(themes)}</div>
     </details></section></div>`;
 }
@@ -281,9 +282,8 @@ function renderRule(rule: Rule, frames: State['frames']): string {
 }
 
 function renderThemes(themes: readonly Theme[]): string {
-  const add = button('Add theme', 'theme-add', { icon: 'plus', plain: true });
-  if (!themes.length) return empty('No themes yet', 'Describe a theme to find matching photos.', add);
-  return `<div class="section-actions">${add}</div><ul>${themes
+  if (!themes.length) return empty('No themes yet', 'Describe a theme to find matching photos.');
+  return `<ul>${themes
     .map(
       theme => `<li>
     <div><h3>${html(theme.name)}</h3><p class="help">${html(theme.description || 'No description')}</p></div>
