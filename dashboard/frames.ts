@@ -401,9 +401,10 @@ function renderFrames(state: State, preview: boolean) {
     const shared = picks.filter(id => id === frame.preview.photo_id).length > 1;
     return frameCard(frame, current, next, shared, state.settings.timezone);
   });
+  const timezone = html(state.settings.timezone);
   return `<section class="frame-gallery${preview ? ' previewing' : ''}">
     <header class="page-head">
-      <p class="caption" aria-live="polite"><span>BLOOMIN8 Canvas</span><span>Next scheduled photos · ${html(state.settings.timezone)}</span></p>
+      <p class="caption" aria-live="polite"><span>Current photos · ${timezone}</span><span>Next photos · ${timezone}</span></p>
       <h1>Frames</h1>
       <button type="button" class="frame-switch" data-action="frame-switch">
         <span aria-hidden="${preview}">${framePrints(views.map(({ next }) => next))}<span class="switch-label">Preview${icon('arrow')}</span></span>
@@ -537,6 +538,7 @@ function frameFacts(frame: Frame, timezone: string) {
     <details><summary>Device details</summary><dl class="facts">
     <div><dt>IP address</dt><dd>${html(frame.host)}</dd></div>
     <div><dt>Resolution</dt><dd>${html(frame.width)} × ${html(frame.height)} px</dd></div>
+    <div><dt>Model</dt><dd>BLOOMIN8 Canvas</dd></div>
     <div><dt>Firmware</dt><dd>${html(frame.version || 'Not reported')}</dd></div></dl></details>
     <details><summary>Next photo</summary>${previewImage(frame, nextPicture(frame), 'detail')}</details>`;
 }
