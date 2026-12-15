@@ -206,6 +206,29 @@ fn lan_dashboard_works_without_a_session_and_shares_the_worker_catalog() -> Test
         thread::sleep(Duration::from_millis(50));
     }
 
+    // A module missed by the asset route breaks the entire dashboard at import time.
+    for entry in std::fs::read_dir("dist")? {
+        let path = entry?.path();
+        if path.extension().is_none_or(|ext| ext != "js") {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .ok_or("missing module name")?
+            .to_string_lossy();
+        let mut module = agent
+            .get(format!("{backend}/static/{name}"))
+            .header("host", HOST)
+            .call()?;
+        assert_eq!(module.status(), 200, "{name}");
+        assert_eq!(module.headers()["content-type"], "text/javascript");
+        assert_eq!(
+            module.headers()["cross-origin-resource-policy"],
+            "same-origin"
+        );
+        assert_eq!(module.body_mut().read_to_vec()?, std::fs::read(path)?);
+    }
+
     let state = agent
         .get(format!("{backend}/api/state"))
         .header("host", HOST)

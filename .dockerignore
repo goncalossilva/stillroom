@@ -4,6 +4,13 @@
 !Cargo.lock
 !LICENSE
 !rust-toolchain.toml
+!package.json
+!package-lock.json
+!tsconfig.json
+!.oxfmtrc.json
+!.oxlintrc.json
+!dashboard/
+!dashboard/**
 !src/
 !src/**
 !database/

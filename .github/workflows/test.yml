@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [rust-check, python-check]
+        target: [dashboard-check, rust-check, python-check]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -31,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lockfile: [Cargo.lock, worker/uv.lock]
+        lockfile: [Cargo.lock, package-lock.json, worker/uv.lock]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -63,8 +63,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check dashboard JavaScript syntax
-        run: for file in static/*.js; do node --check "$file"; done
       - name: Boot production Compose and check photo isolation
         run: |
           docker build -t ghcr.io/goncalossilva/stillroom:latest .

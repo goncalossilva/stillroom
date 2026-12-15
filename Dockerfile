@@ -1,9 +1,29 @@
+FROM node:24.15.0-bookworm-slim@sha256:4e6b70dd6cbfc88c8157ba19aa3d9f9cce6ba4703576d55459e45efcbc9c5f5d AS dashboard-deps
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY tsconfig.json ./
+COPY dashboard/ ./dashboard/
+
+FROM dashboard-deps AS dashboard-build
+RUN --network=none npm run build
+
+FROM dashboard-deps AS dashboard-check
+COPY .oxlintrc.json .oxfmtrc.json ./
+RUN --network=none npm run check
+
 FROM rust:1.99.0-bookworm@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6 AS rust-deps
 WORKDIR /app
-COPY . .
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY src/ ./src/
 RUN cargo fetch --locked
+COPY database/ ./database/
+COPY static/ ./static/
+COPY --from=dashboard-build /app/dist/*.js ./dist/
 
 FROM rust-deps AS rust-check
+COPY tests/ ./tests/
+COPY worker/tests/fixtures/ ./worker/tests/fixtures/
 RUN --network=none cargo fmt --all -- --check && \
     cargo clippy --workspace --all-targets --all-features --frozen -- -D warnings && \
     cargo test --workspace --all-features --frozen

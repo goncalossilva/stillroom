@@ -70,4 +70,26 @@ docker build -t stillroom:local .
 docker compose up -d --pull never
 ```
 
-Run the same offline checks as CI with `docker build --target rust-check .` and `docker build --target python-check .`. The [frame simulator](tests/frame_simulator/README.md) exercises registration, delivery and acknowledgement without hardware.
+From a clean checkout, Docker builds the dashboard before both Rust checks and release compilation. Only dependency downloads need network access for the checks. Run the same targets as CI:
+
+```sh
+docker build --target dashboard-check .
+docker build --target rust-check .
+docker build --target python-check .
+```
+
+To work without Docker, use Node 24 (including npm) and the Rust toolchain in `rust-toolchain.toml`. From the repository root:
+
+```sh
+npm ci --ignore-scripts --no-audit --no-fund
+cargo fetch --locked
+
+# Offline from here. Check builds the dashboard, lints, checks formatting and runs contract tests.
+npm run check
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --all-features --frozen -- -D warnings
+cargo test --workspace --all-features --frozen
+cargo build --release --frozen --bin stillroom
+```
+
+After editing `dashboard/`, run `npm run build` (or `npm run check`) **before Cargo**. It replaces `dist/` rather than keeping old modules. Use `.js` paths for browser imports and register new modules in `src/web.rs`; Rust embeds them in the binary. Node isn’t needed at runtime. Use `npm run format` to format TypeScript. See [worker checks](worker/README.md#development-checks) for Python and the [frame simulator](tests/frame_simulator/README.md) for registration, delivery and acknowledgement without hardware.
