@@ -126,47 +126,56 @@ export function createCalendar({ state, save }: { state: () => State; save: Save
     dialog(
       rule ? 'Edit special date' : 'New special date',
       `<form class="stack">
-    <div class="form-grid paired-fields"><label class="full">Name<input required maxlength="120" name="title" placeholder="São João in the kitchen" value="${html(rule?.title)}"></label>
+    <div class="form-grid"><label>Name<input required maxlength="120" name="title" placeholder="São João in the kitchen" value="${html(rule?.title)}"></label>
       <label>Date type<select name="kind">${Object.entries(dateKinds)
         .map(
           ([kind, label]) =>
             `<option value="${kind}"${ruleKind === kind ? ' selected' : ''}>${label}</option>`,
         )
         .join('')}</select></label>
-      <label>Priority (highest wins)<input type="number" required name="priority" min="-2147483648" max="2147483647" step="1" value="${html(rule?.priority ?? 10)}"></label>
       <div class="form-grid full" data-date="once"><label>Start date<input type="date" name="once_start" required value="${ruleKind === 'once' ? html(rule?.start) : ''}"></label><label>End date (optional)<input type="date" name="once_end" value="${ruleKind === 'once' ? html(rule?.end) : ''}"></label></div>
       <div class="form-grid full paired-fields" data-date="annual"><label>Start (MM-DD)<input name="annual_start" required maxlength="5" pattern="[0-9]{2}-[0-9]{2}" placeholder="06-23" value="${rule?.kind === 'annual' ? html(rule.start.slice(-5)) : ''}"></label><label>End (MM-DD, optional)<input name="annual_end" maxlength="5" pattern="[0-9]{2}-[0-9]{2}" placeholder="06-24" value="${rule?.kind === 'annual' ? html(rule.end?.slice(-5)) : ''}"></label></div>
       <p class="full help" data-date="easter">Uses the date of Western Easter Sunday each year.</p><p class="full help" data-date="carnival">Uses Carnival Tuesday, 47 days before Western Easter Sunday.</p></div>
-    ${checkField(
-      'Frames',
-      'frame_ids',
-      frames.map(frame => [frame.id, frame.name]),
-      rule?.frame_ids,
-      'Leave unchecked to use all frames, including new ones.',
-    )}
-    ${checkField(
-      'People & cats',
-      'names',
-      [...subjectNames].map(name => [name, name]),
-      rule?.names,
-      subjectNames.size
-        ? 'Optional. At least one selected name must match.'
-        : 'No names yet. Name people or cats in Subjects.',
-    )}
-    ${checkField(
-      'Themes',
-      'themes',
-      [...themeNames].map(name => [name, name]),
-      rule?.themes,
-      themeNames.size
-        ? 'Optional. When you select both names and themes, the photo must match both groups.'
-        : 'No themes yet. Create one in Calendar → Themes.',
-    )}
+    <div class="rule-options">
+      ${filterDisclosure(
+        'Frames',
+        'frame_ids',
+        frames.map(frame => [frame.id, frame.name]),
+        rule?.frame_ids,
+        'All frames',
+        'Leave unchecked to use all frames, including new ones.',
+      )}
+      ${filterDisclosure(
+        'People & cats',
+        'names',
+        [...subjectNames].map(name => [name, name]),
+        rule?.names,
+        'No name filter',
+        subjectNames.size
+          ? 'Optional. At least one selected name must match.'
+          : 'No names yet. Name people or cats in Subjects.',
+      )}
+      ${filterDisclosure(
+        'Themes',
+        'themes',
+        [...themeNames].map(name => [name, name]),
+        rule?.themes,
+        'No theme filter',
+        themeNames.size
+          ? 'Optional. When you select both names and themes, the photo must match both groups.'
+          : 'No themes yet. Create one in Calendar → Themes.',
+      )}
+      <details${rule?.cadence || rule?.times?.length ? ' open' : ''}>
+        <summary class="section-summary">Change refresh schedule${icon('chevron')}</summary>
+        <div class="form-grid">${scheduleFields(rule, settings)}</div>
+        <button type="button" class="text-button" name="reset_schedule">Use household schedule</button>
+      </details>
+      <details>
+        <summary class="section-summary"><span>Advanced settings <span class="muted" data-priority-summary></span></span>${icon('chevron')}</summary>
+        <div class="form-grid"><label>Priority (highest wins)<input type="number" required name="priority" min="-2147483648" max="2147483647" step="1" value="${html(rule?.priority ?? 10)}"></label></div>
+      </details>
+    </div>
     <p class="help">If nothing matches, the frame keeps its picture.</p>
-    <details class="schedule-override"${rule?.cadence || rule?.times?.length ? ' open' : ''}><summary>Change refresh schedule</summary>
-      <div class="form-grid">${scheduleFields(rule, settings)}</div>
-      <button type="button" class="text-button" name="reset_schedule">Use household schedule</button>
-    </details>
     ${formErrorMarkup()}<div class="form-footer">${rule ? button('Delete rule', 'rule-delete', { danger: true, id: rule.id }) : ''}<button type="submit" class="button primary">Save</button></div>
   </form>`,
       true,
@@ -182,6 +191,7 @@ export function createCalendar({ state, save }: { state: () => State; save: Save
     }
     kind.addEventListener('change', updateDates);
     updateDates();
+    setupRuleSummaries(form);
     setupSchedule(form, rule, settings);
     bindForm(form, () => {
       const selectedKind = dateKind(kind.value);
@@ -298,12 +308,40 @@ function describeDates(rule: Rule): string {
   return rule.kind === 'annual' ? `${dates} every year` : dates;
 }
 
-function checkField(
+function setupRuleSummaries(form: HTMLFormElement): void {
+  for (const summary of form.querySelectorAll<HTMLElement>('[data-filter-summary]')) {
+    const details = summary.closest('details');
+    if (!details) continue;
+    const fallback = summary.dataset['filterSummary'] ?? '';
+    const update = () => {
+      const checked = [...details.querySelectorAll<HTMLInputElement>('input:checked')];
+      const preview = checked.slice(0, 2).map(input => input.labels?.item(0)?.textContent?.trim());
+      if (checked.length > 2) preview.push(`${checked.length - 2} more`);
+      summary.textContent = preview.length ? preview.join(', ') : fallback;
+    };
+    details.addEventListener('change', update);
+    update();
+  }
+  const priority = required('input[name="priority"]', HTMLInputElement, form);
+  const summary = $('[data-priority-summary]', form);
+  const update = () => {
+    summary.textContent = priority.validity.valid ? `Priority ${priority.value}` : 'Priority';
+  };
+  priority.addEventListener('input', update);
+  update();
+}
+
+function filterDisclosure(
   title: string,
   name: string,
   options: readonly (readonly [string, string])[],
   selected: readonly string[] = [],
+  fallback: string,
   help: string,
 ): string {
-  return `<fieldset><legend>${title}</legend><p class="help">${help}</p>${options.length ? `<div class="check-list">${options.map(([id, label]) => `<label class="check"><input type="checkbox" name="${name}" value="${html(id)}"${selected.includes(id) ? ' checked' : ''}> ${html(label)}</label>`).join('')}</div>` : ''}</fieldset>`;
+  const labelId = `rule-${name}-label`;
+  return `<details>
+    <summary class="section-summary"><span><span id="${labelId}">${html(title)}</span> <span class="muted" data-filter-summary="${html(fallback)}"></span></span>${icon('chevron')}</summary>
+    <fieldset aria-labelledby="${labelId}"><p class="help">${help}</p>${options.length ? `<div class="check-list">${options.map(([id, label]) => `<label class="check"><input type="checkbox" name="${name}" value="${html(id)}"${selected.includes(id) ? ' checked' : ''}> ${html(label)}</label>`).join('')}</div>` : ''}</fieldset>
+  </details>`;
 }

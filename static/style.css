@@ -262,7 +262,13 @@ button.region-box:focus-visible { outline: 2px solid white; box-shadow: 0 0 0 6p
 .calendar .section-head { margin-bottom: .75rem; }
 .settings-form { display: grid; grid-template-columns: 1.3fr .85fr 1fr; gap: 1.25rem; align-items: start; }
 .settings-form .form-footer, .settings-form .form-error { grid-column: 1 / -1; }
-.schedule-override[open] > summary { margin-bottom: .55rem; }
+.rule-options { border-bottom: 1px solid var(--line); }
+.rule-options > details { border-top: 1px solid var(--line); }
+.rule-options > details[open] { padding-bottom: .55rem; }
+.rule-options .section-summary { min-height: 44px; padding: .55rem 0; border: 0; }
+.rule-options .section-summary .muted { margin-inline-start: .45rem; }
+.rule-options fieldset .help { margin-top: 0; }
+.rule-options .check { min-height: 44px; cursor: pointer; }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .9rem; }
 .form-grid .full { grid-column: 1 / -1; }
 label, legend, .field-title { display: block; font-size: .875rem; line-height: 1.4; }
