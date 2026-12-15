@@ -15,7 +15,7 @@ pub use photos::photo_ids;
 mod portraits;
 pub(crate) use portraits::PortraitCache;
 mod protocol;
-pub use protocol::{image, pull, signal};
+pub use protocol::{INVALID_REQUEST, UNKNOWN_FRAME, UNKNOWN_RECEIPT, image, pull, signal};
 #[cfg(test)]
 mod tests;
 

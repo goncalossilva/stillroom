@@ -33,6 +33,7 @@ pub(crate) fn crop_subject(row: &Row<'_>) -> rusqlite::Result<crate::device::Cro
     })
 }
 
+pub const PHOTO_NOT_FOUND: &str = "Photo not found";
 const PAGE_SIZE: i64 = 48;
 const NAME_LIMIT: usize = 120;
 const ID_LIMIT: usize = 255;
@@ -71,7 +72,7 @@ pub fn photo(c: &Connection, id: &str) -> Result<Value, String> {
     })
     .optional()
     .map_err(db_error)?
-    .ok_or_else(|| "Photo not found".into())
+    .ok_or_else(|| PHOTO_NOT_FOUND.into())
 }
 
 pub fn photos(c: &Connection, offset: usize) -> Result<Value, String> {
@@ -433,7 +434,7 @@ fn set_photo_theme(c: &Connection, input: &Value) -> Result<(), String> {
         "SELECT EXISTS(SELECT 1 FROM photos WHERE id = ?1 AND available)",
         id,
     )? {
-        return Err("Photo not found".into());
+        return Err(PHOTO_NOT_FOUND.into());
     }
     c.execute(
         "INSERT INTO photo_themes (photo_id, name, enabled) VALUES (?1, ?2, ?3)

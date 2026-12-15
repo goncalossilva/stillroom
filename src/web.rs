@@ -202,7 +202,9 @@ async fn library(
         laravel::task::spawn_blocking(move || engine::read_library(&database_path(), read)).await?;
     Ok(match result {
         Ok(data) => Json(data).into_response(),
-        Err(message) if matches!(message.as_str(), "Photo not found" | "Subject not found") => {
+        Err(message)
+            if message == catalog::PHOTO_NOT_FOUND || message == catalog::subjects::NOT_FOUND =>
+        {
             failure(StatusCode::NOT_FOUND, &message)
         }
         Err(_) => failure(
@@ -375,10 +377,10 @@ fn frame_token(headers: &HeaderMap) -> Option<String> {
 fn frame_response(result: Result<Value, String>) -> Response {
     match result {
         Ok(data) => Json(data).into_response(),
-        Err(message) if matches!(message.as_str(), "Unknown frame" | "Unknown receipt") => {
+        Err(message) if message == engine::UNKNOWN_FRAME || message == engine::UNKNOWN_RECEIPT => {
             no_frame()
         }
-        Err(message) if message == "Invalid device request" => {
+        Err(message) if message == engine::INVALID_REQUEST => {
             failure(StatusCode::BAD_REQUEST, &message)
         }
         Err(_) => failure(

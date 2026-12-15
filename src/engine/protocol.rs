@@ -10,6 +10,10 @@ use crate::selection::Planner;
 use crate::timestamps::{parse, stamp};
 use crate::{catalog, device};
 
+pub const INVALID_REQUEST: &str = "Invalid device request";
+pub const UNKNOWN_FRAME: &str = "Unknown frame";
+pub const UNKNOWN_RECEIPT: &str = "Unknown receipt";
+
 pub fn pull(
     db: &Path,
     origin: &str,
@@ -20,7 +24,7 @@ pub fn pull(
     battery: Option<u8>,
 ) -> Result<Value> {
     if device_id.is_empty() || device_id.len() > 255 || pull_id.is_empty() || pull_id.len() > 255 {
-        return Err("Invalid device request".into());
+        return Err(INVALID_REQUEST.into());
     }
     let (filename, next) =
         record_pull(db, token, device_id, pull_id, cron_time, battery).map_err(message)?;
@@ -62,7 +66,7 @@ fn record_pull(
             },
         )
         .optional()?
-        .ok_or("Unknown frame")?;
+        .ok_or(UNKNOWN_FRAME)?;
     tx.execute(
         "UPDATE frames SET device_id=?,last_seen=?,battery=COALESCE(?,battery) WHERE id=?",
         params![device_id, stamp(now), battery.filter(|b| *b <= 100), frame],
@@ -167,7 +171,7 @@ pub fn signal(db: &Path, token: &str, pull_id: &str, success: bool) -> Result<Va
              (SELECT r.frame_id,r.slot FROM receipts r JOIN frames f ON r.frame_id=f.id WHERE f.token=? AND r.pull_id=?)
              RETURNING confirmed=1 AND photo_id IS NOT NULL",
             params![success,token,pull_id], |r| r.get(0),
-        ).optional()?.ok_or("Unknown receipt")?;
+        ).optional()?.ok_or(UNKNOWN_RECEIPT)?;
         tx.execute("UPDATE frames SET last_seen=?, snapshot=CASE WHEN ? THEN NULL ELSE snapshot END WHERE token=?",
             params![stamp(Timestamp::now()), displayed, token])?;
         Ok(json!({"status":200,"message":"Feedback recorded"}))

@@ -16,6 +16,7 @@ pub use review::recommendations;
 // are a review aid only; neither is an input to the frame planner.
 pub(crate) const MEMBERS: &str = include_str!("members.sql");
 pub const CHANGED: &str = "This group changed. Review it again before saving.";
+pub const NOT_FOUND: &str = "Subject not found";
 // Check the cached size too: an individual photo edit can shrink a group between passes.
 const MATCH_PAIR: &str = "CASE WHEN count(pair) FILTER (
     WHERE label IS NULL AND suggestion IS NULL AND NOT excluded AND pair > 0
@@ -75,7 +76,7 @@ pub fn detail(c: &Connection, id: &str) -> Result<Value, String> {
         };
         collection.push(appearance(row).map_err(super::db_error)?);
     }
-    let key = key.ok_or("Subject not found")?;
+    let key = key.ok_or(NOT_FOUND)?;
     let likely_matches = if can_match {
         matches::likely(c, &key)?
     } else {
