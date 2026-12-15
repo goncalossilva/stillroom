@@ -42,6 +42,8 @@ In **Calendar**, choose days and one or more local times, or hours and one start
 
 The highest-priority rule for the frame and local date wins. When a rule specifies both names and themes, a photo needs at least one match from **each** list. Among eligible photos, Stillroom favors different main subjects across frames, based on the names you’ve confirmed and how much of each subject is visible in the crop. Unnamed photos can still be picked. Capture dates help vary the selection, not infer age.
 
+[How Stillroom picks the next photo](docs/photo-selection.md) explains how far back it looks, how frames coordinate and why some people appear more often.
+
 ## Manage your library
 
 Copy the address while a photo, frame, subject review, theme or special date is open to share that view with someone who can reach Stillroom. Links open the current saved data, not unsaved edits or a deletion prompt.

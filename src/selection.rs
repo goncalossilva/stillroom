@@ -536,7 +536,7 @@ impl<'a> References<'a> {
                     add_weight(
                         &mut photos,
                         photo.as_str(),
-                        1.0 / (1.0 + f64::from(index) / 3.0),
+                        1.0 / (1.0 + (f64::from(index) / 3.0).powi(2)),
                     );
                 }
             } else if let Some(photo) = history.recent.first() {
@@ -569,7 +569,7 @@ impl<'a> References<'a> {
     fn repeat_reason(&self, id: &str, photo: &Photo) -> Option<&'static str> {
         if self.planned.photos.contains_key(id) {
             Some(" This photo is also planned for another frame.")
-        } else if self.photos.contains_key(id) || photo.offered_this_rotation {
+        } else if self.photos.contains_key(id) || photo.offers_this_rotation > 0 {
             if self
                 .history
                 .values()
@@ -595,6 +595,9 @@ impl<'a> References<'a> {
         let quality = 0.55 * matched.subject_prominence
             + 0.35 * matched.theme.map_or(0.0, |(_, score)| score);
         let exact_repeat = self.photos.get(id).copied().unwrap_or_default();
+        // A long special date can fill the window with just a couple of photos.
+        // Keep their counts below the cost of repeating a current photo or near-duplicate.
+        let rotation = f64::from(photo.offers_this_rotation.min(2));
         let (mut duplicate, mut scene, mut year) = (0.0_f64, 0.0_f64, 0.0_f64);
         let (mut scene_exposure, mut year_exposure) = (0.0_f64, 0.0_f64);
         for (&other_id, &weight) in &self.photos {
@@ -631,9 +634,7 @@ impl<'a> References<'a> {
                 + scene_variety
                 + year_variety
                 + 0.25 * proximity
-                - (6.0 * exact_repeat)
-                    .max(3.0 * duplicate)
-                    .max(f64::from(photo.offered_this_rotation)),
+                - (6.0 * exact_repeat).max(3.0 * duplicate).max(rotation),
             scene_variety,
             year_variety,
             near_duplicate: duplicate > 0.0,
@@ -685,7 +686,7 @@ struct Photo {
     captured: Option<Date>,
     vector: Vec<f32>,
     model: String,
-    offered_this_rotation: bool,
+    offers_this_rotation: u32,
 }
 
 struct Region {
@@ -793,14 +794,17 @@ impl VisibleSubjects<'_> {
 fn load_photos(db: &Connection) -> rusqlite::Result<BTreeMap<String, Photo>> {
     // Keep unavailable/excluded photos as comparison references, not as candidates.
     let mut photos = BTreeMap::new();
-    // Remember exact repeats for a full household rotation without comparing that
-    // many scene embeddings. A run of special dates shouldn't compound the penalty.
+    // Limit before grouping: every offer takes one slot in the household rotation.
     let mut statement = db.prepare(
-        "SELECT id,captured_at,embedding,model,available AND NOT excluded, id IN (
+        "WITH rotation AS (
             SELECT photo_id FROM deliveries WHERE photo_id IS NOT NULL AND confirmed IS NOT 0
             ORDER BY offered_at DESC, rowid DESC
             LIMIT (SELECT count(*) FROM photos WHERE available AND NOT excluded)
-         ),width,height FROM photos",
+         ), counts AS (
+            SELECT photo_id,count(*) AS offers FROM rotation GROUP BY photo_id
+         )
+         SELECT id,captured_at,embedding,model,available AND NOT excluded,coalesce(offers,0),width,height
+         FROM photos LEFT JOIN counts ON photo_id=id",
     )?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
@@ -816,7 +820,7 @@ fn load_photos(db: &Connection) -> rusqlite::Result<BTreeMap<String, Photo>> {
                 vector: raw.as_deref().map_or_else(Vec::new, embedding),
                 model: row.get(3)?,
                 eligible: row.get(4)?,
-                offered_this_rotation: row.get(5)?,
+                offers_this_rotation: row.get(5)?,
                 size: (row.get(6)?, row.get(7)?),
                 ..Photo::default()
             },
@@ -1399,6 +1403,88 @@ mod tests {
                 );
                 delivery(&db, "hall", id, &slot, Some(true))?;
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_near_duplicate_can_return_near_the_end_of_the_recent_window() -> TestResult {
+        let db = catalog()?;
+        frame(&db, "hall")?;
+        photo(&db, "first", None, &[1.0, 0.0], None)?;
+        photo(&db, "burst", None, &[1.0, 0.0], Some("Ana"))?;
+        photo(&db, "other", None, &[], None)?;
+        delivery(&db, "hall", "first", "2026-06-01T08:00:00Z", Some(true))?;
+        let slots = [("hall".into(), at(SLOT)?)];
+        let recent = plan(&db, &slots)?;
+        assert_eq!(recent["hall"].photo_id.as_deref(), Some("other"));
+
+        for day in 2..=12 {
+            let id = format!("later-{day}");
+            photo(&db, &id, None, &[], None)?;
+            let slot = format!("2026-06-{day:02}T08:00:00Z");
+            delivery(&db, "hall", &id, &slot, Some(true))?;
+        }
+        let older = plan(&db, &slots)?;
+        assert_eq!(older["hall"].photo_id.as_deref(), Some("burst"));
+        Ok(())
+    }
+
+    #[test]
+    fn rotation_counts_offers_across_frames_even_on_special_dates() -> TestResult {
+        let db = catalog()?;
+        frame(&db, "kitchen")?;
+        for id in ["a", "b"] {
+            photo(&db, id, None, &[], Some("Ana"))?;
+        }
+        photo(&db, "other", None, &[], None)?;
+        photo(&db, "latest", None, &[], None)?;
+        db.execute(
+            "INSERT INTO rules (title,kind,start,frame_ids,names,themes,priority)
+             VALUES ('Birthday','annual','06-24','[]','[\"Ana\"]','[]',1)",
+            [],
+        )?;
+        // The last four nonfailed offers include A twice and B once. Neither is
+        // the kitchen's latest offer or confirmation.
+        for (day, id, confirmed) in [
+            (1, "b", Some(true)),
+            (2, "a", Some(true)),
+            (3, "b", Some(true)),
+            (4, "a", None),
+            (5, "b", Some(false)),
+            (6, "latest", Some(true)),
+        ] {
+            let slot = format!("2026-06-{day:02}T08:00:00Z");
+            delivery(&db, "kitchen", id, &slot, confirmed)?;
+        }
+        let picks = plan(&db, &[("hall".into(), at(SLOT)?)])?;
+        assert_eq!(picks["hall"].photo_id.as_deref(), Some("b"));
+        assert!(picks["hall"].reason.contains("offered before"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_long_special_date_keeps_alternating_its_two_photos() -> TestResult {
+        let db = catalog()?;
+        frame(&db, "hall")?;
+        for id in ["a", "b"] {
+            photo(&db, id, None, &[], Some("Ana"))?;
+        }
+        for n in 0..14 {
+            photo(&db, &format!("other-{n}"), None, &[], None)?;
+        }
+        db.execute(
+            "INSERT INTO rules (title,kind,start,end,frame_ids,names,themes,priority)
+             VALUES ('Holiday','annual','06-01','06-30','[]','[\"Ana\"]','[]',1)",
+            [],
+        )?;
+        // Keep going after both photos have filled the entire household window.
+        for day in 1..=18 {
+            let slot = format!("2026-06-{day:02}T08:00:00Z");
+            let picks = plan(&db, &[("hall".into(), at(&slot)?)])?;
+            let id = picks["hall"].photo_id.as_deref().ok_or("no pick")?;
+            assert_eq!(id, if day % 2 == 0 { "b" } else { "a" });
+            delivery(&db, "hall", id, &slot, Some(true))?;
         }
         Ok(())
     }
