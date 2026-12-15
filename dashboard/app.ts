@@ -147,7 +147,7 @@ function openDashboard(initial: State) {
 
   function applyState(snapshot: State) {
     data = snapshot;
-    photos.resetPhotoCatalog(snapshot.photo_total, new Map([[0, snapshot.photos]]));
+    photos.resetPhotoCatalog(snapshot.photo_total, snapshot.photo_days, new Map([[0, snapshot.photos]]));
   }
 
   function render() {

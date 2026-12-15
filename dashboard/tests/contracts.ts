@@ -7,6 +7,7 @@ import {
   decodeSubjects,
   parseUpdate,
 } from '../contracts.js';
+import { PhotoLayout } from '../grid.js';
 import { frameDialogHash, photoDialogParams } from '../routing.js';
 
 // A small household in the shape returned by engine::state_page. Older confirmed
@@ -69,6 +70,7 @@ const state = {
   settings: { timezone: 'Europe/Lisbon', cadence: 1, cadence_unit: 'days', times: ['05:00'] },
   photos: [photo],
   photo_total: 1,
+  photo_days: [{ date: null, count: 1 }],
   frames: [frame],
   names: [],
   examples: [],
@@ -115,6 +117,27 @@ check(
 check(workspace.photos[0]?.regions[0]?.id === 'a', 'Missing region');
 check(decodePhotos({ photo_total: 49, photos: [photo] }, 48).photos[0]?.id === id, 'Missing last page');
 invalid(() => decodePhotos({ photo_total: 49, photos: [] }, 48));
+invalid(() => decodeState({ ...state, photo_days: [] }));
+invalid(() => decodeState({ ...state, photo_days: [{ date: 'not a day', count: 1 }] }));
+check(workspace.photo_days[0]?.date === null, 'Undated photos lost');
+
+// A short first day, a date covering two pages and undated photos share the same index space.
+const days = [
+  { date: '2026-07-14', count: 3 },
+  { date: '2026-07-13', count: 48 },
+  { date: null, count: 5 },
+];
+const wide = new PhotoLayout(days, 4, 444, 12, 40);
+const crossPage = wide.row(wide.rowForPhoto(48));
+check(crossPage.start === 47 && crossPage.end === 51, 'A date row crossing a page boundary was split');
+check(wide.row(0).end === 3 && wide.row(1).start === 3, 'Photos from different days share a row');
+check(wide.row(wide.rowCount - 1).end === 56 && wide.rowCount === 15, 'Undated photo rows lost');
+const undated = wide.row(wide.rowForPhoto(51));
+const anchor = wide.position(undated.top + 10);
+check(anchor.index === 51, 'Heading belongs to the first row of its own date');
+const narrow = new PhotoLayout(days, 2, 328, 8, 40);
+check(narrow.position(narrow.offset(anchor)).index === 51, 'Date heading lost its scroll anchor on resize');
+check(narrow.rowAt(narrow.height) === narrow.rowCount - 1, 'Viewport ran past the final photo row');
 invalid(() =>
   decodeState({ ...state, photos: [{ ...photo, regions: [{ ...photo.regions[0], kind: 'dog' }] }] }),
 );

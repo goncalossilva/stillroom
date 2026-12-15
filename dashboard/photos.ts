@@ -1,5 +1,13 @@
 import { action, ApiError, getPhoto, getPhotoIds, getPhotos, uploadPhoto, type Save } from './api.js';
-import { kind, normalizedRegion, type Crop, type Photo, type Region, type State } from './contracts.js';
+import {
+  kind,
+  normalizedRegion,
+  type Crop,
+  type Photo,
+  type PhotoDay,
+  type Region,
+  type State,
+} from './contracts.js';
 import {
   bindForm,
   closeDialogTo,
@@ -47,6 +55,7 @@ const dimensions: readonly [keyof Crop, string][] = [
 
 type Catalog = {
   total: number;
+  days: readonly PhotoDay[];
   pages: Map<number, readonly Photo[]>;
   pending: Map<number, AbortController>;
   failed: Set<number>;
@@ -83,7 +92,7 @@ export function createPhotos({
   state: () => State;
   save: Save;
 }) {
-  let photoCatalog: Catalog = { total: 0, pages: new Map(), pending: new Map(), failed: new Set() };
+  let photoCatalog: Catalog = { total: 0, days: [], pages: new Map(), pending: new Map(), failed: new Set() };
   let photoGrid: PhotoGrid | undefined;
   let lastPosition: GridPosition | undefined;
   let activePhoto: Photo | undefined;
@@ -166,9 +175,13 @@ export function createPhotos({
     dispatch,
   };
 
-  function resetPhotoCatalog(total: number, pages = new Map<number, readonly Photo[]>()): void {
+  function resetPhotoCatalog(
+    total: number,
+    days: readonly PhotoDay[],
+    pages = new Map<number, readonly Photo[]>(),
+  ): void {
     for (const controller of photoCatalog.pending.values()) controller.abort();
-    photoCatalog = { total, pages, pending: new Map(), failed: new Set() };
+    photoCatalog = { total, days, pages, pending: new Map(), failed: new Set() };
   }
 
   function mount(top: number): void {
@@ -516,9 +529,7 @@ export function createPhotos({
   </section>`;
   }
 
-  function renderPhotoTile(photo: Photo, index: number): string {
-    const number = index + 1;
-    const title = html(photoTitle(photo, `Photo ${number}`));
+  function renderPhotoTile(photo: Photo, index: number, date: string): string {
     const id = html(photo.id);
     const labels = photo.regions.filter(region => region.labelable && region.label).length;
     const themes = photo.themes.filter(theme => theme.enabled).length;
@@ -528,15 +539,15 @@ export function createPhotos({
     const status =
       excluded ||
       `${labels} ${labels === 1 ? 'label' : 'labels'}, ${themes} ${themes === 1 ? 'theme' : 'themes'}`;
-    const description = `${title}${photo.filename || photo.captured_at ? `, photo ${number}` : ''}. ${status}`;
-    const content = `${media(photo.id)}<span class="photo-caption" aria-hidden="true">${title}</span>${counts ? `<span class="photo-status" aria-hidden="true">${counts}</span>` : ''}`;
+    const description = `photo ${index + 1}, ${html(date)}. ${status}`;
+    const content = `${media(photo.id)}${counts ? `<span class="photo-status" aria-hidden="true">${counts}</span>` : ''}`;
     const control = `data-photo-index="${index}" tabindex="-1"`;
     if (photoSelection) {
-      return `<div class="photo-tile photo-choice" title="${title} · ${status}">${content}
+      return `<div class="photo-tile photo-choice">${content}
       <input type="checkbox" ${control} data-photo-select="${id}" aria-label="Select ${description}"${photoSelection.ids.has(photo.id) ? ' checked' : ''}${photoSelection.positions.has(photo.id) ? '' : ' disabled'}>
       <span class="photo-checkbox" aria-hidden="true">${icon('check')}</span></div>`;
     }
-    return `<button type="button" class="photo-tile" ${control} data-action="photo-open" data-id="${id}" aria-label="Open ${description}" title="${title} · ${status}">${content}</button>`;
+    return `<button type="button" class="photo-tile" ${control} data-action="photo-open" data-id="${id}" aria-label="Open ${description}">${content}</button>`;
   }
 
   function requestPhotoPages(needed: ReadonlySet<number>): void {
@@ -561,12 +572,17 @@ export function createPhotos({
     const controller = new AbortController();
     catalog.pending.set(offset, controller);
     try {
-      const { photos, photo_total: total } = await getPhotos(offset, controller.signal);
+      const {
+        photos,
+        photo_total: total,
+        photo_days: days,
+      } = await getPhotos(offset, catalog.total, controller.signal);
       if (controller.signal.aborted) return;
       if (catalog.total !== total) {
-        // Offset pages from different library sizes cannot be safely combined.
+        // Offset pages and date groups from different library sizes cannot be combined.
+        if (!days) throw new Error('Missing updated photo date index');
         catalog.pending.delete(offset);
-        resetPhotoCatalog(total, new Map([[offset, photos]]));
+        resetPhotoCatalog(total, days, new Map([[offset, photos]]));
         updatePhotoDetail();
       } else {
         catalog.pages.set(offset, photos);

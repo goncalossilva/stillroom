@@ -76,7 +76,7 @@ pub fn photo(c: &Connection, id: &str) -> Result<Value, String> {
     .ok_or_else(|| PHOTO_NOT_FOUND.into())
 }
 
-pub fn photos(c: &Connection, offset: usize) -> Result<Value, String> {
+pub fn photos(c: &Connection, offset: usize, known_total: Option<i64>) -> Result<Value, String> {
     let offset = i64::try_from(offset).map_err(|_| "Photo offset is too large")?;
     let (photo_total, pending) = c
         .query_row(
@@ -91,11 +91,30 @@ pub fn photos(c: &Connection, offset: usize) -> Result<Value, String> {
         params![PAGE_SIZE, offset],
         |row| read_photo(c, row),
     )?;
-    Ok(json!({"photos": photos, "photo_total": photo_total, "analysis_pending": pending}))
+    let mut page =
+        json!({"photos": photos, "photo_total": photo_total, "analysis_pending": pending});
+    // Normal scroll requests reuse the date index from the state snapshot. If the
+    // size changed, return a replacement from the same transaction as this page.
+    if known_total.is_some_and(|known| known != photo_total) {
+        page["photo_days"] = Value::Array(photo_days(c)?);
+    }
+    Ok(page)
+}
+
+fn photo_days(c: &Connection) -> Result<Vec<Value>, String> {
+    // Match the gallery's captured_at order using the day at the camera, not UTC.
+    rows(
+        c,
+        "SELECT substr(captured_at, 1, 10) AS day, count(*) FROM photos WHERE available
+         GROUP BY day ORDER BY day DESC",
+        [],
+        |row| Ok(json!({"date":row.get::<_, Option<String>>(0)?, "count":row.get::<_, i64>(1)?})),
+    )
 }
 
 pub fn library(c: &Connection, offset: usize) -> Result<Value, String> {
-    let mut catalog = photos(c, offset)?;
+    let mut catalog = photos(c, offset, None)?;
+    catalog["photo_days"] = Value::Array(photo_days(c)?);
     let names = rows(
         c,
         "SELECT DISTINCT name FROM labels ORDER BY name COLLATE NOCASE, name",
@@ -1440,6 +1459,31 @@ mod tests {
         assert_eq!(next["photos"].as_array().ok_or("expected photos")?.len(), 1);
         assert_eq!(next["photos"][0]["id"], "photo-48");
         assert_eq!(photo(&c, "photo-48")?, next["photos"][0]);
+        Ok(())
+    }
+
+    #[test]
+    fn keeps_photo_date_groups_in_gallery_order_across_pages() -> TestResult {
+        let c = db()?;
+        for index in 0..51 {
+            insert_photo(&c, &format!("photo-{index:02}"), index != 50)?;
+        }
+        c.execute_batch(
+            "UPDATE photos SET captured_at='2026-07-13T23:59:00-03:00' WHERE id < 'photo-49';
+             UPDATE photos SET captured_at='2026-07-14T00:01:00+03:00' WHERE id='photo-00';
+             UPDATE photos SET captured_at='2026-07-15T00:00:00' WHERE id='photo-50';",
+        )?;
+        let days = json!([
+            {"date":"2026-07-14", "count":1},
+            {"date":"2026-07-13", "count":48},
+            {"date":null, "count":1},
+        ]);
+        assert_eq!(library(&c, 0)?["photo_days"], days);
+        let next = photos(&c, 48, Some(50))?;
+        assert_eq!(next["photos"][0]["id"], "photo-48");
+        assert_eq!(next["photos"][1]["id"], "photo-49");
+        assert!(next.get("photo_days").is_none());
+        assert_eq!(photos(&c, 48, Some(49))?["photo_days"], days);
         Ok(())
     }
 

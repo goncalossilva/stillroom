@@ -93,8 +93,10 @@ export class ApiError extends Error {
 
 export const getState = () => request('state', decodeState);
 export const getPhotoIds = () => request('photo-ids', decodePhotoIds);
-export const getPhotos = (offset: number, signal: AbortSignal) =>
-  request(`photos?offset=${offset}`, input => decodePhotos(input, offset), { signal });
+export const getPhotos = (offset: number, knownTotal: number, signal: AbortSignal) =>
+  request(`photos?offset=${offset}&known_total=${knownTotal}`, input => decodePhotos(input, offset), {
+    signal,
+  });
 export const getPhoto = (id: string) =>
   request(`photos/${encodeURIComponent(id)}`, input => {
     const photo = decodePhoto(input);

@@ -13,6 +13,7 @@ export type Frame = ReturnType<typeof frame>;
 export type Delivery = Frame['history'][number];
 export type Orientation = 'portrait' | 'landscape';
 export type Photo = ReturnType<typeof decodePhoto>;
+export type PhotoDay = { date: string | null; count: number };
 export type Region = Photo['regions'][number];
 export type Crop = ReturnType<typeof crop>;
 export type Kind = 'person' | 'cat';
@@ -26,6 +27,8 @@ export function decodeState(input: unknown) {
   const data = record(input);
   const settings = record(data['settings']);
   const cadence_unit = unit(settings['cadence_unit']);
+  const { photos, photo_total, photo_days } = decodePhotos(data, 0);
+  if (!photo_days) throw new Error('The server did not send a photo date index.');
   return {
     library_revision: count(data['library_revision']),
     frame_revision: count(data['frame_revision']),
@@ -37,7 +40,9 @@ export function decodeState(input: unknown) {
       times: localTimes(settings['times'], cadence_unit),
     },
     frames: list(data['frames'], frame),
-    ...decodePhotos(data, 0),
+    photos,
+    photo_total,
+    photo_days,
     names: list(data['names'], text),
     examples: list(data['examples'], item => {
       const e = record(item);
@@ -78,7 +83,33 @@ export function decodePhotos(input: unknown, offset: number) {
   if (photos.length !== Math.max(0, Math.min(pageSize, total - offset))) {
     throw new Error('The server did not send a complete photo page.');
   }
-  return { photos, photo_total: total };
+  return {
+    photos,
+    photo_total: total,
+    photo_days: data['photo_days'] === undefined ? undefined : photoDays(data['photo_days'], total),
+  };
+}
+
+function photoDays(input: unknown, total: number): PhotoDay[] {
+  const days = list(input, item => {
+    const day = record(item);
+    return { date: nullable(day['date'], text), count: count(day['count']) };
+  });
+  let previous: string | null | undefined;
+  let sum = 0;
+  for (const { date, count } of days) {
+    if (
+      !count ||
+      previous === null ||
+      (date !== null && (!/^\d{4}-\d{2}-\d{2}$/.test(date) || (previous !== undefined && date >= previous)))
+    ) {
+      throw new Error('The server sent an invalid photo date group.');
+    }
+    previous = date;
+    sum += count;
+  }
+  if (sum !== total) throw new Error('The server did not send a complete photo date index.');
+  return days;
 }
 
 export function decodePhoto(input: unknown) {

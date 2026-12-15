@@ -209,13 +209,16 @@ li:last-child { padding-bottom: 0; }
 .photo-upload-feedback progress { width: min(100%, 16rem); height: .45rem; accent-color: var(--accent); }
 .photo-upload-feedback ul { margin-top: .35rem; max-height: 12rem; overflow: auto; }
 .photo-upload-feedback li { display: block; padding-block: .4rem; }
-.photo-grid { --photo-columns: 4; column-gap: 1rem; position: relative; overflow-anchor: none; user-select: none; }
-.photo-row { position: absolute; inset-inline: 0; display: grid; grid-template-columns: repeat(var(--photo-columns), minmax(0, 1fr)); column-gap: inherit; }
+/* The virtual grid uses the computed row gap as the space reserved for a date heading. */
+.photo-grid { --photo-columns: 4; column-gap: 1rem; row-gap: 2.5rem; position: relative; overflow-anchor: none; user-select: none; }
+.photo-grid-row { position: absolute; inset-inline: 0; column-gap: inherit; }
+.photo-row { display: grid; grid-template-columns: repeat(var(--photo-columns), minmax(0, 1fr)); column-gap: inherit; }
+.photo-date { display: flex; align-items: center; gap: .85rem; padding-top: .35rem; color: var(--muted); font: 500 1rem/1.3 var(--display); letter-spacing: 0; }
+.photo-date::after { content: ''; height: 1px; min-width: 1rem; flex: 1; background: var(--line); }
 .photo-tile, .photo-placeholder { display: block; width: 100%; position: relative; padding: 0; background: none; border: 0; border-radius: 12px; overflow: hidden; }
 .photo-placeholder { aspect-ratio: 4 / 3; background: var(--wash); }
 .photo-tile .media { aspect-ratio: 4 / 3; }
-.photo-caption, .photo-status { position: absolute; bottom: 10px; left: 10px; max-width: calc(100% - 20px); padding: .24rem .5rem; border-radius: 6px; color: white; background: #201e1aaa; font: .7rem/1.4 var(--mono); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.photo-status { display: flex; align-items: center; gap: .25rem; inset: 10px 10px auto auto; }
+.photo-status { position: absolute; top: 10px; right: 10px; display: flex; align-items: center; gap: .25rem; padding: .24rem .5rem; border-radius: 6px; color: white; background: #201e1aaa; font: .7rem/1.4 var(--mono); }
 .photo-status .icon:not(:first-child) { margin-left: .35rem; }
 .photo-choice > input[type='checkbox'] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 .photo-choice:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 3px; }
@@ -346,7 +349,7 @@ dialog::backdrop { background: #211d196b; }
   .setup .mat { width: 43%; }
   .setup h1 + p { margin-top: .75rem; font-size: .9rem; }
   .photo-grid { --photo-columns: 2; column-gap: .5rem; }
-  .photo-caption, .photo-status { font-size: .65rem; padding: .2rem .4rem; }
+  .photo-status { font-size: .65rem; padding: .2rem .4rem; }
   .photo-tile, .photo-placeholder { border-radius: 9px; }
   .settings-form { gap: 1rem; }
   .section-head, li { flex-wrap: wrap; }
@@ -415,5 +418,5 @@ dialog::backdrop { background: #211d196b; }
 #startup-skeleton .frame-screen { background: var(--wash); }
 #startup-skeleton .frame-screen::after { content: ''; width: var(--long-side); aspect-ratio: 4 / 3; background: var(--line); border-radius: 3px; }
 #startup-skeleton .frame-grid .skeleton-copy::before { height: 1.5rem; }
-#startup-skeleton .photo-row { position: static; row-gap: 1rem; }
+#startup-skeleton .photo-row { row-gap: 1rem; }
 .skeleton .region-stage { width: 100%; aspect-ratio: 4 / 3; max-height: min(48dvh, 500px); }

@@ -113,6 +113,7 @@ async fn dashboard_origin(request: Request, next: Next) -> Response {
 struct Page {
     #[serde(default)]
     offset: usize,
+    known_total: Option<i64>,
 }
 
 async fn state(Query(page): Query<Page>) -> laravel::Result<Response> {
@@ -160,7 +161,7 @@ async fn updates() -> EventStream {
 }
 
 async fn photos(Query(page): Query<Page>) -> laravel::Result<Response> {
-    library(move |c| catalog::photos(c, page.offset)).await
+    library(move |c| catalog::photos(c, page.offset, page.known_total)).await
 }
 
 async fn photo(Params(id): Params<String>) -> laravel::Result<Response> {
