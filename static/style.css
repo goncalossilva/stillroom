@@ -221,13 +221,13 @@ li:last-child { padding-bottom: 0; }
 .photo-tools { flex-wrap: wrap; gap: .2rem .55rem; }
 .photo-tools .caption { margin: 0; flex: 1; }
 #photo-library:not(.has-photos) { padding-block: clamp(2rem, 7vw, 6rem); text-align: center; }
-#photo-library:not(.has-photos) .caption, .is-drop-target .caption { display: none; }
-.has-photos:not(.is-drop-target) .photo-upload, .photo-choice .photo-status { display: none; }
+#photo-library:not(.has-photos) .caption, .has-photos .photo-upload, .photo-choice .photo-status { display: none; }
 .photo-tools #photo-selection-status { color: var(--muted); }
 .photo-load-error { position: absolute; inset: 100% auto auto 0; max-width: 100%; display: flex; align-items: center; gap: .75rem; box-shadow: 0 2px 12px #3a30231a; }
 .photo-upload { flex: 1; padding: .5rem; text-align: center; }
 .photo-drop-hint { display: none; }
-.is-drop-target .photo-upload { background: var(--wash); border-radius: 8px; outline: 1px dashed var(--accent); }
+#photo-drop { position: fixed; inset: 0; z-index: 4; pointer-events: none; display: grid; place-content: center; gap: .45rem; text-align: center; padding: 2rem; background: color-mix(in srgb, var(--paper) 86%, transparent); backdrop-filter: blur(2px); }
+#photo-drop::before { content: ''; position: absolute; inset: 1rem; border: 2px dashed var(--accent); border-radius: 12px; }
 /* The virtual grid uses the computed row gap as the space reserved for a date heading. */
 .photo-grid { --photo-columns: 4; column-gap: 1rem; row-gap: 2.5rem; position: relative; overflow-anchor: none; user-select: none; }
 .photo-grid-row { position: absolute; inset-inline: 0; column-gap: inherit; }

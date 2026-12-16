@@ -2,12 +2,48 @@ import { uploadPhoto } from './api.js';
 import { updateWorkspace, workspace } from './dialogs.js';
 import { $, asError, find, html, icon, required } from './dom.js';
 
+export const photoFormats = 'JPEG, PNG, HEIC, HEIF';
 const uploads = $('#photo-uploads');
 // Leave enough room to scroll the last row or form controls above the notices.
 new ResizeObserver(() => {
   const height = uploads.offsetHeight;
   document.documentElement.style.setProperty('--upload-inset', height ? `calc(${height}px + 2rem)` : '');
 }).observe(uploads);
+
+export function bindPhotoDrop(available: () => boolean, upload: (files: File[]) => Promise<void>) {
+  const overlay = document.createElement('div');
+  overlay.id = 'photo-drop';
+  overlay.hidden = true;
+  overlay.innerHTML = `<h2>Drop photos to upload</h2><p>${photoFormats}</p>`;
+  document.body.append(overlay);
+
+  // Chromium exposes dragged thumbnails as files. Don't import our own previews.
+  const preview = 'application/x-stillroom-preview';
+  document.addEventListener('dragstart', ({ dataTransfer }) => {
+    if (dataTransfer?.types.includes('Files')) dataTransfer.setData(preview, '1');
+  });
+  document.addEventListener('dragenter', handleDrag);
+  document.addEventListener('dragover', handleDrag);
+  document.addEventListener('drop', handleDrag);
+  document.addEventListener('dragleave', event => {
+    if (!event.relatedTarget) overlay.hidden = true;
+  });
+
+  function handleDrag(event: DragEvent) {
+    const data = event.dataTransfer;
+    if (!data?.types.includes('Files')) return;
+    // Never let a file drop navigate away from an edit, even when uploads are unavailable.
+    event.preventDefault();
+    const accept = !data.types.includes(preview) && available();
+    if (event.type === 'drop') {
+      overlay.hidden = true;
+      if (accept) void upload([...data.files]);
+    } else {
+      overlay.hidden = !accept;
+      data.dropEffect = accept ? 'copy' : 'none';
+    }
+  }
+}
 
 // The notification belongs to the batch, not the view that started it. Keep
 // failed batches available for review even if another upload starts.

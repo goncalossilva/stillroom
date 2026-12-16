@@ -45,7 +45,7 @@ import { PhotoGrid, PhotoSelection, photoPage, photoTile, selectionKey, type Gri
 import { createPhotoBrowser, type SectionPhotos } from './photo-browser.js';
 import { exampleHint, media, nameInput, portraitImage, sameName, subjectUrl, thumbUrl } from './portraits.js';
 import { pageHash, photoDialogParams, photoHref, route } from './routing.js';
-import { uploadBatch } from './uploads.js';
+import { bindPhotoDrop, photoFormats, uploadBatch } from './uploads.js';
 
 const photoDeleteBatchSize = 800;
 const groupingKey = 'stillroom.groupByDate';
@@ -133,25 +133,7 @@ export function createPhotos({
     checkbox.focus({ preventScroll: true });
     togglePhotoSelection(checkbox, event.shiftKey, checkbox.checked);
   });
-  document.addEventListener('dragover', event => {
-    const library = find('#photo-library', workspace);
-    if (!library || !event.dataTransfer?.types.includes('Files')) return;
-    event.preventDefault();
-    const accept = isPhotoDropTarget(event.target) && canUploadPhotos();
-    event.dataTransfer.dropEffect = accept ? 'copy' : 'none';
-    library.classList.toggle('is-drop-target', accept);
-  });
-  document.addEventListener('dragleave', event => {
-    const library = find('#photo-library.is-drop-target', workspace);
-    if (library && !isPhotoDropTarget(event.relatedTarget)) library.classList.remove('is-drop-target');
-  });
-  document.addEventListener('drop', event => {
-    const library = find('#photo-library', workspace);
-    if (!library || !event.dataTransfer?.types.includes('Files')) return;
-    event.preventDefault();
-    library.classList.remove('is-drop-target');
-    if (isPhotoDropTarget(event.target)) void uploadPhotos([...event.dataTransfer.files]);
-  });
+  bindPhotoDrop(canUploadPhotos, uploadPhotos);
   window.addEventListener('scroll', schedule, { passive: true });
   window.addEventListener('resize', schedule);
 
@@ -647,7 +629,7 @@ export function createPhotos({
   </div>`
       : `<div class="photo-tools spread">
     <p class="caption">${photoDetail()}</p>
-    <p class="help photo-upload"><span class="photo-drop-hint">Drop photos here · </span><span id="photo-upload-formats">JPEG, PNG, HEIC, HEIF</span></p>
+    <p class="help photo-upload"><span class="photo-drop-hint">Drop photos anywhere · </span><span id="photo-upload-formats">${photoFormats}</span></p>
     <div class="actions photo-browse-actions">
       ${button(groupByDate ? 'Hide dates' : 'Show dates', 'photo-group', { plain: true })}
       ${button('Select', 'photo-select', { plain: true })}
@@ -725,12 +707,8 @@ export function createPhotos({
     return { catalog: photoCatalog, offset, photos };
   }
 
-  function isPhotoDropTarget(target: EventTarget | null): boolean {
-    return target instanceof Element && !!target.closest('#photo-library, [data-action="photo-upload"]');
-  }
-
   function canUploadPhotos(): boolean {
-    return route().main === 'photos' && !modal.open && !photoSelection && !uploading;
+    return !modal.open && !photoSelection && !uploading;
   }
 
   async function uploadPhotos(files: File[]): Promise<void> {
