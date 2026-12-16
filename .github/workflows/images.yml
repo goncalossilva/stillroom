@@ -66,11 +66,12 @@ jobs:
           docker pull "$IMAGE@$DIGEST"
           docker tag "$IMAGE@$DIGEST" "$COMPOSE_IMAGE"
           echo "${{ matrix.arch }}=$DIGEST" >> "$GITHUB_OUTPUT"
-      - name: Boot production Compose and check photo isolation
+      - name: Boot production Compose and check host isolation
+        shell: bash
         run: |
           docker compose up --pull never --wait --wait-timeout 60
-          docker compose exec -T web test ! -e /photos
-          docker compose exec -T worker test ! -e /photos
+          docker compose ps --all --quiet | xargs docker inspect \
+            | jq -e 'all(.[].Mounts[]; .Type != "bind")'
           docker compose exec -T worker python - <<'PY'
           import os
 
