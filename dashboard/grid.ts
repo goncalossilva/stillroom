@@ -14,8 +14,6 @@ type GridOptions = {
   requestPages: (needed: ReadonlySet<number>) => void;
   groupByDate: () => boolean;
   renderTile: (photo: Photo, index: number) => string;
-  selectAll: () => boolean;
-  toggleSelection: (input: HTMLInputElement, extend: boolean, checked: boolean) => void;
 };
 
 export type GridPosition = {
@@ -121,11 +119,18 @@ export class PhotoSelection {
 
 export function selectionKey(
   event: KeyboardEvent,
-  { selectAll, toggleSelection }: Pick<GridOptions, 'selectAll' | 'toggleSelection'>,
+  {
+    selectAll,
+    toggleSelection,
+  }: {
+    selectAll: () => void;
+    toggleSelection: (input: HTMLInputElement, extend: boolean, checked: boolean) => void;
+  },
 ) {
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a' && selectAll()) {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
     event.preventDefault();
-    return true;
+    selectAll();
+    return;
   }
   const input = event.target;
   if (
@@ -135,9 +140,7 @@ export function selectionKey(
   ) {
     event.preventDefault();
     toggleSelection(input, event.shiftKey, !input.checked);
-    return true;
   }
-  return false;
 }
 
 export function photoPage(index: number): number {
@@ -412,7 +415,6 @@ export class PhotoGrid {
 
   private keydown(event: KeyboardEvent): void {
     const source = event.target instanceof HTMLElement ? event.target : undefined;
-    if (selectionKey(event, this.options)) return;
     if (!this.layout) return;
     const index = Number(source?.dataset['photoIndex'] ?? this.active);
     const target = gridTarget(event, this.layout, index, this.inset());

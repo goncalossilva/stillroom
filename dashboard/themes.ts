@@ -236,7 +236,6 @@ export function createThemes(save: Save) {
     const selectAll = () => {
       selection.selectAll();
       sync();
-      return true;
     };
     const toggleSelection = (box: HTMLInputElement, extend: boolean, checked: boolean) => {
       selection.toggle(box.value, extend, checked);

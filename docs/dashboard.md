@@ -32,7 +32,7 @@ Open a photo to see its filename. Browse with the arrow keys, **Previous** and *
 - Under **Themes**, select a theme’s name to open it. **Confirm** or **Reject** a suggestion, or use the checkbox to change whether the photo belongs to that theme.
 - **Exclude from frames** takes a photo out of rotation without losing your reviews.
 - **Delete photo** removes Stillroom’s copies, labels and scores after confirmation. It doesn’t erase delivery history or copies sent to a frame’s gallery.
-- To delete several photos, choose **Select**, pick the photos, then choose **Delete**. Shift-click the last photo to select a range, even if the first is off screen.
+- To delete several photos, choose **Select**, pick the photos, then choose **Delete**. Shift-click to select a range, or use **Select all** (Cmd+A or Ctrl+A) for the whole library. **Clear** unchecks all photos. **Cancel** or Escape leaves selection without deleting anything.
 
 ## Subjects
 

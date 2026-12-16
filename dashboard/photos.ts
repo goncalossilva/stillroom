@@ -41,7 +41,7 @@ import {
   required,
   value,
 } from './dom.js';
-import { PhotoGrid, PhotoSelection, photoPage, photoTile, type GridPosition } from './grid.js';
+import { PhotoGrid, PhotoSelection, photoPage, photoTile, selectionKey, type GridPosition } from './grid.js';
 import { createPhotoBrowser, type ThemePhotos } from './photo-browser.js';
 import { exampleHint, media, nameInput, portraitImage, sameName, subjectUrl, thumbUrl } from './portraits.js';
 import { pageHash, photoDialogParams, photoHref, route } from './routing.js';
@@ -212,6 +212,12 @@ export function createPhotos({
     workspace.innerHTML = page('Photos') + renderPhotos();
     syncPhotoUpload();
     const library = $('#photo-library', workspace);
+    if (photoSelection) {
+      library.onkeydown = event => {
+        if (event.key === 'Escape') setPhotoSelection(undefined);
+        else selectionKey(event, { selectAll: selectAllPhotos, toggleSelection: togglePhotoSelection });
+      };
+    }
     photoGrid = new PhotoGrid(
       $('.photo-grid', library),
       library,
@@ -220,8 +226,6 @@ export function createPhotos({
         groupByDate: () => groupByDate,
         requestPages: requestPhotoPages,
         renderTile: (photo, index) => photoTile(photo, index, photoSelection),
-        selectAll: selectAllPhotos,
-        toggleSelection: togglePhotoSelection,
       },
       position,
     );
@@ -299,7 +303,10 @@ export function createPhotos({
         setPhotoSelection(undefined);
         return;
       case 'photo-select-all':
-        selectAllPhotos();
+        if (photoSelection && photoSelection.ids.size === photoSelection.limit) {
+          photoSelection.clear();
+          syncPhotoSelection(photoSelection);
+        } else selectAllPhotos();
         return;
       case 'photo-delete':
         if (photoSelection) confirmPhotoDeletion(photoSelection);
@@ -633,7 +640,7 @@ export function createPhotos({
       ? `<div class="photo-tools spread">
     <p id="photo-selection-status" role="status">${photoSelection.ids.size} selected</p>
     <div class="actions">
-      ${button('Select all', 'photo-select-all', { plain: true })}
+      ${button(photoSelection.ids.size === photoSelection.limit ? 'Clear' : 'Select all', 'photo-select-all', { plain: true })}
       ${button('Cancel', 'photo-select-cancel', { plain: true })}
       ${button('Delete', 'photo-delete', { plain: true, danger: true, extra: photoSelection.ids.size ? '' : 'disabled' })}
     </div>
@@ -817,8 +824,10 @@ export function createPhotos({
     (find(`[data-action="${focus}"]`, workspace) || workspace).focus({ preventScroll: true });
   }
 
-  function syncPhotoSelection(ids: ReadonlySet<string>): void {
+  function syncPhotoSelection({ ids, limit }: PhotoSelection): void {
     $('#photo-selection-status', workspace).textContent = `${ids.size} selected`;
+    $('[data-action="photo-select-all"]', workspace).textContent =
+      ids.size === limit ? 'Clear' : 'Select all';
     required('[data-action="photo-delete"]', HTMLButtonElement, workspace).disabled = !ids.size;
     for (const input of workspace.querySelectorAll('input[data-photo-select]')) {
       if (!(input instanceof HTMLInputElement)) continue;
@@ -827,18 +836,17 @@ export function createPhotos({
     }
   }
 
-  function selectAllPhotos(): boolean {
-    if (!photoSelection) return false;
+  function selectAllPhotos(): void {
+    if (!photoSelection) return;
     photoSelection.selectAll();
-    syncPhotoSelection(photoSelection.ids);
-    return true;
+    syncPhotoSelection(photoSelection);
   }
 
   function togglePhotoSelection(input: HTMLInputElement, extend: boolean, checked: boolean): void {
     const id = input.dataset['photoSelect'];
     if (!photoSelection || id == null) return;
     photoSelection.toggle(id, extend, checked);
-    syncPhotoSelection(photoSelection.ids);
+    syncPhotoSelection(photoSelection);
   }
 
   function confirmPhotoDeletion(target: Photo | PhotoSelection): void {
