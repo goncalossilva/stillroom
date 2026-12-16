@@ -37,10 +37,8 @@ type PaintedRow = {
 
 export function photoTile(photo: Photo | ThemePhoto, index: number, selection?: PhotoSelection) {
   const id = html(photo.id);
-  const status = photoStatus(photo);
-  const date = photo.captured_at ? html(formatDate(photo.captured_at.slice(0, 10))) : 'Unknown date';
-  const description = [`photo ${index + 1}, ${date}`, status.description].filter(Boolean).join('. ');
-  const content = `${media(photo.id)}${status.badge ? `<span class="photo-status" aria-hidden="true">${status.badge}</span>` : ''}`;
+  const { content, description: details } = photoThumbnail(photo);
+  const description = `photo ${index + 1}, ${details}`;
   const control = `data-photo-index="${index}"${'regions' in photo ? ' tabindex="-1"' : ''}`;
   if (selection) {
     return `<div class="photo-tile photo-choice">${content}
@@ -48,6 +46,14 @@ export function photoTile(photo: Photo | ThemePhoto, index: number, selection?: 
       <span class="photo-checkbox" aria-hidden="true">${icon('check')}</span></div>`;
   }
   return `<a class="photo-tile" href="${html(photoHref(photo.id))}" ${control} data-action="photo-open" data-id="${id}" aria-label="Open ${description}">${content}</a>`;
+}
+
+export function photoThumbnail(photo: Photo | ThemePhoto, id = photo.id) {
+  const status = photoStatus(photo);
+  const date = photo.captured_at ? html(formatDate(photo.captured_at.slice(0, 10))) : 'Unknown date';
+  const description = [date, status.description].filter(Boolean).join('. ');
+  const content = `${media(id)}${status.badge ? `<span class="photo-status" aria-hidden="true">${status.badge}</span>` : ''}`;
+  return { content, description };
 }
 
 export function photoStatus(photo: Photo | ThemePhoto) {

@@ -620,7 +620,7 @@ fn read_regions(c: &Connection, photo_id: &str) -> rusqlite::Result<Vec<Value>> 
         .collect()
 }
 
-// Resolve manual and automatic themes for requested(id). Photos and theme
+// Resolve manual and automatic themes for requested(id). Photos and thumbnail
 // badges share this so a manual veto or confirmation always wins in both.
 const PHOTO_THEME_ROWS: &str = "
     SELECT m.photo_id,coalesce(t.name,m.name) AS name,m.enabled,1 AS manual
@@ -632,6 +632,24 @@ const PHOTO_THEME_ROWS: &str = "
     JOIN themes t ON t.id=s.theme_id WHERE s.score>=?2 AND NOT EXISTS (
         SELECT 1 FROM photo_themes m WHERE m.photo_id=s.photo_id AND m.name=t.name COLLATE NOCASE
     )";
+
+// Join these counts to the ordered results. Callers supply one requested row
+// per photo and bind ?2 to THEME_FLOOR, as in Photos.
+fn thumbnail_badges_sql() -> String {
+    format!(
+        "named AS (
+            SELECT a.photo_id,count(*) FILTER (WHERE a.kind='person') AS people,
+                   count(*) FILTER (WHERE a.kind='cat') AS cats
+            FROM requested p CROSS JOIN appearances a ON a.photo_id=p.id
+            WHERE a.labelable AND a.label<>'' GROUP BY a.photo_id
+        ), effective_themes AS ({PHOTO_THEME_ROWS}), enabled AS (
+            SELECT photo_id,count(*) AS themes FROM effective_themes WHERE enabled GROUP BY photo_id
+        ), badges AS (
+            SELECT p.*,coalesce(n.people,0) AS people,coalesce(n.cats,0) AS cats,coalesce(e.themes,0) AS themes
+            FROM requested p LEFT JOIN named n ON n.photo_id=p.id LEFT JOIN enabled e ON e.photo_id=p.id
+        )"
+    )
+}
 
 fn read_photo_themes(c: &Connection, photo_id: &str) -> rusqlite::Result<Vec<Value>> {
     let mut statement = c.prepare_cached(&format!(
@@ -1239,6 +1257,59 @@ mod tests {
     }
 
     #[test]
+    fn subject_detail_counts_each_full_photo_once_without_enriching_crops() -> TestResult {
+        let c = db()?;
+        for id in ["mixed", "other", "excluded", "suggested", "empty"] {
+            insert_photo(&c, id, true)?;
+        }
+        c.execute_batch(
+            "INSERT INTO regions(id,photo_id,kind,x,y,w,h,embedding,suggested_name) VALUES
+                ('a','mixed','person',0,0,.2,.3,x'01',NULL),
+                ('b','mixed','person',.4,0,.2,.3,x'01',NULL),
+                ('cat','mixed','cat',0,.4,.2,.3,NULL,NULL),
+                ('c','other','person',0,0,.2,.3,x'01',NULL),
+                ('d','excluded','person',0,0,.2,.3,x'01',NULL),
+                ('q','suggested','person',0,0,.2,.3,x'01','Rosa'),
+                ('e','empty','person',0,0,.2,.3,NULL,NULL);
+             INSERT INTO labels VALUES ('a','Rosa'),('b','Rosa'),('c','Rosa'),('d','Rosa'),('cat','Mittens');
+             UPDATE photos SET captured_at='2025-01-01',date_override='2025-01-03' WHERE id='mixed';
+             UPDATE photos SET captured_at='2025-01-03' WHERE id='other';
+             UPDATE photos SET excluded=1,captured_at='2025-01-02' WHERE id='excluded';
+             INSERT INTO themes VALUES (101,'Lights',''),(102,'Veto',''),(103,'Weak','');
+             INSERT INTO theme_scores VALUES ('mixed',101,.99),('mixed',102,.98),('mixed',103,.64),
+                 ('other',101,.66),('excluded',102,.99),('suggested',101,.99);
+             INSERT INTO photo_themes VALUES ('mixed','VETO',0),('mixed','Retired',1),('excluded','Retired',1);",
+        )?;
+        let detail = subjects::detail(&c, "a")?;
+        let members = detail["members"].as_array().ok_or("Missing members")?;
+        assert_eq!(members.len(), 4);
+        for (member, (id, photo, date, excluded, counts)) in members.iter().zip([
+            ("a", "mixed", "2025-01-03", false, [2, 1, 2]),
+            ("b", "mixed", "2025-01-03", false, [2, 1, 2]),
+            ("c", "other", "2025-01-03", false, [1, 0, 1]),
+            ("d", "excluded", "2025-01-02", true, [1, 0, 2]),
+        ]) {
+            assert_eq!(member["id"], id);
+            assert_eq!(member["photo_id"], photo);
+            assert_eq!(member["captured_at"], date);
+            assert_eq!(member["excluded"], excluded);
+            for (field, count) in ["people", "cats", "themes"].into_iter().zip(counts) {
+                assert_eq!(member[field], count, "{id}/{field}");
+            }
+        }
+        let empty = subjects::detail(&c, "e")?;
+        let list = subjects::list(&c)?;
+        assert_eq!(detail["suggestions"][0]["id"], "q");
+        assert_eq!(list[0]["key"], detail["key"]);
+        for field in ["people", "cats", "themes"] {
+            assert_eq!(empty["members"][0][field], 0);
+            assert!(detail["suggestions"][0].get(field).is_none());
+            assert!(list[0]["cover"].get(field).is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn subject_review_preserves_confirmations_splits_and_calendar_rules() -> TestResult {
         let c = db()?;
         for id in ["a", "b", "c", "d", "e", "f", "g", "h"] {
@@ -1257,7 +1328,15 @@ mod tests {
         let choices = subjects::unnamed(&c)?;
         assert_eq!(choices.as_array().map(Vec::len), Some(1));
         assert_eq!(choices[0]["key"], groups[1]["key"]);
-        assert_eq!(choices[0]["members"], subjects::detail(&c, "a")?["members"]);
+        let mut detail = subjects::detail(&c, "a")?;
+        let members = detail["members"].as_array_mut().ok_or("Missing members")?;
+        for member in members {
+            let member = member.as_object_mut().ok_or("Missing member")?;
+            for field in ["people", "cats", "themes"] {
+                member.remove(field);
+            }
+        }
+        assert_eq!(choices[0]["members"], detail["members"]);
         assert_eq!(library(&c, 0)?["names"], json!(["Rosa"]));
         let unnamed = &groups[1]["key"];
         let rosa = &groups[0]["key"];
@@ -1412,15 +1491,19 @@ mod tests {
         let people = subjects::detail(&c, "a")?;
         assert_eq!(people["members"][0]["id"], "a2");
         assert_eq!(people["members"][0]["captured_at"], "2026-07-14T19:31:00");
+        let crop = |id, captured_at: Option<&str>| {
+            json!({"id":id,"photo_id":id,"x":0.0,"y":0.0,"w":0.2,"h":0.3,
+                   "recognizable":true,"excluded":false,"body_only":false,"captured_at":captured_at})
+        };
         let cats = json!([
-            {"key":"cat:single:c", "kind":"cat", "members":subjects::detail(&c, "c")?["members"]},
-            {"key":"cat:single:d", "kind":"cat", "members":subjects::detail(&c, "d")?["members"]}
+            {"key":"cat:single:c", "kind":"cat", "members":[crop("c", None)]},
+            {"key":"cat:single:d", "kind":"cat", "members":[crop("d", None)]}
         ]);
         assert_eq!(
             subjects::recommendations(&c)?,
             json!([cats, [
-                {"key":"person:auto:a", "kind":"person", "members":people["members"]},
-                {"key":"person:single:b", "kind":"person", "members":subjects::detail(&c, "b")?["members"]}
+                {"key":"person:auto:a", "kind":"person", "members":[crop("a2", Some("2026-07-14T19:31:00")), crop("a", None)]},
+                {"key":"person:single:b", "kind":"person", "members":[crop("b", None)]}
             ]])
         );
         for change in [

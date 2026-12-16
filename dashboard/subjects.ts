@@ -40,8 +40,14 @@ import {
   skeletonPortrait,
   value,
 } from './dom.js';
-import { bindPhotoGridKeys, bindReviewSelection, PhotoSelection, reviewToolbar } from './grid.js';
-import { exampleHint, media, nameInput, portraitImage, sameName, subjectUrl } from './portraits.js';
+import {
+  bindPhotoGridKeys,
+  bindReviewSelection,
+  PhotoSelection,
+  photoThumbnail,
+  reviewToolbar,
+} from './grid.js';
+import { exampleHint, nameInput, portraitImage, sameName, subjectUrl } from './portraits.js';
 import { dialogHref, pageHash, photoHref, route } from './routing.js';
 
 const maxAssignment = 1000;
@@ -1037,10 +1043,7 @@ function recommendedMerges(groups: Group[]): GroupPair[] {
     });
 }
 
-function pairFields(
-  left: Pick<SubjectDetail, 'key' | 'members'>,
-  right: Pick<SubjectDetail, 'key' | 'members'>,
-) {
+function pairFields(left: Pick<ReviewGroup, 'key' | 'members'>, right: Pick<ReviewGroup, 'key' | 'members'>) {
   return {
     key: left.key,
     ids: appearanceIds(left.members),
@@ -1158,15 +1161,23 @@ function checkedAppearances(root: HTMLElement) {
   return Array.from(root.querySelectorAll<HTMLInputElement>('.members input:checked'), input => input.value);
 }
 
-function appearanceGrid(items: Appearance[], crops: boolean, selection?: ReadonlySet<string>) {
+function appearanceGrid(
+  items: SubjectDetail['members'] | Appearance[],
+  crops: boolean,
+  selection?: ReadonlySet<string>,
+) {
   return `<div class="appearance-grid${crops ? ' crops' : ''}">${items
     .map((item, index) => {
-      const photo = `${crops ? portraitImage(item) : media(item.photo_id)}${item.excluded ? '<span class="photo-caption">Excluded</span>' : ''}`;
+      const { content, description } =
+        !crops && 'people' in item
+          ? photoThumbnail(item, item.photo_id)
+          : { content: portraitImage(item), description: item.excluded ? 'Excluded' : '' };
+      const label = [`appearance ${index + 1}`, description].filter(Boolean).join(', ');
       return selection
-        ? `<div class="appearance photo-tile photo-choice">${photo}
-          <input type="checkbox" name="region" data-photo-index="${index}" value="${html(item.id)}" aria-label="Select appearance ${index + 1}"${selection.has(item.id) ? ' checked' : ''}>
+        ? `<div class="appearance photo-tile photo-choice">${content}
+          <input type="checkbox" name="region" data-photo-index="${index}" value="${html(item.id)}" aria-label="Select ${label}"${selection.has(item.id) ? ' checked' : ''}>
           <span class="photo-checkbox" aria-hidden="true">${icon('check')}</span></div>`
-        : `<div class="appearance"><a class="photo-tile" href="${html(photoHref(item.photo_id))}" data-action="photo-open" data-id="${html(item.photo_id)}" data-region="${html(item.id)}" data-photo-index="${index}" aria-label="Open photo for appearance ${index + 1}">${photo}</a></div>`;
+        : `<div class="appearance"><a class="photo-tile" href="${html(photoHref(item.photo_id))}" data-action="photo-open" data-id="${html(item.photo_id)}" data-region="${html(item.id)}" data-photo-index="${index}" aria-label="Open photo for ${label}">${content}</a></div>`;
     })
     .join('')}</div>`;
 }

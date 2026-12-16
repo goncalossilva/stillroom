@@ -4,8 +4,8 @@ use rusqlite::{Connection, Row, params};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{ID_LIMIT, NAME_LIMIT, reject_name, rows, save_label, text};
-use crate::engine::StoreResult;
+use super::{ID_LIMIT, NAME_LIMIT, reject_name, rows, save_label, text, thumbnail_badges_sql};
+use crate::{engine::StoreResult, selection::THEME_FLOOR};
 
 mod matches;
 mod naming;
@@ -51,30 +51,40 @@ pub fn list(c: &Connection) -> Result<Value, String> {
 pub fn detail(c: &Connection, id: &str) -> Result<Value, String> {
     // Address a group by a region in it, keeping people's names out of request URLs.
     let sql = format!(
-        "{MEMBERS}
-        SELECT id,photo_id,x,y,w,h,recognizable,excluded,subject,suggestion IS NOT NULL,captured_at,
-               kind='person' AND label IS NULL AND suggestion IS NULL AND recognizable AND NOT excluded,
-               body_only
-        FROM members WHERE subject=(SELECT subject FROM members WHERE id=?1)
-        ORDER BY captured_at DESC,photo_id,id"
+        "{MEMBERS}, selected AS MATERIALIZED (
+            SELECT * FROM members WHERE subject=(SELECT subject FROM members WHERE id=?1)
+        ), requested AS MATERIALIZED (
+            SELECT DISTINCT photo_id AS id FROM selected WHERE suggestion IS NULL
+        ), {}
+        SELECT s.id,s.photo_id,s.x,s.y,s.w,s.h,s.recognizable,s.excluded,s.subject,s.suggestion IS NOT NULL,s.captured_at,
+               s.kind='person' AND s.label IS NULL AND s.suggestion IS NULL AND s.recognizable AND NOT s.excluded,
+               s.body_only,b.people,b.cats,b.themes
+        FROM selected s LEFT JOIN badges b ON b.id=s.photo_id
+        ORDER BY s.captured_at DESC,s.photo_id,s.id",
+        thumbnail_badges_sql()
     );
     let mut key = None;
     let mut suggestions = Vec::new();
     let mut members = Vec::new();
     let mut can_match = true;
     let mut stmt = c.prepare(&sql).map_err(super::db_error)?;
-    let mut rows = stmt.query([id]).map_err(super::db_error)?;
+    let mut rows = stmt
+        .query(params![id, THEME_FLOOR])
+        .map_err(super::db_error)?;
     while let Some(row) = rows.next().map_err(super::db_error)? {
         if key.is_none() {
             key = row.get::<_, Option<String>>(8).map_err(super::db_error)?;
         }
         can_match &= row.get::<_, bool>(11).map_err(super::db_error)?;
-        let collection = if row.get::<_, bool>(9).map_err(super::db_error)? {
-            &mut suggestions
+        let mut member = appearance(row).map_err(super::db_error)?;
+        if row.get::<_, bool>(9).map_err(super::db_error)? {
+            suggestions.push(member);
         } else {
-            &mut members
-        };
-        collection.push(appearance(row).map_err(super::db_error)?);
+            for field in ["people", "cats", "themes"] {
+                member[field] = json!(row.get::<_, i64>(field).map_err(super::db_error)?);
+            }
+            members.push(member);
+        }
     }
     let key = key.ok_or(NOT_FOUND)?;
     let likely_matches = if can_match {

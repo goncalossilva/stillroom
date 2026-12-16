@@ -273,7 +273,19 @@ invalid(() => decodeUnnamedSubjects([{ ...left, members: [member, { ...member, y
 check(decodeMatches([[left, right]])[0]?.[1].members[0]?.id === 'b', 'Review pair reordered');
 invalid(() => decodeMatches([[left]]));
 invalid(() => decodeMatches([[left, { ...right, members: [{ ...member, w: -1 }] }]]));
-invalid(() => decodeSubject({ ...left, suggestions: [member, null], likely_matches: [] }));
+const subject = {
+  ...left,
+  members: [{ ...member, people: 1, cats: 1, themes: 1 }],
+  suggestions: [{ ...member, id: 'suggestion' }],
+  likely_matches: [],
+};
+const appearance = decodeSubject(subject).members[0];
+check(
+  appearance != null && photoStatus(appearance).badge === photoStatus(mixedPhoto).badge,
+  'Subject photos lost their badges or required counts on portrait suggestions',
+);
+invalid(() => decodeSubject({ ...subject, members: [member] }));
+invalid(() => decodeSubject({ ...subject, suggestions: [member, null] }));
 invalid(() =>
   decodeSubjects([
     {
@@ -321,9 +333,8 @@ const original = globalThis.fetch;
 try {
   await failure(Response.json({ ...state, settings: null }), getState);
   await failure(Response.json({ ...photo, id: 'wrong' }), () => getPhoto(id));
-  const detail = { ...left, suggestions: [{ ...member, id: 'suggestion' }], likely_matches: [] };
-  await failure(Response.json(detail), () => getSubject('b'));
-  globalThis.fetch = () => Promise.resolve(Response.json(detail));
+  await failure(Response.json(subject), () => getSubject('b'));
+  globalThis.fetch = () => Promise.resolve(Response.json(subject));
   check((await getSubject('suggestion')).key === left.key, 'Subject link via suggestion rejected');
   await failure(Response.json({ ok: 1 }), () => action({ op: 'photo_delete', ids: [id] }));
   await failure(new Response('{', { status: 409, headers: { 'Content-Type': 'application/json' } }), () =>

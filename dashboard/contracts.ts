@@ -85,6 +85,12 @@ function themePhoto(input: unknown) {
   return {
     id: text(photo['id']),
     captured_at: nullable(photo['captured_at'], text),
+    ...thumbnailCounts(photo),
+  };
+}
+
+function thumbnailCounts(photo: Record<string, unknown>) {
+  return {
     people: count(photo['people']),
     cats: count(photo['cats']),
     themes: count(photo['themes']),
@@ -217,7 +223,7 @@ export function decodeSubject(input: unknown) {
   const group = record(input);
   return {
     key: text(group['key']),
-    members: members(group['members']),
+    members: members(group['members'], item => ({ ...appearance(item), ...thumbnailCounts(record(item)) })),
     suggestions: list(group['suggestions'], appearance),
     likely_matches: list(group['likely_matches'], text),
   };
@@ -363,11 +369,15 @@ function dates(r: Record<string, unknown>) {
 
 function reviewGroup(input: unknown) {
   const group = record(input);
-  return { key: text(group['key']), kind: kind(group['kind']), members: members(group['members']) };
+  return {
+    key: text(group['key']),
+    kind: kind(group['kind']),
+    members: members(group['members'], appearance),
+  };
 }
 
-function members(input: unknown) {
-  const result = list(input, appearance);
+function members<T extends Appearance>(input: unknown, decode: (item: unknown) => T) {
+  const result = list(input, decode);
   if (!result.length) throw new Error('Empty subject group.');
   return result;
 }

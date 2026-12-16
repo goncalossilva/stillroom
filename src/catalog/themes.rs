@@ -4,7 +4,7 @@ use jiff::{ToSpan, civil::Date};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
-use super::{PHOTO_THEME_ROWS, db_error, integer, rows, subjects::MEMBERS};
+use super::{db_error, integer, rows, subjects::MEMBERS, thumbnail_badges_sql};
 use crate::{calendar::RuleDates, selection::THEME_FLOOR};
 
 pub const CHANGED: &str = "This theme or its photos changed. Review it again before saving.";
@@ -121,17 +121,10 @@ fn thumbnails(c: &Connection, sections: [Vec<String>; 4]) -> Result<[Vec<Value>;
                    coalesce(p.date_override,p.captured_at) AS captured_at
             FROM json_each(?1) section, json_each(section.value) photo
             JOIN photos p ON p.id=photo.value
-        ), named AS (
-            SELECT a.photo_id,count(*) FILTER (WHERE a.kind='person') AS people,
-                   count(*) FILTER (WHERE a.kind='cat') AS cats
-            FROM requested p CROSS JOIN appearances a ON a.photo_id=p.id
-            WHERE a.labelable AND a.label<>'' GROUP BY a.photo_id
-        ), effective_themes AS ({PHOTO_THEME_ROWS}), enabled AS (
-            SELECT photo_id,count(*) AS themes FROM effective_themes WHERE enabled GROUP BY photo_id
-        )
-        SELECT p.section,p.id,p.captured_at,coalesce(n.people,0),coalesce(n.cats,0),coalesce(e.themes,0)
-        FROM requested p LEFT JOIN named n ON n.photo_id=p.id LEFT JOIN enabled e ON e.photo_id=p.id
-        ORDER BY p.section,p.position"
+        ), {}
+        SELECT section,id,captured_at,people,cats,themes FROM badges
+        ORDER BY section,position",
+        thumbnail_badges_sql()
     );
     let mut groups = [const { Vec::new() }; 4];
     for (section, photo) in rows(
