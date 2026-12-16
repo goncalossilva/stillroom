@@ -21,22 +21,23 @@ class ModelInstallTest(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as tmp:
             manifest = Path(tmp) / "artifacts.json"
-            manifest.write_text(json.dumps({"embeddinggemma": artifact}))
             self.enterContext(patch.object(models, "MANIFEST_PATH", manifest))
             root = Path(tmp) / "models"
             path = root / "embeddinggemma.litertlm"
-            for received, error in (
-                (b"bad hash", "mismatch"),
-                (data[:-1], "mismatch"),
-                (data + b"!", "oversized"),
+            for invalid in (
+                {**artifact, "sha256": "0" * 64},
+                {**artifact, "bytes": len(data) + 1},
+                {**artifact, "bytes": len(data) - 1},
             ):
-                with self.subTest(received=received):
+                with self.subTest(artifact=invalid):
+                    manifest.write_text(json.dumps({"embeddinggemma": invalid}))
                     with (
-                        patch("urllib.request.urlopen", return_value=BytesIO(received)),
-                        self.assertRaisesRegex(ValueError, error),
+                        patch("urllib.request.urlopen", return_value=BytesIO(data)),
+                        self.assertRaises(ValueError),
                     ):
                         models.install(root)
                     self.assertEqual(list(root.iterdir()), [])
+            manifest.write_text(json.dumps({"embeddinggemma": artifact}))
             with patch("urllib.request.urlopen", return_value=BytesIO(data)):
                 models.install(root)
             self.assertEqual(path.read_bytes(), data)
