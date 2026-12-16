@@ -37,6 +37,7 @@ export function themesSkeleton(detail?: string) {
 }
 
 export function createThemes(save: Save) {
+  const expanded = new Map<number, Set<ThemeSection>>();
   let request = 0;
   return { mount, openLinked };
 
@@ -106,7 +107,8 @@ export function createThemes(save: Save) {
   }
 
   function show(root: HTMLElement, theme: ThemeDetail) {
-    // Keep open disclosures and unfinished selections across photo edits and reviews.
+    const open = expanded.get(theme.id) ?? new Set<ThemeSection>();
+    expanded.set(theme.id, open);
     const previous = find('.theme-review', root);
     root.innerHTML = `<a class="subjects-back" href="#themes">${icon('arrow')} All themes</a>
       <div class="subject-head"><div><h1>${html(theme.name)}</h1><p class="help">${html(theme.description)}</p></div>
@@ -130,7 +132,11 @@ export function createThemes(save: Save) {
       });
       if (section instanceof HTMLDetailsElement) {
         section.innerHTML = `<summary class="section-summary">${title}${icon('chevron')}</summary>${select}`;
-        section.open = before instanceof HTMLDetailsElement && before.open;
+        section.open = before instanceof HTMLDetailsElement ? before.open : open.has(key);
+        section.ontoggle = () => {
+          if (section.open) open.add(key);
+          else open.delete(key);
+        };
       } else section.innerHTML = `<div class="section-head">${title}${select}</div>`;
       section.insertAdjacentHTML(
         'beforeend',
@@ -158,7 +164,7 @@ export function createThemes(save: Save) {
         .join('')}</div>`;
       select.onclick = () => {
         showPhotos(section, theme, key, new Set());
-        $('[data-action="theme-all"]', matches).focus();
+        $('[data-action="theme-all"]', matches).focus({ preventScroll: true });
       };
       return;
     }
@@ -180,8 +186,10 @@ export function createThemes(save: Save) {
         .join('')}</div></fieldset>`;
     const picker = required('.theme-selection', HTMLFieldSetElement, matches);
     const cancel = () => {
+      const top = $('.theme-photos', picker).getBoundingClientRect().top;
       showPhotos(section, theme, key);
-      select.focus();
+      if (top < 0) window.scrollBy(0, $('.theme-photos', matches).getBoundingClientRect().top - top);
+      select.focus({ preventScroll: true });
     };
     $('[data-action="theme-cancel"]', picker).onclick = cancel;
     picker.onkeydown = event => {
