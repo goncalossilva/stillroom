@@ -15,7 +15,7 @@ import {
   required,
   value,
 } from './dom.js';
-import { PhotoSelection, photoTile, selectionKey } from './grid.js';
+import { bindPhotoGridKeys, PhotoSelection, photoTile, selectionKey } from './grid.js';
 import { media } from './portraits.js';
 import { dialogHref } from './routing.js';
 
@@ -162,6 +162,7 @@ export function createThemes(save: Save) {
     select.hidden = !!checked;
     if (!checked) {
       matches.innerHTML = grid();
+      bindPhotoGridKeys($('.theme-photos', matches));
       select.onclick = () => {
         showPhotos(section, theme, key, new Set());
         $('[data-action="theme-all"]', matches).focus({ preventScroll: true });
@@ -183,6 +184,7 @@ export function createThemes(save: Save) {
         <div class="actions theme-decisions"></div>
       </div>${grid(selection)}</fieldset>`;
     const picker = required('.theme-selection', HTMLFieldSetElement, matches);
+    bindPhotoGridKeys($('.theme-photos', picker));
     const cancel = () => {
       const top = $('.theme-photos', picker).getBoundingClientRect().top;
       showPhotos(section, theme, key);

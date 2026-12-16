@@ -413,36 +413,61 @@ export class PhotoGrid {
   private keydown(event: KeyboardEvent): void {
     const source = event.target instanceof HTMLElement ? event.target : undefined;
     if (selectionKey(event, this.options)) return;
-    const jump = event.ctrlKey || event.metaKey;
-    const layout = this.layout;
-    if (!layout) return;
+    if (!this.layout) return;
     const index = Number(source?.dataset['photoIndex'] ?? this.active);
-    const row = layout.row(layout.rowForPhoto(index));
-    const page = Math.max(layout.pitch, window.innerHeight - this.inset());
-    const targets: Record<string, number> = {
-      ArrowLeft: index - 1,
-      ArrowRight: index + 1,
-      ArrowUp: adjacent(row.index - 1),
-      ArrowDown: adjacent(row.index + 1),
-      Home: jump ? 0 : row.start,
-      End: jump ? layout.total - 1 : row.end - 1,
-      PageUp: adjacent(Math.min(row.index - 1, layout.rowAt(row.top - page))),
-      PageDown: adjacent(Math.max(row.index + 1, layout.rowAt(row.top + page))),
-    };
-    const target = targets[event.key];
-    if (target == null) return;
-    event.preventDefault();
-    this.focus(target, true);
-
-    function adjacent(nextIndex: number): number {
-      if (!layout || nextIndex < 0 || nextIndex >= layout.rowCount) return index;
-      const next = layout.row(nextIndex);
-      return Math.min(next.start + index - row.start, next.end - 1);
-    }
+    const target = gridTarget(event, this.layout, index, this.inset());
+    if (target != null) this.focus(target, true);
   }
 
   private inset(): number {
     return parseFloat(getComputedStyle(this.toolbar).top) + this.toolbar.offsetHeight;
+  }
+}
+
+// Theme sections are ordinary, fully mounted grids. Use the same row and page
+// calculations as Photos without virtualizing them or changing their tab order.
+export function bindPhotoGridKeys(grid: HTMLElement) {
+  grid.onkeydown = event => {
+    const source = event.target;
+    if (!(source instanceof HTMLElement) || source.dataset['photoIndex'] == null) return;
+    const style = getComputedStyle(grid);
+    const toolbar = grid.closest('fieldset')?.querySelector('.photo-toolbar');
+    const layout = new PhotoLayout(
+      [{ date: null, count: grid.childElementCount }],
+      Number(style.getPropertyValue('--photo-columns')),
+      grid.getBoundingClientRect().width,
+      parseFloat(style.columnGap),
+      0,
+    );
+    const inset = toolbar ? parseFloat(getComputedStyle(toolbar).top) + toolbar.clientHeight : 0;
+    const target = gridTarget(event, layout, Number(source.dataset['photoIndex']), inset);
+    if (target != null) find(`[data-photo-index="${target}"]`, grid)?.focus();
+  };
+}
+
+function gridTarget(event: KeyboardEvent, layout: PhotoLayout, index: number, inset: number) {
+  const jump = event.ctrlKey || event.metaKey;
+  const row = layout.row(layout.rowForPhoto(index));
+  const page = Math.max(layout.pitch, window.innerHeight - inset);
+  const targets: Record<string, number> = {
+    ArrowLeft: index - 1,
+    ArrowRight: index + 1,
+    ArrowUp: adjacent(row.index - 1),
+    ArrowDown: adjacent(row.index + 1),
+    Home: jump ? 0 : row.start,
+    End: jump ? layout.total - 1 : row.end - 1,
+    PageUp: adjacent(Math.min(row.index - 1, layout.rowAt(row.top - page))),
+    PageDown: adjacent(Math.max(row.index + 1, layout.rowAt(row.top + page))),
+  };
+  const target = targets[event.key];
+  if (target == null) return undefined;
+  event.preventDefault();
+  return Math.max(0, Math.min(target, layout.total - 1));
+
+  function adjacent(nextIndex: number): number {
+    if (nextIndex < 0 || nextIndex >= layout.rowCount) return index;
+    const next = layout.row(nextIndex);
+    return Math.min(next.start + index - row.start, next.end - 1);
   }
 }
 
