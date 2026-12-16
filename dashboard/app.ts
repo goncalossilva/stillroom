@@ -344,7 +344,7 @@ function openDashboard(initial: State) {
       photos.busy() ||
       modal.open ||
       find(
-        '[data-action="subject-select"][aria-busy="true"], .subject-selection, .split-selection, .matches input:checked, .theme-selection, .frame-picture canvas, .frame-help [role="tooltip"]:not([hidden])',
+        '[data-action="subject-select"][aria-busy="true"], .subject-selection, .split-selection, .review-selection, .frame-picture canvas, .frame-help [role="tooltip"]:not([hidden])',
         workspace,
       );
     const retrySync = (delay: number) =>

@@ -46,12 +46,13 @@
 .subjects .section-head { margin-bottom: .6rem; }
 .subject-head .help { margin-top: .5rem; max-width: 64ch; }
 .subjects .section-head h2 { font-size: 1.15rem; }
-.matches .actions { flex-wrap: nowrap; gap: .55rem; margin-inline-start: auto; }
+.matches > .section-head { min-height: 42px; margin-bottom: 0; }
+.matches:has(.match-selection) > .section-head { display: none; }
+.matches .help { margin-bottom: .8rem; }
+.match-selection .photo-choice > input { -webkit-tap-highlight-color: transparent; }
 .appearance-grid { gap: .8rem; }
 .appearance-grid:not(.crops) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.appearance { position: relative; }
-.matches .appearance input { position: absolute; left: .5rem; top: .5rem; cursor: pointer; width: 1.5rem; height: 1.5rem; accent-color: var(--ink); }
-.matches .appearance:has(:checked) .photo-tile, .split-selection .photo-choice:has(:checked) { outline: 2px solid var(--ink); outline-offset: 2px; }
+.split-selection .photo-choice:has(:checked) { outline: 2px solid var(--ink); outline-offset: 2px; }
 .split-selection .photo-choice:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 3px; }
 .split-selection :is(.subject-head .actions, .matches) { display: none; }
 .split-help { margin-bottom: .65rem; max-width: 64ch; }
@@ -110,15 +111,12 @@ dialog[open]:has(.pair-review) { display: flex; flex-direction: column; }
   .subject-head .actions { width: 100%; }
   .subjects .button.compact, .subjects-back { min-height: 42px; }
   .subjects .section-head { gap: .7rem; }
-  /* Keep the heading visible and the action row in place as selection changes. */
-  .matches .actions { width: 100%; justify-content: flex-end; }
   .subjects .recommended-merge .actions { gap: .4rem; }
   .recommended-merge { padding-top: .25rem; row-gap: .35rem; }
   .recommended-merge > .text-button { flex-basis: 100%; }
   .recommended-pair { flex-direction: column; }
 }
 @media (max-width: 535px) {
-  .matches .actions .button { padding: .3rem .5rem; }
   .pair-review { --inset: 1rem; }
   .subject-selection .subject-grid { gap: .65rem; }
   .subject-selection .photo-checkbox { top: .4rem; left: .4rem; width: 1.3rem; height: 1.3rem; }

@@ -15,7 +15,7 @@ import {
   required,
   value,
 } from './dom.js';
-import { bindPhotoGridKeys, PhotoSelection, photoTile, selectionKey } from './grid.js';
+import { bindPhotoGridKeys, bindReviewSelection, PhotoSelection, photoTile, reviewToolbar } from './grid.js';
 import { media } from './portraits.js';
 import { dialogHref } from './routing.js';
 
@@ -184,82 +184,34 @@ export function createThemes(save: Save) {
       Math.min(photos.length, selectionLimit),
     );
     for (const { id } of photos) if (checked.has(id)) selection.ids.add(id);
-    matches.innerHTML = `<fieldset class="theme-selection" aria-labelledby="theme-${key}">
-      <div class="photo-toolbar spread">
-        <div class="spread"><span role="status" class="muted"></span><div class="actions">
-          ${button('Select all', 'theme-all', { id: key, plain: true })}
-          ${button('Cancel', 'theme-cancel', { id: key, plain: true })}
-        </div></div>
-        <div class="actions theme-decisions"></div>
-      </div>${grid(selection)}</fieldset>`;
-    const picker = required('.theme-selection', HTMLFieldSetElement, matches);
-    bindPhotoGridKeys($('.theme-photos', picker));
-    const cancel = () => {
-      const top = $('.theme-photos', picker).getBoundingClientRect().top;
-      showPhotos(section, theme, key);
-      if (top < 0) window.scrollBy(0, $('.theme-photos', matches).getBoundingClientRect().top - top);
-      select.focus({ preventScroll: true });
-    };
-    $('[data-action="theme-cancel"]', picker).onclick = cancel;
-    const actions = $('.theme-decisions', picker);
-    const all = $('[data-action="theme-all"]', picker);
-    const boxes = picker.querySelectorAll('input');
-    const selectLabel = photos.length > selection.limit ? `Select first ${selection.limit}` : 'Select all';
     const choices: Decision[] =
       key === 'confirmed'
         ? ['reset', 'reject']
         : key === 'rejected'
           ? ['reset', 'confirm']
           : ['reject', 'confirm'];
+    const actions = choices.map(decision =>
+      button(decisions[decision], `theme-${decision}`, {
+        id: key,
+        compact: true,
+        primary: decision === 'confirm',
+        plain: decision === 'reset',
+      }),
+    );
+    matches.innerHTML = `<fieldset class="review-selection theme-selection" aria-labelledby="theme-${key}">
+      ${reviewToolbar('theme', actions.join(''), key)}${grid(selection)}</fieldset>`;
+    const picker = required('.theme-selection', HTMLFieldSetElement, matches);
+    bindPhotoGridKeys($('.theme-photos', picker));
+    bindReviewSelection(picker, selection, () => {
+      const top = $('.theme-photos', picker).getBoundingClientRect().top;
+      showPhotos(section, theme, key);
+      if (top < 0) window.scrollBy(0, $('.theme-photos', matches).getBoundingClientRect().top - top);
+      select.focus({ preventScroll: true });
+    });
     for (const decision of choices) {
-      actions.insertAdjacentHTML(
-        'beforeend',
-        button(decisions[decision], `theme-${decision}`, {
-          id: key,
-          compact: true,
-          primary: decision === 'confirm',
-          plain: decision === 'reset',
-        }),
-      );
-      const control = required(`[data-action="theme-${decision}"]`, HTMLButtonElement, actions);
+      const control = required(`[data-action="theme-${decision}"]`, HTMLButtonElement, picker);
       control.onclick = () => void run(control, () => saveReview(section, theme, key, decision));
     }
-    const sync = () => {
-      const count = selection.ids.size;
-      $('[role="status"]', picker).textContent = `${count} selected`;
-      all.textContent = count === selection.limit ? 'Clear' : selectLabel;
-      const focused = document.activeElement;
-      for (const box of boxes) {
-        box.checked = selection.ids.has(box.value);
-        box.disabled = selection.disabled(box.value);
-      }
-      for (const control of actions.querySelectorAll('button')) control.disabled = !count;
-      // A capped range can disable its own endpoint. Keep keyboard control of the picker.
-      if (picker.contains(focused) && focused?.matches(':disabled')) all.focus({ preventScroll: true });
-    };
-    const selectAll = () => {
-      selection.selectAll();
-      sync();
-    };
-    const toggleSelection = (box: HTMLInputElement, extend: boolean, checked: boolean) => {
-      selection.toggle(box.value, extend, checked);
-      sync();
-    };
-    all.onclick = () => {
-      if (selection.ids.size < selection.limit) selection.selectAll();
-      else selection.clear();
-      sync();
-    };
-    picker.onclick = event => {
-      const box = event.target;
-      if (box instanceof HTMLInputElement) toggleSelection(box, event.shiftKey, box.checked);
-    };
-    picker.onkeydown = event => {
-      if (picker.disabled) return;
-      if (event.key === 'Escape') cancel();
-      else selectionKey(event, { selectAll, toggleSelection });
-    };
-    sync();
   }
 
   async function saveReview(section: HTMLElement, theme: ThemeDetail, key: ThemeSection, decision: Decision) {

@@ -316,16 +316,18 @@ a.region-box:focus-visible { outline: 2px solid white; box-shadow: 0 0 0 6px var
 .theme-review .section-head { min-height: 42px; margin: 0 0 .45rem; gap: .2rem .8rem; }
 .theme-review [data-section]:has(.theme-selection) > :is(.section-head, summary) { display: none; }
 .theme-review .help { margin: 0 0 .8rem; }
-.theme-selection { padding: 0; border: 0; }
-.theme-selection .photo-toolbar { flex-wrap: wrap; gap: .2rem 1rem; margin: 0 0 .45rem; padding-block: 0; }
 .theme-review details .photo-toolbar { min-height: 3.5rem; margin-bottom: 0; }
 .theme-review :is(.section-head, .photo-toolbar):has(+ .theme-matches > .help, + .help) { margin-bottom: 0; }
-.theme-selection .photo-toolbar > .spread { flex: 1 1 15rem; flex-wrap: wrap; gap: .2rem 1.5rem; justify-content: start; }
-.theme-selection .theme-decisions { margin-left: auto; }
-.theme-selection input { scroll-margin-block: 6rem; }
-.theme-selection .photo-choice:has(:checked:not(:focus-visible)) { outline: 2px solid var(--ink); outline-offset: 2px; }
-.theme-selection input:disabled { cursor: not-allowed; }
-.theme-selection input:disabled + .photo-checkbox { opacity: .5; }
+
+/* Section review, shared by Themes and Subjects. */
+.review-selection { min-inline-size: 0; padding: 0; border: 0; }
+.review-selection .photo-toolbar { flex-wrap: wrap; gap: .2rem 1rem; margin: 0 0 .45rem; padding-block: 0; }
+.review-selection .photo-toolbar > .spread { flex: 1 1 15rem; flex-wrap: wrap; gap: .2rem 1.5rem; justify-content: start; }
+.review-selection .review-decisions { margin-inline-start: auto; }
+.review-selection input { scroll-margin-block: 6rem; }
+.review-selection .photo-choice:has(:checked:not(:focus-visible)) { outline: 2px solid var(--ink); outline-offset: 2px; }
+.review-selection input:disabled { cursor: not-allowed; }
+.review-selection input:disabled + .photo-checkbox { opacity: .5; }
 
 /* Calendar and forms */
 .calendar { max-width: 860px; margin: auto; }
@@ -431,8 +433,8 @@ dialog::backdrop { background: #211d196b; }
   .navigation a { font-size: clamp(.66rem, 3.05vw, .78rem); letter-spacing: .03em; }
   .theme-covers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .theme-covers .media { aspect-ratio: 4 / 3; }
-  .theme-selection .photo-toolbar > .spread { justify-content: space-between; }
-  .theme-selection .actions { --action-gap: .65rem; gap: .65rem; }
+  .review-selection .photo-toolbar > .spread { justify-content: space-between; }
+  .review-selection .actions { --action-gap: .65rem; gap: .65rem; }
   .theme-covers + .unmatched-themes { margin-top: 1.8rem; }
   .photo-upload-feedback .spread > span, .photo-date-editor > span { flex-basis: 100%; }
   .frame-switch { margin-top: .55rem; font-size: .92rem; }

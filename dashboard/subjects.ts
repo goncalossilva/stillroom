@@ -40,6 +40,7 @@ import {
   skeletonPortrait,
   value,
 } from './dom.js';
+import { bindReviewSelection, PhotoSelection, reviewToolbar } from './grid.js';
 import { exampleHint, media, nameInput, portraitImage, sameName, subjectUrl } from './portraits.js';
 import { dialogHref, pageHash, photoHref, route } from './routing.js';
 
@@ -65,6 +66,7 @@ export function createSubjects({
   const skippedRecommendations = new WeakMap<HTMLElement, Set<string>>();
   const subjectDialogs = new WeakMap<HTMLElement, (params: URLSearchParams) => boolean>();
   const splitRoutes = new WeakMap<HTMLElement, () => void>();
+  const matchSelections = new WeakMap<HTMLElement, (detail: SubjectDetail) => Set<string> | undefined>();
   let preferCrops: boolean | undefined;
   let currentView: Promise<SubjectsView> | undefined;
 
@@ -565,6 +567,8 @@ export function createSubjects({
 
   function showSubject(root: HTMLElement, groups: Group[], group: Group, detail: SubjectDetail) {
     const { members, suggestions } = detail;
+    const picker = find('.match-selection:enabled', root);
+    const checkedMatches = picker ? matchSelections.get(picker)?.(detail) : undefined;
     let crops = preferCrops ?? !group.name;
     const others = groups.filter(g => g.kind === group.kind && g.key !== group.key);
     const hint = group.name
@@ -588,10 +592,10 @@ export function createSubjects({
       </div>
       ${
         suggestions.length
-          ? `<section class="matches" data-section="suggestions" aria-labelledby="suggested-matches-title"><div class="section-head"><h2 id="suggested-matches-title">Suggested matches (${suggestions.length})</h2><div class="actions">
-        ${button('Select all', 'match-all', plain)}${button('Reject', 'match-reject', { compact: true })}${button('Confirm', 'match-confirm', primary)}</div></div>
-        <p class="help">Suggestions already count for your frames. Only confirmed names help identify more photos.</p>
-        ${appearanceGrid(suggestions, true, 'matches')}</section>`
+          ? `<section class="matches" data-section="suggestions" aria-labelledby="suggested-matches-title">
+        <div class="section-head"><h2 id="suggested-matches-title">Suggested matches (${suggestions.length})</h2>
+          ${button('Select', 'match-select', { ...plain, extra: 'aria-describedby="suggested-matches-title"' })}</div>
+        <div class="match-photos"></div></section>`
           : ''
       }
       <section class="members" data-section="members"><div class="section-head"><h2>${group.name ? 'Confirmed' : 'Appearances'}</h2>
@@ -616,35 +620,101 @@ export function createSubjects({
       if (root.classList.contains('split-selection')) drawMembers(new Set(checkedAppearances(root)));
       else drawMembers();
     };
-    if (suggestions.length) reviewMatches($('.matches', root), detail.key);
+    if (suggestions.length) reviewMatches(root, detail, checkedMatches);
   }
 
-  function reviewMatches(section: HTMLElement, key: string) {
-    const all = $('[data-action="match-all"]', section);
-    const confirm = required('[data-action="match-confirm"]', HTMLButtonElement, section);
-    const reject = required('[data-action="match-reject"]', HTMLButtonElement, section);
-    const boxes = [...section.querySelectorAll('input')];
-    const selected = () => boxes.filter(box => box.checked).map(box => box.value);
-    function sync() {
-      const count = selected().length;
-      all.textContent = count === boxes.length ? 'Clear' : 'Select all';
-      confirm.hidden = reject.hidden = !count;
-      confirm.textContent = count ? `Confirm ${count}` : 'Confirm';
-      reject.textContent = count ? `Reject ${count}` : 'Reject';
+  function reviewMatches(
+    root: HTMLElement,
+    { key, suggestions }: SubjectDetail,
+    checked?: ReadonlySet<string>,
+  ) {
+    const section = $('.matches', root);
+    const select = $('[data-action="match-select"]', section);
+    const content = $('.match-photos', section);
+    const grid = (selected?: ReadonlySet<string>) =>
+      `<p class="help">Suggestions already count for your frames. Only confirmed names help identify more photos.</p>
+      ${appearanceGrid(suggestions, true, selected)}`;
+    const decisions = ['reject', 'confirm'] as const;
+    const toolbar = reviewToolbar(
+      'match',
+      button('Reject', 'match-reject', { compact: true }) +
+        button('Confirm', 'match-confirm', { compact: true, primary: true }),
+    );
+    select.onclick = () => {
+      draw(new Set());
+      $('[data-action="match-all"]', content).focus({ preventScroll: true });
+    };
+    draw(checked);
+
+    function draw(previous?: ReadonlySet<string>) {
+      select.hidden = !!previous;
+      if (!previous) {
+        content.innerHTML = grid();
+        return;
+      }
+      const selection = new PhotoSelection(suggestions.map(item => item.id));
+      for (const { id } of suggestions) if (previous.has(id)) selection.ids.add(id);
+      content.innerHTML = `<fieldset class="review-selection match-selection" aria-labelledby="suggested-matches-title">
+        ${toolbar}${grid(selection.ids)}</fieldset>`;
+      const picker = required('.match-selection', HTMLFieldSetElement, content);
+      // Editing a member photo or retrying a stale review can refresh this
+      // section. Keep only the exact suggestions that were already reviewed.
+      matchSelections.set(picker, detail => {
+        if (detail.key !== key) return undefined;
+        const reviewed = new Set(
+          suggestions.filter(item => selection.ids.has(item.id)).map(item => JSON.stringify(item)),
+        );
+        return new Set(
+          detail.suggestions.filter(item => reviewed.has(JSON.stringify(item))).map(item => item.id),
+        );
+      });
+      bindReviewSelection(picker, selection, () => {
+        const top = $('.appearance-grid', picker).getBoundingClientRect().top;
+        draw();
+        if (top < 0) window.scrollBy(0, $('.appearance-grid', content).getBoundingClientRect().top - top);
+        select.focus({ preventScroll: true });
+      });
+      for (const op of decisions) {
+        const control = required(`[data-action="match-${op}"]`, HTMLButtonElement, picker);
+        control.onclick = () => void run(control, () => saveMatches(picker, op, selection.ids));
+      }
     }
-    section.onchange = sync;
-    all.onclick = () => {
-      const checked = selected().length !== boxes.length;
-      for (const box of boxes) box.checked = checked;
-      sync();
-    };
-    confirm.onclick = () => {
-      void run(confirm, () => saveSubjects({ op: 'confirm', key, ids: selected() }, 'Matches confirmed.'));
-    };
-    reject.onclick = () => {
-      void run(reject, () => saveSubjects({ op: 'reject', key, ids: selected() }, 'Matches rejected.'));
-    };
-    sync();
+
+    async function saveMatches(
+      picker: HTMLFieldSetElement,
+      op: 'confirm' | 'reject',
+      selected: ReadonlySet<string>,
+    ) {
+      const ids = [...selected];
+      if (!ids.length) return;
+      picker.disabled = true;
+      try {
+        await saveSubjects({ op, key, ids }, op === 'confirm' ? 'Matches confirmed.' : 'Matches rejected.');
+        // A successful write can outlast a failed refresh. Don't offer to submit it again.
+        if (picker.isConnected) draw();
+      } catch (error) {
+        if (!(error instanceof ApiError) || error.status !== 409 || !picker.isConnected) throw error;
+        const current = await fetchSubjects().catch((failure: unknown) => {
+          if (!(failure instanceof ApiError) || failure.status !== 404) throw failure;
+          return undefined;
+        });
+        if (!picker.isConnected) return;
+        if (!current) {
+          location.hash = '#subjects';
+          flash('This subject is no longer available. Nothing was saved.', true);
+          return;
+        }
+        picker.disabled = false;
+        showSubjects(root, current);
+        flash('Suggestions changed. Nothing was saved. Check your selection.', true);
+      } finally {
+        picker.disabled = false;
+        if (root.isConnected && !modal.open && document.activeElement === document.body) {
+          const next = find('[data-action="match-all"], [data-action="match-select"]:not([hidden])', root);
+          (next ?? find('[data-action="subject-name"]', root) ?? workspace).focus({ preventScroll: true });
+        }
+      }
+    }
   }
 
   function nameSubject(group: Group, others: Group[], detail: SubjectDetail) {
@@ -894,7 +964,10 @@ export function createSubjects({
       try {
         await readState();
         if (pageHash() !== routeBefore) return;
-        if (command.op === 'assign') {
+        if (
+          command.op === 'assign' ||
+          ((command.op === 'confirm' || command.op === 'reject') && location.hash === hashBefore)
+        ) {
           const root = find('.subjects', workspace);
           const subjects = await fetchSubjects();
           if (root?.isConnected) showSubjects(root, subjects);
@@ -1081,18 +1154,15 @@ function checkedAppearances(root: HTMLElement) {
   return Array.from(root.querySelectorAll<HTMLInputElement>('.members input:checked'), input => input.value);
 }
 
-function appearanceGrid(items: Appearance[], crops: boolean, selection?: 'matches' | ReadonlySet<string>) {
-  const split = selection === 'matches' ? undefined : selection;
+function appearanceGrid(items: Appearance[], crops: boolean, selection?: ReadonlySet<string>) {
   return `<div class="appearance-grid${crops ? ' crops' : ''}">${items
     .map((item, index) => {
       const photo = `${crops ? portraitImage(item) : media(item.photo_id)}${item.excluded ? '<span class="photo-caption">Excluded</span>' : ''}`;
-      const checkbox = selection
-        ? `<input type="checkbox" name="region" value="${html(item.id)}" aria-label="Select appearance ${index + 1}"${split?.has(item.id) ? ' checked' : ''}>`
-        : '';
-      return split
-        ? `<div class="appearance photo-tile photo-choice">${photo}${checkbox}<span class="photo-checkbox" aria-hidden="true">${icon('check')}</span></div>`
-        : `<div class="appearance"><a class="photo-tile" href="${html(photoHref(item.photo_id))}" data-action="photo-open" data-id="${html(item.photo_id)}" data-region="${html(item.id)}" data-photo-index="${index}" aria-label="Open photo for appearance ${index + 1}">${photo}</a>
-        ${checkbox}</div>`;
+      return selection
+        ? `<div class="appearance photo-tile photo-choice">${photo}
+          <input type="checkbox" name="region" value="${html(item.id)}" aria-label="Select appearance ${index + 1}"${selection.has(item.id) ? ' checked' : ''}>
+          <span class="photo-checkbox" aria-hidden="true">${icon('check')}</span></div>`
+        : `<div class="appearance"><a class="photo-tile" href="${html(photoHref(item.photo_id))}" data-action="photo-open" data-id="${html(item.photo_id)}" data-region="${html(item.id)}" data-photo-index="${index}" aria-label="Open photo for appearance ${index + 1}">${photo}</a></div>`;
     })
     .join('')}</div>`;
 }

@@ -1,5 +1,5 @@
 import { pageSize, type Photo, type PhotoDay, type ThemePhoto } from './contracts.js';
-import { $, find, formatDate, html, icon } from './dom.js';
+import { $, button, find, formatDate, html, icon } from './dom.js';
 import { media } from './portraits.js';
 import { photoHref } from './routing.js';
 
@@ -135,12 +135,75 @@ export function selectionKey(
   const input = event.target;
   if (
     input instanceof HTMLInputElement &&
-    input.hasAttribute('data-photo-select') &&
+    input.type === 'checkbox' &&
+    !input.disabled &&
     (event.key === 'Enter' || (event.shiftKey && event.key === ' '))
   ) {
     event.preventDefault();
     toggleSelection(input, event.shiftKey, !input.checked);
   }
+}
+
+export function reviewToolbar(scope: 'theme' | 'match', decisions: string, id?: string) {
+  const options = { plain: true, ...(id == null ? {} : { id }) };
+  return `<div class="photo-toolbar spread">
+    <div class="spread"><span role="status" class="muted"></span><div class="actions">
+      ${button('Select all', `${scope}-all`, { ...options, extra: 'data-review-all' })}
+      ${button('Cancel', `${scope}-cancel`, { ...options, extra: 'data-review-cancel' })}
+    </div></div>
+    <div class="actions review-decisions">${decisions}</div>
+  </div>`;
+}
+
+export function bindReviewSelection(
+  picker: HTMLFieldSetElement,
+  selection: PhotoSelection,
+  cancel: () => void,
+) {
+  const all = $('[data-review-all]', picker);
+  const status = $('[role="status"]', picker);
+  const decisions = picker.querySelectorAll<HTMLButtonElement>('.review-decisions button');
+  const boxes = picker.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+  const selectLabel = boxes.length > selection.limit ? `Select first ${selection.limit}` : 'Select all';
+  const sync = () => {
+    const count = selection.ids.size;
+    status.textContent = `${count} selected`;
+    all.textContent = count === selection.limit ? 'Clear' : selectLabel;
+    const focused = document.activeElement;
+    for (const box of boxes) {
+      box.checked = selection.ids.has(box.value);
+      box.disabled = selection.disabled(box.value);
+    }
+    for (const control of decisions) control.disabled = !count;
+    // A capped range can disable its own endpoint. Keep keyboard control of the picker.
+    if (picker.contains(focused) && focused?.matches(':disabled')) all.focus({ preventScroll: true });
+  };
+  const selectAll = () => {
+    selection.selectAll();
+    sync();
+  };
+  const toggleSelection = (box: HTMLInputElement, extend: boolean, checked: boolean) => {
+    selection.toggle(box.value, extend, checked);
+    sync();
+  };
+  all.onclick = () => {
+    if (selection.ids.size < selection.limit) selection.selectAll();
+    else selection.clear();
+    sync();
+  };
+  $('[data-review-cancel]', picker).onclick = cancel;
+  picker.onclick = event => {
+    const box = event.target;
+    if (box instanceof HTMLInputElement) toggleSelection(box, event.shiftKey, box.checked);
+  };
+  picker.onkeydown = event => {
+    if (picker.disabled || event.defaultPrevented) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      cancel();
+    } else selectionKey(event, { selectAll, toggleSelection });
+  };
+  sync();
 }
 
 export function photoPage(index: number): number {
