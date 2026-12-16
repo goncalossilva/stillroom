@@ -54,6 +54,7 @@ pub(super) fn delete(path: &Path, ids: &Value) -> StoreResult<Value> {
         // Retain receipts and a content ID for delivery history, never a reusable image URL.
         tx.execute_batch(
             "DELETE FROM plans;
+             UPDATE config SET library_revision=library_revision+1;
              DELETE FROM labels WHERE region_id IN (SELECT id FROM regions WHERE photo_id IN deleting);
              DELETE FROM rejections WHERE region_id IN (SELECT id FROM regions WHERE photo_id IN deleting);
              DELETE FROM regions WHERE photo_id IN deleting;

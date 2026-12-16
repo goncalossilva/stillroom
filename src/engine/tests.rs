@@ -656,11 +656,14 @@ fn actual_pull_reuses_household_preview_and_render_then_records_feedback() -> Te
 
     // A stale selection must not partially remove files. A confirmed deletion revokes
     // even a cached rendition, but the frame can still acknowledge its original offer.
+    let revision = state_page(&db, 0)?["library_revision"].clone();
     let stale = json!({"op":"photo_delete", "ids":[hall, "missing"]});
     assert!(action(&db, ORIGIN, &stale).is_err());
+    assert_eq!(state_page(&db, 0)?["library_revision"], revision);
     assert!(rendered.exists() && thumbnail.exists());
     let ids = super::photo_ids(&db)?;
     action(&db, ORIGIN, &json!({"op":"photo_delete", "ids":ids}))?;
+    assert_ne!(state_page(&db, 0)?["library_revision"], revision);
     assert!(!rendered.exists() && !thumbnail.exists());
     assert!(image(&db, file).is_err());
     signal(&db, "hall", "first", true)?;
