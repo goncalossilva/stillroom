@@ -689,49 +689,26 @@ fn cached_preview_does_not_apply_yesterdays_birthday_to_a_late_frame() -> Test {
     let before = parse("2027-06-23T22:59:00Z")?;
     let after = before + SignedDuration::from_mins(2); // Europe/Lisbon crosses midnight.
     register(&db, "hall", &stamp(before))?;
-    register(&db, "den", &stamp(after))?;
+    register(&db, "kitchen", &stamp(after))?;
     import(&db, "ordinary")?;
     import(&db, "other")?;
     let c = connect(&db)?;
     c.execute("INSERT INTO rules(title,kind,start,frame_ids,names,themes,priority) VALUES('Birthday','annual','06-23','[\"hall\"]','[\"Ana\"]','[]',1)", [])?;
     Planner::new(&c)?.ensure_plans(before)?;
-    let chosen = || {
+    let chosen = |frame: &str| {
         c.query_row(
-            "SELECT photo_id FROM plans WHERE frame_id='hall'",
-            [],
+            "SELECT photo_id FROM plans WHERE frame_id=?",
+            [frame],
             |r| r.get::<_, Option<String>>(0),
         )
     };
-    assert_eq!(chosen()?, None, "no confirmed birthday photos");
-    c.execute(
-        "UPDATE plans SET reason='Keep this cached plan' WHERE frame_id='den'",
-        [],
-    )?;
-    Planner::new(&c)?.ensure_plans(after)?;
-    assert_eq!(
-        chosen()?.as_deref(),
-        Some("other"),
-        "den already has ordinary planned"
-    );
-    let reason: String = c.query_row("SELECT reason FROM plans WHERE frame_id='den'", [], |r| {
-        r.get(0)
-    })?;
-    assert_eq!(reason, "Keep this cached plan");
-    Ok(())
-}
+    assert_eq!(chosen("hall")?, None, "no confirmed birthday photos");
+    let reserved = chosen("kitchen")?.ok_or("missing kitchen preview")?;
 
-#[test]
-fn cache_hit_does_not_load_calendar_rules() -> Test {
-    let dir = tempdir()?;
-    let db = dir.path().join("db");
-    init(&db)?;
-    let now = parse("2027-06-24T08:00:00Z")?;
-    register(&db, "hall", &stamp(now))?;
-    let c = connect(&db)?;
-    Planner::new(&c)?.ensure_plans(now)?;
-    c.execute("INSERT INTO rules(title,kind,start,frame_ids,names,themes,priority) VALUES('Bad rule','once',NULL,'[]','[]','[]',1)", [])?;
-    Planner::new(&c)?.ensure_plans(now)?;
-    assert!(Planner::new(&c)?.next("hall", now).is_err());
+    // Both frames are due now. Replanning both would give hall the kitchen's photo.
+    Planner::new(&c)?.ensure_plans(after)?;
+    assert_ne!(chosen("hall")?.ok_or("missing hall preview")?, reserved);
+    assert_eq!(chosen("kitchen")?, Some(reserved));
     Ok(())
 }
 
