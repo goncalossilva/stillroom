@@ -610,8 +610,8 @@ export function createPhotos({
     </div>
   </div>`;
     const uploadFeedback = `<div class="photo-upload-feedback" hidden>
+    <p id="photo-upload-status" class="spread" role="status"></p>
     <progress id="photo-upload-progress" aria-label="Photo upload progress" hidden></progress>
-    <p id="photo-upload-status" role="status"></p>
     <details id="photo-upload-errors" hidden><summary>View failed files</summary><ul></ul></details>
   </div>`;
     return `<section id="photo-library" aria-label="Manage photos">
@@ -755,9 +755,21 @@ export function createPhotos({
     progress.max = total;
     progress.value = processed;
     progress.hidden = !busy;
-    const status = busy ? `Uploading ${processed} of ${total} · ` : '';
-    $('#photo-upload-status', feedback).textContent =
-      `${status}${added} added · ${duplicates} ${duplicates === 1 ? 'duplicate' : 'duplicates'} · ${failed.length} failed${reloadError ? `. ${reloadError}` : ''}`;
+    const status = busy ? `Uploading ${processed} of ${total}` : '';
+    const counts = [
+      added && `${added} added`,
+      duplicates && `${duplicates} ${duplicates === 1 ? 'duplicate' : 'duplicates'}`,
+      failed.length && `<span class="is-error">${failed.length} failed</span>`,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    $('#photo-upload-status', feedback).innerHTML = [
+      status && `<span>${status}</span>`,
+      counts && `<span class="muted">${counts}</span>`,
+      reloadError && `<span class="is-error">${html(reloadError)}</span>`,
+    ]
+      .filter(Boolean)
+      .join(' ');
     const details = $('#photo-upload-errors', feedback);
     details.hidden = busy || !failed.length;
     if (!details.hidden)
