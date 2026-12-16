@@ -423,7 +423,7 @@ export function createSubjects({
       <div class="actions">${button('Cancel', 'subject-cancel', { plain: true })}
         ${button('Assign name', 'subject-assign', { primary: true, compact: true })}</div></div>
       <div class="subject-grid">${unnamed.map((g, i) => subjectChoice(g, i, covers.get(g.key))).join('')}</div>`;
-    const anchor = namingAnchor(list);
+    const anchor = subjectAnchor(list);
     select.hidden = true;
     list.replaceWith(picker);
     const toolbar = $('.photo-toolbar', picker);
@@ -463,10 +463,10 @@ export function createSubjects({
     picker.onchange = sync;
     cancel.onclick = () => {
       if (modal.open || isUpdating()) return;
-      const position = namingAnchor(choicesGrid, toolbar);
+      const position = subjectAnchor(choicesGrid, toolbar);
       picker.replaceWith(list);
       select.hidden = false;
-      (restoreNamingAnchor(list, position) ?? select).focus({ preventScroll: true });
+      (restoreSubjectAnchor(list, position) ?? select).focus({ preventScroll: true });
     };
     assign.onclick = () => {
       assign.focus({ preventScroll: true });
@@ -484,7 +484,7 @@ export function createSubjects({
       );
     };
     const trigger = sync();
-    const tile = restoreNamingAnchor(choicesGrid, anchor, toolbar);
+    const tile = restoreSubjectAnchor(choicesGrid, anchor, toolbar);
     if (previous.length) return trigger;
     return (tile ? find('input:enabled', tile) : find('input:enabled', picker)) ?? cancel;
   }
@@ -565,12 +565,12 @@ export function createSubjects({
       const [current, unnamed] = await Promise.all([fetchSubjects(), getUnnamedSubjects()]);
       if (!root.isConnected || !modal.open || !form.isConnected) return;
       const picker = $('.subject-selection', root);
-      const anchor = namingAnchor($('.subject-grid', picker), $('.photo-toolbar', picker));
+      const anchor = subjectAnchor($('.subject-grid', picker), $('.photo-toolbar', picker));
       showSubjects(root, current);
       const section = find('.unnamed', root);
       const trigger =
         unnamed.length && section ? selectSubjects(root, current.groups, unnamed, choices) : undefined;
-      if (section) restoreNamingAnchor($('.subject-grid', section), anchor, find('.photo-toolbar', section));
+      if (section) restoreSubjectAnchor($('.subject-grid', section), anchor, find('.photo-toolbar', section));
       closeDialogReturningTo(trigger ?? workspace);
       flash('Appearances changed. Nothing was saved. Check your selection.', true);
     });
@@ -851,6 +851,8 @@ export function createSubjects({
     const leave = () => {
       if (!splitHash || location.hash === splitHash) return;
       const restoreFocus = location.hash === pageHash(splitHash);
+      // Leaving Split can put a long list of suggestions back above these photos.
+      const anchor = subjectAnchor($('.appearance-grid', section), toolbar, 'data-photo-index');
       splitHash = undefined;
       root.classList.remove('split-selection');
       heading.textContent = title;
@@ -858,7 +860,10 @@ export function createSubjects({
       heading.removeAttribute('tabindex');
       help.hidden = toolbar.hidden = true;
       drawMembers();
-      if (restoreFocus) trigger.focus();
+      if (!restoreFocus) return;
+      const tile = restoreSubjectAnchor($('.appearance-grid', section), anchor);
+      if (tile) tile.focus({ preventScroll: true });
+      else trigger.focus();
     };
     const dismiss = () => {
       if (submit.hasAttribute('aria-busy')) return;
@@ -1087,22 +1092,28 @@ function subjectGallery(groups: Group[], picking = false, matches: string[] = []
     .join('');
 }
 
-function namingAnchor(grid: HTMLElement, toolbar?: HTMLElement) {
+function subjectAnchor(
+  grid: HTMLElement,
+  toolbar?: HTMLElement,
+  attribute: 'data-subject-group' | 'data-photo-index' = 'data-subject-group',
+) {
   const top = galleryInset(toolbar);
   if (grid.getBoundingClientRect().top >= top) return;
-  const tiles = grid.querySelectorAll<HTMLElement>('[data-subject-group]');
-  const tile = visibleTile(tiles, find('[data-subject-group]:focus-within', grid), top);
-  const key = tile?.dataset['subjectGroup'];
-  return tile && key != null ? { key, top: tile.getBoundingClientRect().top } : undefined;
+  const tiles = grid.querySelectorAll<HTMLElement>(`[${attribute}]`);
+  const tile = visibleTile(tiles, find(`[${attribute}]:focus-within`, grid), top);
+  const key = tile?.getAttribute(attribute);
+  if (tile && key != null)
+    return { selector: `[${attribute}="${CSS.escape(key)}"]`, top: tile.getBoundingClientRect().top };
+  return undefined;
 }
 
-function restoreNamingAnchor(
+function restoreSubjectAnchor(
   grid: HTMLElement,
-  anchor: ReturnType<typeof namingAnchor>,
+  anchor: ReturnType<typeof subjectAnchor>,
   toolbar?: HTMLElement | null,
 ) {
   if (!anchor) return;
-  const tile = find(`[data-subject-group="${CSS.escape(anchor.key)}"]`, grid);
+  const tile = find(anchor.selector, grid);
   if (tile)
     window.scrollBy(0, tile.getBoundingClientRect().top - Math.max(anchor.top, galleryInset(toolbar)));
   return tile;
