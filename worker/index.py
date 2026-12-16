@@ -30,7 +30,7 @@ from .inference import (
     Box,
     Region,
     Vector,
-    duplicate_cats,
+    box_iou,
     match_drawings,
     match_faces,
     theme_score,
@@ -42,9 +42,7 @@ from .subjects import Group, identity_groups, possible_merges
 ASCII_LOWER = str.maketrans(ascii_uppercase, ascii_lowercase)
 NAME_FLOORS = {PERSON_MODEL: 0.52, CAT_MODEL: 0.80}
 
-AUTOMATIC_CAT = "r.kind='cat' AND r.model=? AND r.id GLOB 'worker:*' AND r.w>0 AND r.h>0"
-CAT_RECOVERY_CANDIDATE = """p.available AND p.model!=''
-    AND NOT EXISTS(SELECT 1 FROM regions WHERE photo_id=p.id AND kind='cat')"""
+AUTOMATIC_CAT = "r.kind='cat' AND r.model=? AND r.id GLOB 'worker:*'"
 
 
 def run(data: Path, *, model_dir: Path = MODEL_DIR) -> None:
@@ -55,9 +53,8 @@ def run(data: Path, *, model_dir: Path = MODEL_DIR) -> None:
         if not db.execute("SELECT 1 FROM photos WHERE available LIMIT 1").fetchone():
             return
         recover_dates(db)
-        cleanup_cat_boxes(db)
         analysis = Analyzer(model_dir)
-        recover_cats(db, analysis)
+        refresh_cats(db, analysis)
         analyzed = analyze_photos(db, analysis)
         extend_regions(db, analysis)
         analysis.release_image_models()
@@ -100,16 +97,21 @@ def worker_tables(db: sqlite3.Connection) -> None:
     )
     db.execute("DROP TABLE IF EXISTS worker_face_tilts")
     db.execute("DROP TABLE IF EXISTS worker_face_recovery")
-    snapshot_photos(
-        db, "worker_cat_recovery", f"SELECT p.id FROM photos p WHERE {CAT_RECOVERY_CANDIDATE}"
-    )
+    # The first RF-DETR upgrade only checked photos without cats. Carry over
+    # unfinished misses, but don't scan the rest of the library again.
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='worker_cat_recovery'").fetchone():
+        missing = "SELECT photo_id FROM worker_cat_recovery"
+    else:
+        missing = """SELECT p.id FROM photos p WHERE p.available AND p.model!=''
+            AND NOT EXISTS(SELECT 1 FROM regions WHERE photo_id=p.id AND kind='cat')"""
     snapshot_photos(
         db,
-        "worker_cat_cleanup",
-        f"""SELECT r.photo_id FROM regions r WHERE {AUTOMATIC_CAT}
-            GROUP BY r.photo_id HAVING count(*) > 1""",
+        "worker_cat_refresh",
+        f"{missing} UNION SELECT r.photo_id FROM regions r WHERE {AUTOMATIC_CAT}",
         (CAT_MODEL,),
     )
+    db.execute("DROP TABLE IF EXISTS worker_cat_recovery")
+    db.execute("DROP TABLE IF EXISTS worker_cat_cleanup")  # The detector now deduplicates directly.
     snapshot_photos(
         db,
         "worker_cat_faces",
@@ -163,31 +165,6 @@ def recover_dates(db: sqlite3.Connection) -> None:
             )
 
 
-def cleanup_cat_boxes(db: sqlite3.Connection) -> None:
-    # Commit each batch of removals and its progress together, without running inference.
-    while True:
-        with write_snapshot(db):
-            batch = db.execute("""SELECT q.photo_id FROM worker_cat_cleanup q
-                JOIN photos p ON p.id=q.photo_id WHERE p.available AND NOT p.excluded
-                ORDER BY q.photo_id LIMIT 32""").fetchall()
-            if not batch:
-                return
-            for (pid,) in batch:
-                cleanup_photo_cats(db, pid)
-            db.executemany("DELETE FROM worker_cat_cleanup WHERE photo_id=?", batch)
-
-
-def cleanup_photo_cats(db: sqlite3.Connection, pid: str) -> None:
-    rows = db.execute(
-        f"""SELECT r.id,r.x,r.y,r.w,r.h FROM regions r
-            WHERE r.photo_id=? AND {AUTOMATIC_CAT} ORDER BY r.id""",
-        (pid, CAT_MODEL),
-    ).fetchall()
-    boxes = [(x, y, w, h) for _, x, y, w, h in rows]
-    for i in duplicate_cats(boxes):
-        discard_region(db, rows[i][0])
-
-
 def discard_region(db: sqlite3.Connection, rid: str) -> None:
     # Reviews belong to this region. Don't reject the name on a new detection.
     db.execute("DELETE FROM labels WHERE region_id=?", (rid,))
@@ -205,36 +182,51 @@ def invalidate_match(db: sqlite3.Connection, rid: str) -> None:
     )
 
 
-def recover_cats(db: sqlite3.Connection, analysis: Analyzer) -> None:
-    pending = f"""SELECT q.photo_id,p.source FROM worker_cat_recovery q
-                  JOIN photos p ON p.id=q.photo_id
-                  WHERE {CAT_RECOVERY_CANDIDATE} AND NOT p.excluded"""
+def refresh_cats(db: sqlite3.Connection, analysis: Analyzer) -> None:
+    pending = """SELECT q.photo_id,p.source FROM worker_cat_refresh q
+                 JOIN photos p ON p.id=q.photo_id
+                 WHERE p.available AND NOT p.excluded AND p.model!=''"""
     last = ""
-    while True:
-        batch = db.execute(
-            f"{pending} AND q.photo_id>? ORDER BY q.photo_id LIMIT 32", (last,)
-        ).fetchall()
-        if not batch:
-            return
+    invalidated = False
+    while batch := db.execute(
+        f"{pending} AND q.photo_id>? ORDER BY q.photo_id LIMIT 32", (last,)
+    ).fetchall():
         last = batch[-1][0]
         for pid, source in batch:
-            try:
-                jpeg = Path(source).read_bytes()
-            except FileNotFoundError:
-                continue
-            with Image.open(BytesIO(jpeg)) as image:
-                cats = analysis.regions(image, cats_only=True)
-            with write_snapshot(db):
-                # A delete, exclusion or hand-drawn cat during inference takes precedence.
-                if not db.execute(
-                    f"{pending} AND q.photo_id=? AND p.source=?", (pid, source)
-                ).fetchone():
+            saved = saved_regions(db, pid)
+            cats = [s for s in saved if s.region.kind == "cat"]
+            removed: set[str] = set()
+            added: list[Region] = []
+            # A drawing may have filled a previously empty photo while it waited.
+            if not cats or any(s.automatic_cat for s in cats):
+                try:
+                    jpeg = Path(source).read_bytes()
+                except FileNotFoundError:
                     continue
-                for cat in cats:
+                with Image.open(BytesIO(jpeg)) as image:
+                    fresh = analysis.regions(image, cats_only=True)
+                    removed, added = cat_changes(cats, fresh, image.size)
+            with write_snapshot(db):
+                if db.execute(f"{pending} AND q.photo_id=?", (pid,)).fetchone() != (pid, source):
+                    continue
+                if saved_regions(db, pid) != saved:
+                    continue  # Retry after a concurrent drawing or review.
+                if removed and not invalidated:
+                    # Changed examples can affect other photos. Rebuild at the end of the run.
+                    db.execute("""UPDATE regions SET suggested_name=NULL
+                        WHERE kind='cat' AND suggested_name IS NOT NULL""")
+                    db.execute("""UPDATE regions SET cluster_id=NULL
+                        WHERE kind='cat' AND cluster_id GLOB 'auto:*'""")
+                    db.execute("""DELETE FROM subject_matches WHERE region_id IN
+                        (SELECT id FROM regions WHERE kind='cat')""")
+                    invalidated = True
+                for rid in removed:
+                    discard_region(db, rid)
+                for cat in added:
                     save_region(db, pid, cat)
-                if cats:
+                if added and any(s.region.model.startswith("yunet") for s in saved):
                     db.execute("INSERT OR IGNORE INTO worker_cat_faces VALUES(?)", (pid,))
-                db.execute("DELETE FROM worker_cat_recovery WHERE photo_id=?", (pid,))
+                db.execute("DELETE FROM worker_cat_refresh WHERE photo_id=?", (pid,))
 
 
 def analyze_photos(db: sqlite3.Connection, analysis: Analyzer) -> int:
@@ -276,6 +268,7 @@ def analyze_photos(db: sqlite3.Connection, analysis: Analyzer) -> int:
                     db.execute("DELETE FROM worker_people_refresh WHERE photo_id=?", (digest,))
                     db.execute("DELETE FROM worker_face_rescan WHERE photo_id=?", (digest,))
                     db.execute("DELETE FROM worker_cat_faces WHERE photo_id=?", (digest,))
+                    db.execute("DELETE FROM worker_cat_refresh WHERE photo_id=?", (digest,))
                 db.execute("DELETE FROM theme_scores WHERE photo_id=?", (digest,))
             done += 1
 
@@ -306,9 +299,7 @@ def extend_regions(db: sqlite3.Connection, analysis: Analyzer) -> None:
                 evidence = []
                 matches = {}
                 previous: set[str] = set()
-                cats = [
-                    s for s in saved if s.region.model == CAT_MODEL and s.id.startswith("worker:")
-                ]
+                cats = [s for s in saved if s.automatic_cat]
                 cat_regions = [s.region for s in cats]
                 rejected: list[Box] = []
                 if drawings is not None:
@@ -406,6 +397,10 @@ class SavedRegion(NamedTuple):
     evidence: bytes | None
 
     @property
+    def automatic_cat(self) -> bool:
+        return self.region.model == CAT_MODEL and self.id.startswith("worker:")
+
+    @property
     def reviewed(self) -> bool:
         return bool(self.label or self.pin or self.rejections != "[]" or self.separations != "[]")
 
@@ -428,6 +423,50 @@ def saved_regions(db: sqlite3.Connection, pid: str) -> list[SavedRegion]:
         SavedRegion(rid, Region(kind, (x, y, w, h), model), *review)
         for rid, kind, model, x, y, w, h, *review in rows
     ]
+
+
+def cat_changes(
+    cats: list[SavedRegion], fresh: list[Region], size: tuple[int, int]
+) -> tuple[set[str], list[Region]]:
+    # Both generations share the same recognition model. Rerun the detector, but
+    # leave a reproduced crop (including its own hint and reviews) entirely alone.
+    old = {s.id: s.region.box for s in cats if s.automatic_cat}
+    removed = set(old)
+    added = []
+    for cat in fresh:
+        exact = next((rid for rid, box in old.items() if box == cat.box), None)
+        if exact is not None:
+            removed.remove(exact)
+            continue
+        close = [rid for rid, box in old.items() if same_crop(box, cat.box, size)]
+        if len(close) == 1 and sum(same_crop(old[close[0]], r.box, size) for r in fresh) == 1:
+            removed.remove(close[0])
+            continue
+        # Two curled-up cats can overlap substantially. A drawing can claim only
+        # its closest new detection, and not a better match for a saved cat.
+        for drawing in cats:
+            if drawing.region.model != "manual":
+                continue
+            box = drawing.region.box
+            score = box_iou(cat.box, box)
+            if (
+                score >= 0.5
+                and all(box_iou(cat.box, b) <= score for b in old.values())
+                and all(box_iou(r.box, box) < score for r in fresh if r is not cat)
+            ):
+                break
+        else:
+            added.append(cat)
+    return removed, added
+
+
+def same_crop(a: Box, b: Box, size: tuple[int, int]) -> bool:
+    # Inference on another CPU can shift coordinates by fractions of a pixel.
+    def edges(box: Box) -> Box:
+        x, y, w, h = box
+        return x, y, x + w, y + h
+
+    return all(abs(x - y) * n < 1 for x, y, n in zip(edges(a), edges(b), size * 2, strict=True))
 
 
 def rescan_faces(

@@ -116,17 +116,17 @@ def _already_detected(box: Box, known: Region) -> bool:
     if known.model == "manual" and _inside(box, known.box):
         return True  # A drawing can cover much more than the face.
     # Use YuNet's suppression threshold between passes too, keeping the primary.
-    return _face_iou(box, known.box) > FACE_NMS
+    return box_iou(box, known.box) > FACE_NMS
 
 
-def _face_iou(a: Box, b: Box) -> float:
+def box_iou(a: Box, b: Box) -> float:
     w, h = _intersection_size(a, b)
     intersection = w * h
     return intersection / (a[2] * a[3] + b[2] * b[3] - intersection) if intersection else 0.0
 
 
 def _same_face(a: Box, b: Box) -> bool:
-    return _face_iou(a, b) >= 0.5
+    return box_iou(a, b) >= 0.5
 
 
 def match_faces(detections: list[Region], saved: list[Region]) -> dict[int, int]:
@@ -536,7 +536,7 @@ class Analyzer:
                         # second usable face is still a rival, even if it overlaps.
                         if (
                             upright is not None
-                            and _face_iou(observed, box) > FACE_NMS
+                            and box_iou(observed, box) > FACE_NMS
                             and _covered_by(box, observed)
                             and not _usable_recovered_face(face, rw, rh)
                         ):

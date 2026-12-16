@@ -17,11 +17,11 @@ from worker.dates import PhotoDate, filename_date
 from worker.index import (
     analyze_photos,
     candidate,
-    cleanup_cat_boxes,
     cluster_subjects,
     extend_regions,
     find_cat_heads,
     recover_dates,
+    refresh_cats,
     replace_regions,
     run,
     score_themes,
@@ -481,8 +481,9 @@ class ConcurrentEditsTest(unittest.TestCase):
             )
         return embedding
 
-    def test_upgrade_cleans_saved_cats_once_without_reanalysis(self) -> None:
+    def test_refresh_keeps_reproduced_cats_and_discards_duplicate_reviews(self) -> None:
         embedding = self.add_saved_cats()
+        self.analysis.regions.return_value = [Region("cat", (0.1, 0.2, 0.8, 0.4), CAT_MODEL)]
         worker_tables(self.db)
         with self.db:
             self.db.execute(
@@ -507,9 +508,9 @@ class ConcurrentEditsTest(unittest.TestCase):
             with self.writer:
                 self.writer.execute("UPDATE photos SET excluded=0 WHERE id='b'")
             run(self.data)
-            with patch("worker.index.cleanup_photo_cats", side_effect=AssertionError("repeated")):
-                run(self.data)
-        self.analysis.regions.assert_not_called()
+            run(self.data)
+        self.assertEqual(self.analysis.regions.call_count, 3)
+        self.assertTrue(all(c.kwargs["cats_only"] for c in self.analysis.regions.call_args_list))
         self.analysis.image_vector.assert_not_called()
         self.assertEqual(locate.call_count, 2)  # Only b and c are now lone cats.
         self.assertEqual(
@@ -547,7 +548,11 @@ class ConcurrentEditsTest(unittest.TestCase):
                 ('worker:head:c','apart',0),('worker:body:b','apart',0),('worker:body:c','apart',1)""")
             self.writer.execute("""INSERT INTO subject_matches VALUES
                 ('worker:body:c',1,1),('worker:head:b',1,1)""")
-        cleanup_cat_boxes(self.db)
+            self.writer.execute("UPDATE photos SET model='ready'")
+            self.writer.execute("""UPDATE regions SET cat_head='[0.3,0.2,0.2,0.3]'
+                WHERE id='worker:body:a'""")
+        self.analysis.regions.return_value = [Region("cat", (0.1001, 0.2, 0.8, 0.4), CAT_MODEL)]
+        refresh_cats(self.db, self.analysis)
         self.assertEqual(
             self.db.execute("SELECT id,cluster_id FROM regions ORDER BY id").fetchall(),
             [
@@ -567,6 +572,104 @@ class ConcurrentEditsTest(unittest.TestCase):
             [("worker:body:b", "apart", 0), ("worker:body:c", "apart", 1)],
         )
         self.assertIsNone(self.db.execute("SELECT 1 FROM subject_matches").fetchone())
+        self.assertEqual(
+            self.db.execute("SELECT cat_head FROM regions WHERE id='worker:body:a'").fetchone(),
+            ("[0.3,0.2,0.2,0.3]",),
+        )
+
+    def test_refresh_prefers_an_exact_crop_and_does_not_repeat_face_work(self) -> None:
+        worker_tables(self.db)
+        cat = Region("cat", (0.1, 0.2, 0.8, 0.4), CAT_MODEL)
+        near = Region("cat", (0.1001, 0.2, 0.8, 0.4), CAT_MODEL)
+        face = Region("person", (0.4, 0.3, 0.1, 0.1), FACE_ONLY_MODEL)
+        with self.db:
+            self.db.execute("UPDATE photos SET model='ready'")
+            replace_regions(self.db, "a", [cat, near, face])
+            self.db.execute("INSERT INTO labels SELECT id,'Fern' FROM regions WHERE x=0.1")
+            self.db.execute("INSERT INTO worker_cat_refresh VALUES('a')")
+        self.analysis.regions.return_value = [cat]
+        refresh_cats(self.db, self.analysis)
+        extend_regions(self.db, self.analysis)
+        self.analysis.cat_faces.assert_not_called()
+        self.assertEqual(
+            self.db.execute("""SELECT x,name FROM regions LEFT JOIN labels ON region_id=id
+                ORDER BY x""").fetchall(),
+            [(0.1, "Fern"), (0.4, None)],
+        )
+
+    def test_refresh_replaces_reviewed_cats_and_carries_over_only_unfinished_misses(self) -> None:
+        worker_tables(self.db)
+        legacy = Region("cat", (0.01, 0.02, 0.74, 0.73), CAT_MODEL, self.vector)
+        face = Region("person", (0.58, 0.46, 0.13, 0.17), PERSON_MODEL, self.vector)
+        fresh = Region("cat", (0.02, 0.02, 0.64, 0.73), CAT_MODEL, -self.vector)
+        with self.db:
+            self.db.execute("DROP TABLE worker_cat_refresh")
+            self.db.execute("CREATE TABLE worker_cat_recovery(photo_id TEXT PRIMARY KEY)")
+            self.db.execute("INSERT INTO worker_cat_recovery VALUES('b')")
+            self.db.execute("UPDATE photos SET model='ready'")
+            replace_regions(self.db, "a", [legacy, face])
+            self.db.execute("INSERT INTO labels SELECT id,kind FROM regions")
+            self.db.execute("UPDATE regions SET cat_head='[0.4,0.2,0.3,0.4]' WHERE kind='cat'")
+        worker_tables(self.db)
+        self.analysis.regions.side_effect = [[fresh], InterruptedError, []]
+        with self.assertRaises(InterruptedError):
+            refresh_cats(self.db, self.analysis)
+        self.assertEqual(self.db.execute("SELECT * FROM worker_cat_refresh").fetchall(), [("b",)])
+        for _ in range(2):
+            worker_tables(self.db)
+            refresh_cats(self.db, self.analysis)
+        self.assertEqual(self.analysis.regions.call_count, 3)
+        self.assertEqual(
+            self.db.execute("""SELECT photo_id,kind,x,y,w,h,embedding,name,cat_head FROM regions
+                LEFT JOIN labels ON region_id=id ORDER BY kind""").fetchall(),
+            [
+                ("a", "cat", *fresh.box, (-self.vector).tobytes(), None, None),
+                ("a", "person", *face.box, self.vector.tobytes(), "person", None),
+            ],
+        )
+        self.assertEqual(self.db.execute("SELECT * FROM worker_cat_faces").fetchall(), [("a",)])
+
+    def test_refresh_defers_a_concurrent_edit_and_does_not_duplicate_a_drawing(self) -> None:
+        worker_tables(self.db)
+        old = Region("cat", (0.1, 0.2, 0.6, 0.6), CAT_MODEL)
+        moved = Region("cat", (0.1, 0.2, 0.56, 0.6), CAT_MODEL)
+        drawn = Region("cat", (0.3, 0.2, 0.5, 0.6), CAT_MODEL)
+        with self.db:
+            self.db.execute("UPDATE photos SET model='ready'")
+            for pid in "ab":
+                replace_regions(self.db, pid, [old])
+                self.db.execute("INSERT INTO worker_cat_refresh VALUES(?)", (pid,))
+            self.db.execute("INSERT INTO labels SELECT id,'Fern' FROM regions WHERE photo_id='b'")
+
+        def detect(_image: Image.Image, *, cats_only: bool) -> list[Region]:
+            if self.analysis.regions.call_count == 1:
+                with self.writer:
+                    self.writer.execute("""INSERT INTO regions(id,photo_id,kind,x,y,w,h,model)
+                        VALUES('drawn','a','cat',.3,.2,.5,.6,'manual')""")
+                    self.writer.execute("INSERT INTO labels VALUES('drawn','Ash')")
+                return [moved, drawn]
+            return []  # A completed miss retires the old automatic box, even if named.
+
+        self.analysis.regions.side_effect = detect
+        refresh_cats(self.db, self.analysis)
+        self.assertEqual(self.db.execute("SELECT * FROM worker_cat_refresh").fetchall(), [("a",)])
+        self.assertEqual(
+            self.db.execute("SELECT x,w FROM regions WHERE model=?", (CAT_MODEL,)).fetchall(),
+            [(0.1, 0.6)],
+        )
+        # The drawing also covers most of another newly visible cat.
+        neighbor = Region("cat", (0.46, 0.2, 0.5, 0.6), CAT_MODEL)
+        self.analysis.regions.side_effect = [[moved, drawn, neighbor]]
+        refresh_cats(self.db, self.analysis)
+        self.assertEqual(
+            self.db.execute("""SELECT photo_id,model,x,y,w,h,name FROM regions
+                LEFT JOIN labels ON region_id=id ORDER BY x""").fetchall(),
+            [
+                ("a", CAT_MODEL, *moved.box, None),
+                ("a", "manual", *drawn.box, "Ash"),
+                ("a", CAT_MODEL, *neighbor.box, None),
+            ],
+        )
 
     def test_cat_face_check_resumes_and_preserves_a_concurrent_review(self) -> None:
         worker_tables(self.db)

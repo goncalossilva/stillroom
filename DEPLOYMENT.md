@@ -42,7 +42,8 @@ image: ghcr.io/goncalossilva/stillroom@sha256:<index-digest>
 
 - **Photo mounts:** Switch to the [current Compose file](compose.yaml), keep `APP_URL` and remove old library settings. Cached photos carry over. Re-upload the original to repair a missing copy.
 - **Proxy filters:** Replace `/images/*` with `/eink_images/*`. Frames with old URLs must pull again.
-- **Labels:** Older upgrades clear labels on [background people](worker/README.md#what-the-models-do) and remove duplicate automatic cat boxes. Names on discarded cat boxes don’t transfer. Check **Subjects** after indexing.
+- **Labels:** Older upgrades clear labels on [background people](worker/README.md#what-the-models-do).
+- **Cats:** The worker reruns the current cat detector once on photos with automatic cat boxes. Drawings and unchanged boxes keep their reviews. **Replaced or removed boxes lose their names and reviews.** Check **Subjects** after indexing. Excluded photos wait until included again.
 - **People:** [Back up](#back-up-and-restore) before upgrading. The worker [redetects people](docs/photo-analysis.md#what-the-boxes-mean) once on existing photos. **It removes body-only labels and any old face or drawn person box without a clear match.** Clear matches keep their names and reviews on the new boxes. If this refresh already ran, the worker checks once for missed faces at the new detection threshold, keeping existing boxes and reviews. Excluded photos wait until included again.
 - **Faces inside cats:** The worker separately rechecks existing automatic faces inside detected cats once. It removes unreviewed person boxes that both close-up checks identify as cats. No manual reindex is needed.
 
