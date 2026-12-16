@@ -103,6 +103,8 @@ def _covered_by_drawing(face: Box, drawing: Box) -> bool:
 
 
 def _already_detected(box: Box, known: Region) -> bool:
+    if known.model == "manual" and _inside(box, known.box):
+        return True  # A drawing can cover much more than the face.
     # Use YuNet's suppression threshold between passes too, keeping the primary.
     return _face_iou(box, known.box) > FACE_NMS
 
@@ -364,6 +366,16 @@ class Analyzer:
                 people.append(Region("person", box, BODY_MODEL))
         return self.recover_faces(image, people)
 
+    def retry_tilted_faces(self, image: Image.Image, known: list[Region]) -> list[Region]:
+        """Retry saved misses in order and append newly confirmed sideways faces."""
+        # Weak sideways candidates weren't stored. Recreate just those two
+        # views, using the saved faces and drawings to prevent duplicates.
+        faces = list(known)
+        bgr = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
+        self._add_turned_faces(image, bgr, faces, weak_only=True)
+        skip = {i for i, face in enumerate(known) if face.model != FACE_ONLY_MODEL}
+        return self.recover_faces(image, faces, skip=skip)
+
     def recognize_drawing(
         self, image: Image.Image, region: Region, others: list[Region]
     ) -> tuple[Vector | None, bool]:
@@ -436,10 +448,10 @@ class Analyzer:
         alignments: list[tuple[MatLike, list[_FaceHit]]] = []
         angles: tuple[int, ...] = (0, 90, -90, 180)
         if not is_body:
-            angles += (45, -45)
+            angles += (45, -45, 135, -135)
         for angle in angles:
             inverse = None
-            if abs(angle) == 45:
+            if angle % 90:
                 center = (x + w / 2) * width - left, (y + h / 2) * height - top
                 extent = round((1 + 2 * pad) * max(w * width, h * height))
                 crop, inverse = _tilted_crop(bgr, center, extent, angle)
@@ -611,7 +623,9 @@ class Analyzer:
                 result.append(Region("person", box, FACE_ONLY_MODEL))
         return result
 
-    def _add_turned_faces(self, image: Image.Image, bgr: MatLike, faces: list[Region]) -> None:
+    def _add_turned_faces(
+        self, image: Image.Image, bgr: MatLike, faces: list[Region], *, weak_only: bool = False
+    ) -> None:
         # A body crop can span several people, or there may be no crop to retry.
         # YuNet can also see faces upside down, so compare both turns by score.
         candidates = sorted(self._turned_detections(bgr), key=lambda hit: -hit[1][-1])
@@ -621,6 +635,8 @@ class Analyzer:
             if not _strong_face(face):
                 if not overlaps and not any(_already_detected(box, r) for r in weak):
                     weak.append(Region("person", box, FACE_ONLY_MODEL))
+                continue
+            if weak_only:
                 continue
             if not overlaps:
                 faces.append(Region("person", box, PERSON_MODEL, self._face_vector(bgr, face)))

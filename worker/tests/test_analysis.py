@@ -692,6 +692,63 @@ class ConcurrentEditsTest(unittest.TestCase):
             ],
         )
 
+    def test_tilt_recovery_fills_gaps_once_without_replacing_reviews(self) -> None:
+        worker_tables(self.db)
+        with self.db:
+            # The previous people refresh has finished. B has no saved people.
+            self.db.execute("DROP TABLE worker_face_tilts")
+            self.db.execute("UPDATE photos SET model='ready',excluded=id='c'")
+            self.db.execute(
+                """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,manual_model) VALUES
+                   ('face','a','person',.1,.2,.3,.3,?,NULL),
+                   ('drawn','a','person',.5,.1,.4,.4,'manual',?)""",
+                (FACE_ONLY_MODEL, PERSON_MODEL),
+            )
+            self.db.execute("INSERT INTO labels VALUES('face','Rose'),('drawn','Fern')")
+            self.db.execute("INSERT INTO rejections VALUES('face','Sam')")
+            self.db.execute("INSERT INTO subject_separations VALUES('face','apart',1)")
+        vector = np.eye(1, 128, dtype=VECTOR_DTYPE)[0]
+        found = Region("person", (0.12, 0.21, 0.3, 0.3), PERSON_MODEL, vector)
+
+        def retry(_image: Image.Image, known: list[Region]) -> list[Region]:
+            if known:
+                return [found if r.model == FACE_ONLY_MODEL else r for r in known]
+            with self.writer:
+                self.writer.execute("UPDATE photos SET excluded=1 WHERE id='b'")
+            return [found]
+
+        self.analysis.retry_tilted_faces.side_effect = retry
+        self.analysis.recognize_drawing.return_value = (vector, False)
+        worker_tables(self.db)
+        extend_regions(self.db, self.analysis)
+        self.assertEqual(
+            self.db.execute("SELECT id,model,x,embedding FROM regions ORDER BY id").fetchall(),
+            [
+                ("drawn", "manual", 0.5, vector.tobytes()),
+                ("face", PERSON_MODEL, 0.1, vector.tobytes()),
+            ],
+        )
+        self.assertEqual(
+            dict(self.db.execute("SELECT * FROM labels")), {"face": "Rose", "drawn": "Fern"}
+        )
+        self.assertEqual(self.db.execute("SELECT * FROM rejections").fetchall(), [("face", "Sam")])
+        self.assertEqual(
+            self.db.execute("SELECT * FROM subject_separations").fetchall(), [("face", "apart", 1)]
+        )
+        with self.writer:
+            self.writer.execute("UPDATE photos SET excluded=0")
+        self.analysis.retry_tilted_faces.side_effect = [[found], []]  # B and C only.
+        for _ in range(2):
+            worker_tables(self.db)
+            extend_regions(self.db, self.analysis)
+        self.analysis.people.assert_not_called()
+        self.analysis.recognize_drawing.assert_called_once()
+        self.assertEqual(self.analysis.retry_tilted_faces.call_count, 4)
+        self.assertEqual(
+            self.db.execute("SELECT photo_id,x FROM regions WHERE photo_id!='a'").fetchall(),
+            [("b", found.box[0])],
+        )
+
     def test_new_drawings_supply_confirmed_evidence_once_and_yield_to_edits(self) -> None:
         worker_tables(self.db)
         vector = np.eye(1, 128, dtype=VECTOR_DTYPE)[0]

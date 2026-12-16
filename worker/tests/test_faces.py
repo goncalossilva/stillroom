@@ -125,11 +125,9 @@ class RealFaceRecoveryTest(unittest.TestCase):
 
     def test_tilted_faces_in_either_direction_keep_their_saved_box(self) -> None:
         missing = replace(self.reference, model=FACE_ONLY_MODEL, embedding=None)
-        x, y, w, h = missing.box
-        center = (x + w / 2) * self.portrait.width, (y + h / 2) * self.portrait.height
-        for angle in (-50, 50):
+        for angle in (-50, 50, -130, 140):
             with self.subTest(angle=angle):
-                photo = self.portrait.rotate(angle, Image.Resampling.BICUBIC, center=center)
+                photo = self.tilted_portrait(angle)
                 (face,) = self.analysis.recover_faces(photo, [missing])
                 self.assert_matches_reference(face)
                 self.assertEqual(face.box, missing.box)
@@ -137,6 +135,31 @@ class RealFaceRecoveryTest(unittest.TestCase):
                 self.assertEqual(
                     self.analysis.recover_faces(photo, [missing, claimed]), [missing, claimed]
                 )
+
+    def test_weak_quarter_turn_hit_is_recovered_on_upload_and_retry(self) -> None:
+        width, height = self.portrait.size
+        photo = Image.new("RGB", (2 * width, height))
+        photo.paste(self.portrait)
+        photo.paste(self.tilted_portrait(-130), (width, 0))
+        x, y, w, h = self.reference.box
+        saved = replace(self.reference, box=(x / 2, y, w / 2, h))
+
+        people = self.analysis.people(photo)
+        self.assertEqual(len(people), 2)
+        upright, turned = sorted(people, key=lambda face: face.box[0])
+        self.assertEqual(match_faces([upright], [saved]), {0: 0})
+        self.assert_matches_reference(upright)
+        self.assert_matches_reference(turned)
+        self.assertGreater(turned.box[0], 0.5)
+
+        kept, added = self.analysis.retry_tilted_faces(photo, [saved])
+        self.assertIs(kept, saved)
+        self.assert_matches_reference(added)
+        self.assertEqual(added.box, turned.box)
+        drawing = Region("person", (0.5, 0.0, 0.5, 1.0), "manual")
+        self.assertEqual(
+            self.analysis.retry_tilted_faces(photo, [saved, drawing]), [saved, drawing]
+        )
 
     def test_upscaling_does_not_make_a_tiny_face_usable(self) -> None:
         missing = replace(self.reference, model=FACE_ONLY_MODEL, embedding=None)
@@ -204,6 +227,11 @@ class RealFaceRecoveryTest(unittest.TestCase):
                 )
                 self.assertIs(unchanged, claimed)
                 self.assertIs(missed, body)
+
+    def tilted_portrait(self, angle: int) -> Image.Image:
+        x, y, w, h = self.reference.box
+        center = (x + w / 2) * self.portrait.width, (y + h / 2) * self.portrait.height
+        return self.portrait.rotate(angle, Image.Resampling.BICUBIC, center=center)
 
     def assert_matches_reference(self, face: Region) -> None:
         self.assertEqual(face.model, PERSON_MODEL)
