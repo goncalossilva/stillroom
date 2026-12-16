@@ -38,6 +38,25 @@ class RealFaceRecoveryTest(unittest.TestCase):
             self.portrait = image.copy()
         (self.reference,) = self.analysis._faces(np.asarray(self.portrait))
 
+    def test_smaller_pass_restores_a_close_up_without_repeating_the_other_face(self) -> None:
+        # YuNet finds only the inset at 1280, but both faces at 640.
+        photo = self.portrait.crop((144, 40, 304, 200)).resize((1280, 1280))
+        photo.paste(self.portrait.resize((320, 320)))
+        small, large = sorted(self.analysis._faces(np.asarray(photo)), key=lambda r: r.box[2])
+        self.assertLess(small.box[2], 0.1)
+        self.assertGreater(large.box[2], 0.5)
+        self.assert_matches_reference(large)
+        (extra,) = self.analysis.missed_faces(photo, [small])
+        self.assert_matches_reference(extra)
+        self.assertEqual(self.analysis.missed_faces(photo, [small, large]), [])
+        # A looser first-pass box is still the same inset face. The close-up
+        # should survive even if it overlaps the torso of a labeled person.
+        x, y, w, h = small.box
+        loose = replace(small, box=(x - w / 4, y - h / 4, w * 1.5, h * 1.5))
+        body = Region("person", (0.0, 0.0, 0.6, 0.8), BODY_MODEL)
+        (companion,) = self.analysis.missed_faces(photo, [loose, body])
+        self.assert_matches_reference(companion)
+
     def test_retries_small_and_low_confidence_faces(self) -> None:
         small = Image.new("RGB", (640, 480), "#303030")
         small.paste(self.portrait.resize((144, 144)), (15, 100))

@@ -32,6 +32,8 @@ CAT_MODEL = "yolox22-pet-small-9dd4c91:v1"
 BODY_MODEL = "yolox22-person:v3"
 FACE_SCORE = 0.9
 DETECTION_SCORE = 0.8
+FACE_NMS = 0.30
+SECOND_FACE_EDGE = 640
 CAT_SCORE = 0.412
 
 
@@ -83,10 +85,31 @@ def _intersection_size(a: Box, b: Box) -> tuple[float, float]:
     return w, h
 
 
-def _same_face(a: Box, b: Box) -> bool:
+def _inside(box: Box, region: Box) -> bool:
+    x, y = _position_in_body(box, region)
+    return 0 <= x <= 1 and 0 <= y <= 1
+
+
+def _head_area(box: Box, body: Box) -> bool:
+    x, y = _position_in_body(box, body)
+    return 0 <= x <= 1 and -0.1 <= y <= 0.45
+
+
+def _already_detected(box: Box, known: Region) -> bool:
+    if known.model == BODY_MODEL:
+        return _head_area(box, known.box)
+    # Use YuNet's suppression threshold between passes too, keeping the primary.
+    return _face_iou(box, known.box) > FACE_NMS
+
+
+def _face_iou(a: Box, b: Box) -> float:
     w, h = _intersection_size(a, b)
-    # At least 0.5 IoU, without dividing by the union.
-    return w * h > 0 and 3 * w * h >= a[2] * a[3] + b[2] * b[3]
+    intersection = w * h
+    return intersection / (a[2] * a[3] + b[2] * b[3] - intersection) if intersection else 0.0
+
+
+def _same_face(a: Box, b: Box) -> bool:
+    return _face_iou(a, b) >= 0.5
 
 
 def duplicate_cats(boxes: list[Box]) -> set[int]:
@@ -202,10 +225,9 @@ def _owns_face(person: Region, box: Box, others: list[Region]) -> bool:
             return False
         if min(other.box[2:]) <= 0:
             continue
-        px, py = _position_in_body(box, other.box)
-        if other.model == "manual" and 0 <= px <= 1 and 0 <= py <= 1:
+        if other.model == "manual" and _inside(box, other.box):
             return False  # The user already marked this face.
-        if is_body and other.model == BODY_MODEL and 0 <= px <= 1 and -0.1 <= py <= 0.45:
+        if is_body and other.model == BODY_MODEL and _head_area(box, other.box):
             return False  # The head could belong to either body.
     return True
 
@@ -271,12 +293,18 @@ class Analyzer:
         people = list(faces)
         for box in self._bodies(rgb):
             # Prefer the aligned face region for naming; do not ask twice about one person.
-            if not any(
-                0 <= fx <= 1 and 0 <= fy <= 1
-                for fx, fy in (_position_in_body(face.box, box) for face in faces)
-            ):
+            if not any(_inside(face.box, box) for face in faces):
                 people.append(Region("person", box, BODY_MODEL))
         return self.recover_faces(image, people) + cats
+
+    def missed_faces(self, image: Image.Image, known: list[Region]) -> list[Region]:
+        """Run only the additional scale against a previously analyzed photo."""
+        if max(image.size) <= SECOND_FACE_EDGE:
+            return []
+        bgr = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
+        extra = self._face_pass(bgr, SECOND_FACE_EDGE, known)
+        start = len(known)
+        return self.recover_faces(image, known + extra, skip=set(range(start)))[start:]
 
     def recover_faces(
         self, image: Image.Image, people: list[Region], *, skip: set[int] | None = None
@@ -474,14 +502,20 @@ class Analyzer:
         return normalized(_float_tensor(self.pet.run(["embedding"], {"input": tensor})[0]))
 
     def _faces(self, rgb: MatLike) -> list[Region]:
-        # Limit the larger edge for YuNet; SFace aligns landmarks in the full raster.
-        height, width = rgb.shape[:2]
         bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        faces = self._face_pass(bgr, 1280, [])
+        if max(bgr.shape[:2]) > SECOND_FACE_EDGE:
+            faces.extend(self._face_pass(bgr, SECOND_FACE_EDGE, faces))
+        return faces
+
+    def _face_pass(self, bgr: MatLike, edge: int, known: list[Region]) -> list[Region]:
+        # Large faces can disappear at 1280. Align both passes in the full raster.
+        height, width = bgr.shape[:2]
         result = []
-        for face in self._face_detections(bgr, min(1.0, 1280 / max(height, width))):
+        for face in self._face_detections(bgr, min(1.0, edge / max(height, width))):
             x, y, w, h = map(float, face[:4])
             box = bounded_box(x, y, w, h, width, height)
-            if min(box[2:]) <= 0:
+            if min(box[2:]) <= 0 or any(_already_detected(box, r) for r in known):
                 continue
             if min(w, h) >= 40 and face[-1] >= FACE_SCORE:
                 result.append(Region("person", box, PERSON_MODEL, self._face_vector(bgr, face)))
@@ -547,7 +581,7 @@ class Analyzer:
     @cached_property
     def yunet(self) -> cv2.FaceDetectorYN:
         return cv2.FaceDetectorYN.create(
-            str(models.require_file(self.root, "yunet")), "", (320, 320), DETECTION_SCORE
+            str(models.require_file(self.root, "yunet")), "", (320, 320), DETECTION_SCORE, FACE_NMS
         )
 
     @cached_property
