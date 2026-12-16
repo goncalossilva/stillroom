@@ -28,16 +28,18 @@ jobs:
           persist-credentials: false
       - if: matrix.target == 'rust-check'
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - name: Cache compiled check dependencies, not test results
+      - name: Run Rust checks with cached dependencies
         if: matrix.target == 'rust-check'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          target: rust-check-deps
+          target: rust-check
+          no-cache-filters: rust-check
           outputs: type=cacheonly
           cache-from: type=gha,scope=rust-check
           cache-to: ${{ github.event_name == 'push' && 'type=gha,scope=rust-check,mode=max' || '' }}
-      - run: docker buildx build --progress=plain --target '${{ matrix.target }}' .
+      - if: matrix.target != 'rust-check'
+        run: docker buildx build --progress=plain --target '${{ matrix.target }}' .
 
   advisories:
     name: Dependency advisories (${{ matrix.lockfile }})
