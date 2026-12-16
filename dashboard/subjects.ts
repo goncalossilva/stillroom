@@ -40,7 +40,7 @@ import {
   skeletonPortrait,
   value,
 } from './dom.js';
-import { bindReviewSelection, PhotoSelection, reviewToolbar } from './grid.js';
+import { bindPhotoGridKeys, bindReviewSelection, PhotoSelection, reviewToolbar } from './grid.js';
 import { exampleHint, media, nameInput, portraitImage, sameName, subjectUrl } from './portraits.js';
 import { dialogHref, pageHash, photoHref, route } from './routing.js';
 
@@ -601,8 +601,10 @@ export function createSubjects({
       <section class="members" data-section="members"><div class="section-head"><h2>${group.name ? 'Confirmed' : 'Appearances'}</h2>
         ${button(crops ? 'Show photos' : 'Show crops', 'subject-toggle', plain)}</div>${appearanceGrid(members, crops)}</section>`;
 
+    bindPhotoGridKeys($('.members .appearance-grid', root));
     const drawMembers = (selected?: ReadonlySet<string>) => {
       $('.members .appearance-grid', root).outerHTML = appearanceGrid(members, crops, selected);
+      bindPhotoGridKeys($('.members .appearance-grid', root));
     };
     const toggle = required('[data-action="subject-toggle"]', HTMLButtonElement, root);
     const split = members.length > 1 ? splitSubject(root, detail, toggle, drawMembers) : undefined;
@@ -650,6 +652,7 @@ export function createSubjects({
       select.hidden = !!previous;
       if (!previous) {
         content.innerHTML = grid();
+        bindPhotoGridKeys($('.appearance-grid', content));
         return;
       }
       const selection = new PhotoSelection(suggestions.map(item => item.id));
@@ -657,6 +660,7 @@ export function createSubjects({
       content.innerHTML = `<fieldset class="review-selection match-selection" aria-labelledby="suggested-matches-title">
         ${toolbar}${grid(selection.ids)}</fieldset>`;
       const picker = required('.match-selection', HTMLFieldSetElement, content);
+      bindPhotoGridKeys($('.appearance-grid', picker));
       // Editing a member photo or retrying a stale review can refresh this
       // section. Keep only the exact suggestions that were already reviewed.
       matchSelections.set(picker, detail => {
@@ -1160,7 +1164,7 @@ function appearanceGrid(items: Appearance[], crops: boolean, selection?: Readonl
       const photo = `${crops ? portraitImage(item) : media(item.photo_id)}${item.excluded ? '<span class="photo-caption">Excluded</span>' : ''}`;
       return selection
         ? `<div class="appearance photo-tile photo-choice">${photo}
-          <input type="checkbox" name="region" value="${html(item.id)}" aria-label="Select appearance ${index + 1}"${selection.has(item.id) ? ' checked' : ''}>
+          <input type="checkbox" name="region" data-photo-index="${index}" value="${html(item.id)}" aria-label="Select appearance ${index + 1}"${selection.has(item.id) ? ' checked' : ''}>
           <span class="photo-checkbox" aria-hidden="true">${icon('check')}</span></div>`
         : `<div class="appearance"><a class="photo-tile" href="${html(photoHref(item.photo_id))}" data-action="photo-open" data-id="${html(item.photo_id)}" data-region="${html(item.id)}" data-photo-index="${index}" aria-label="Open photo for appearance ${index + 1}">${photo}</a></div>`;
     })

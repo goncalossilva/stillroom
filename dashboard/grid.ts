@@ -489,8 +489,8 @@ export class PhotoGrid {
   }
 }
 
-// Theme sections are ordinary, fully mounted grids. Use the same row and page
-// calculations as Photos without virtualizing them or changing their tab order.
+// Subject and theme sections are fully mounted. Measure the actual grid so
+// square portraits and landscape photos share the same row and page keys.
 export function bindPhotoGridKeys(grid: HTMLElement) {
   grid.onkeydown = event => {
     const source = event.target;
@@ -499,10 +499,11 @@ export function bindPhotoGridKeys(grid: HTMLElement) {
     const toolbar = grid.closest('fieldset')?.querySelector('.photo-toolbar');
     const layout = new PhotoLayout(
       [{ date: null, count: grid.childElementCount }],
-      Number(style.getPropertyValue('--photo-columns')),
+      style.gridTemplateColumns.split(' ').length,
       grid.getBoundingClientRect().width,
-      parseFloat(style.columnGap),
+      parseFloat(style.rowGap),
       0,
+      grid.firstElementChild?.getBoundingClientRect().height,
     );
     const inset = toolbar ? parseFloat(getComputedStyle(toolbar).top) + toolbar.clientHeight : 0;
     const target = gridTarget(event, layout, Number(source.dataset['photoIndex']), inset);
@@ -563,8 +564,9 @@ export class PhotoLayout {
     readonly width: number,
     readonly gap: number,
     readonly dateHeight: number,
+    tileHeight = ((width - (columns - 1) * gap) / columns) * 0.75,
   ) {
-    this.pitch = ((width - (columns - 1) * gap) / columns) * 0.75 + gap;
+    this.pitch = tileHeight + gap;
     const groups = dateHeight ? days : [{ date: null, count: days.reduce((sum, day) => sum + day.count, 0) }];
     let start = 0;
     let row = 0;
