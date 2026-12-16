@@ -56,8 +56,7 @@ class FaceRecoveryTest(unittest.TestCase):
             analysis.recover_faces(photo, [weak, body]),
             [Region("person", box, FACE_ONLY_MODEL), body],
         )
-        unchanged, _ = analysis.recover_faces(photo, [weak, body], skip={0})
-        self.assertIs(unchanged, weak)
+        self.assertEqual(analysis.recover_faces(photo, [weak, body], skip={0}), [weak, body])
 
 
 @unittest.skipUnless(os.environ.get("STILLROOM_MODEL_SMOKE") == "1", "requires the pinned models")
@@ -80,11 +79,13 @@ class RealFaceRecoveryTest(unittest.TestCase):
         self.assert_matches_reference(large)
 
         kept, added = self.analysis.retry_faces(photo, [small])
-        self.assertIs(kept, small)
+        self.assert_same_region(kept, small)
         self.assertEqual(added.box, large.box)
         self.assert_matches_reference(added)
         drawing = Region("person", large.box, "manual")
-        self.assertEqual(self.analysis.retry_faces(photo, [small, drawing]), [small, drawing])
+        kept, manual = self.analysis.retry_faces(photo, [small, drawing])
+        self.assert_same_region(kept, small)
+        self.assertEqual(manual, drawing)
 
     def test_whole_photo_turns_find_both_faces_inside_one_old_body(self) -> None:
         # The upright passes see neither face at the smaller size and weak
@@ -134,7 +135,7 @@ class RealFaceRecoveryTest(unittest.TestCase):
                 (face,) = self.analysis.recover_faces(photo, [replace(weak, model=PERSON_MODEL)])
                 self.assert_matches_reference(face)
         (unchanged,) = self.analysis.recover_faces(self.portrait, [self.reference])
-        self.assertIs(unchanged, self.reference)
+        self.assert_same_region(unchanged, self.reference)
 
     def test_dim_face_needs_agreeing_alignments(self) -> None:
         missing = replace(self.reference, model=FACE_ONLY_MODEL, embedding=None)
@@ -175,11 +176,13 @@ class RealFaceRecoveryTest(unittest.TestCase):
         self.assertGreater(turned.box[0], 0.5)
 
         kept, added = self.analysis.retry_faces(photo, [saved])
-        self.assertIs(kept, saved)
+        self.assert_same_region(kept, saved)
         self.assert_matches_reference(added)
         self.assertEqual(added.box, turned.box)
         drawing = Region("person", (0.5, 0.0, 0.5, 1.0), "manual")
-        self.assertEqual(self.analysis.retry_faces(photo, [saved, drawing]), [saved, drawing])
+        kept, manual = self.analysis.retry_faces(photo, [saved, drawing])
+        self.assert_same_region(kept, saved)
+        self.assertEqual(manual, drawing)
 
     def test_upscaling_does_not_make_a_tiny_face_usable(self) -> None:
         missing = replace(self.reference, model=FACE_ONLY_MODEL, embedding=None)
@@ -226,8 +229,7 @@ class RealFaceRecoveryTest(unittest.TestCase):
                 (face,) = self.analysis.recover_faces(photo, [body])
                 self.assert_matches_reference(face)
                 photo.paste(tiny.transpose(rival), position)
-                (unchanged,) = self.analysis.recover_faces(photo, [body])
-                self.assertIs(unchanged, body)
+                self.assertEqual(self.analysis.recover_faces(photo, [body]), [body])
 
     def test_ambiguous_body_or_already_claimed_face_is_not_recovered(self) -> None:
         group = Image.new("RGB", (1024, 512))
@@ -245,13 +247,17 @@ class RealFaceRecoveryTest(unittest.TestCase):
                 unchanged, missed = self.analysis.recover_faces(
                     self.portrait, [claimed, body], skip={0}
                 )
-                self.assertIs(unchanged, claimed)
-                self.assertIs(missed, body)
+                self.assert_same_region(unchanged, claimed)
+                self.assertEqual(missed, body)
 
     def tilted_portrait(self, angle: int) -> Image.Image:
         x, y, w, h = self.reference.box
         center = (x + w / 2) * self.portrait.width, (y + h / 2) * self.portrait.height
         return self.portrait.rotate(angle, Image.Resampling.BICUBIC, center=center)
+
+    def assert_same_region(self, actual: Region, expected: Region) -> None:
+        self.assertEqual(replace(actual, embedding=None), replace(expected, embedding=None))
+        np.testing.assert_array_equal(actual.embedding, expected.embedding, strict=True)
 
     def assert_matches_reference(self, face: Region) -> None:
         self.assertEqual(face.model, PERSON_MODEL)
