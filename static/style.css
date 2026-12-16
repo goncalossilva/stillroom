@@ -311,13 +311,15 @@ a.region-box:focus-visible { outline: 2px solid white; box-shadow: 0 0 0 6px var
   .theme-review details[open] { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: .8rem; }
   .theme-review details[open]::details-content { display: contents; }
   .theme-review details[open] > summary { justify-content: start; gap: .5rem; }
-  .theme-review details > :is(.help, .theme-matches) { grid-column: 1 / -1; }
+  .theme-review details > .theme-matches { grid-column: 1 / -1; }
 }
 .theme-review .section-head { min-height: 42px; margin: 0 0 .45rem; gap: .2rem .8rem; }
-.theme-review .section-head:has(+ .help) { margin-bottom: 0; }
+.theme-review [data-section]:has(.theme-selection) > :is(.section-head, summary) { display: none; }
 .theme-review .help { margin: 0 0 .8rem; }
 .theme-selection { padding: 0; border: 0; }
-.theme-selection .photo-toolbar { flex-wrap: wrap; gap: .2rem 1rem; margin-bottom: .45rem; padding-block: .2rem; }
+.theme-selection .photo-toolbar { flex-wrap: wrap; gap: .2rem 1rem; margin: 0 0 .45rem; padding-block: 0; }
+.theme-review details .photo-toolbar { min-height: 3.5rem; margin-bottom: 0; }
+.theme-review :is(.section-head, .photo-toolbar):has(+ .theme-matches > .help, + .help) { margin-bottom: 0; }
 .theme-selection .photo-toolbar > .spread { flex: 1 1 15rem; flex-wrap: wrap; gap: .2rem 1.5rem; justify-content: start; }
 .theme-selection .theme-decisions { margin-left: auto; }
 .theme-selection input { scroll-margin-block: 6rem; }

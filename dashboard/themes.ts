@@ -139,12 +139,7 @@ export function createThemes(save: Save) {
           else open.delete(key);
         };
       } else section.innerHTML = `<div class="section-head">${title}${select}</div>`;
-      section.insertAdjacentHTML(
-        'beforeend',
-        `${key === 'possible' ? '<p class="help">These won’t count for your frames unless you confirm them.</p>' : ''}
-        ${key === 'suggested' ? '<p class="help">Suggestions already count for your frames.</p>' : ''}
-        <div class="theme-matches"></div>`,
-      );
+      section.insertAdjacentHTML('beforeend', '<div class="theme-matches"></div>');
       review.append(section);
       // A successful save refreshes the theme while its own picker is disabled.
       const picker = before && find('.theme-selection:enabled', before);
@@ -156,8 +151,14 @@ export function createThemes(save: Save) {
     const select = $('[data-action="theme-select"]', section);
     const matches = $('.theme-matches', section);
     const photos = theme[key];
+    const help =
+      key === 'possible'
+        ? 'These won’t count for your frames unless you confirm them.'
+        : key === 'suggested'
+          ? 'Suggestions already count for your frames.'
+          : '';
     const grid = (selection?: PhotoSelection) =>
-      `<div class="theme-photos">${photos.map((photo, i) => photoTile(photo, i, selection)).join('')}</div>`;
+      `${help ? `<p class="help">${help}</p>` : ''}<div class="theme-photos">${photos.map((photo, i) => photoTile(photo, i, selection)).join('')}</div>`;
     select.hidden = !!checked;
     if (!checked) {
       matches.innerHTML = grid();
