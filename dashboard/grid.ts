@@ -593,7 +593,7 @@ export function visibleTile(
     const rect = tile.getBoundingClientRect();
     if (rect.top >= bottom) break;
     if (full(rect)) return tile;
-    if (rect.bottom > top) partial ??= tile;
+    if (rect.bottom > top && (!partial || tile === preferred)) partial = tile;
   }
   return partial;
 }
