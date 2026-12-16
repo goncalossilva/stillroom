@@ -43,9 +43,11 @@ import {
 import {
   bindGalleryKeys,
   bindReviewSelection,
+  galleryInset,
   PhotoSelection,
   photoThumbnail,
   reviewToolbar,
+  visibleTile,
 } from './grid.js';
 import { exampleHint, nameInput, portraitImage, sameName, subjectUrl } from './portraits.js';
 import { dialogHref, pageHash, photoHref, route } from './routing.js';
@@ -680,12 +682,7 @@ export function createSubjects({
           detail.suggestions.filter(item => reviewed.has(JSON.stringify(item))).map(item => item.id),
         );
       });
-      bindReviewSelection(picker, selection, () => {
-        const top = $('.appearance-grid', picker).getBoundingClientRect().top;
-        draw();
-        if (top < 0) window.scrollBy(0, $('.appearance-grid', content).getBoundingClientRect().top - top);
-        select.focus({ preventScroll: true });
-      });
+      bindReviewSelection(picker, selection, select, () => draw());
       for (const op of decisions) {
         const control = required(`[data-action="match-${op}"]`, HTMLButtonElement, picker);
         control.onclick = () => void run(control, () => saveMatches(picker, op, selection.ids));
@@ -1091,22 +1088,10 @@ function subjectGallery(groups: Group[], picking = false, matches: string[] = []
 }
 
 function namingAnchor(grid: HTMLElement, toolbar?: HTMLElement) {
-  const top = namingInset(toolbar);
+  const top = galleryInset(toolbar);
   if (grid.getBoundingClientRect().top >= top) return;
-  const tiles = [...grid.querySelectorAll<HTMLElement>('[data-subject-group]')];
-  const focused = tiles.find(tile => tile.contains(document.activeElement));
-  const visible = (tile: HTMLElement, full: boolean) => {
-    const rect = tile.getBoundingClientRect();
-    return full
-      ? rect.top >= top && rect.bottom <= window.innerHeight
-      : rect.bottom > top && rect.top < window.innerHeight;
-  };
-  // Use the focused portrait when it's visible, or keep the first visible row
-  // in place when focus is on the sticky toolbar or outside the grid.
-  const tile =
-    (focused && visible(focused, true) ? focused : undefined) ??
-    tiles.find(tile => visible(tile, true)) ??
-    tiles.find(tile => visible(tile, false));
+  const tiles = grid.querySelectorAll<HTMLElement>('[data-subject-group]');
+  const tile = visibleTile(tiles, find('[data-subject-group]:focus-within', grid), top);
   const key = tile?.dataset['subjectGroup'];
   return tile && key != null ? { key, top: tile.getBoundingClientRect().top } : undefined;
 }
@@ -1118,13 +1103,9 @@ function restoreNamingAnchor(
 ) {
   if (!anchor) return;
   const tile = find(`[data-subject-group="${CSS.escape(anchor.key)}"]`, grid);
-  if (tile) window.scrollBy(0, tile.getBoundingClientRect().top - Math.max(anchor.top, namingInset(toolbar)));
+  if (tile)
+    window.scrollBy(0, tile.getBoundingClientRect().top - Math.max(anchor.top, galleryInset(toolbar)));
   return tile;
-}
-
-function namingInset(toolbar?: HTMLElement | null) {
-  const padding = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
-  return Math.max(padding, toolbar?.getBoundingClientRect().bottom ?? 0);
 }
 
 function subjectChoice({ key, kind, members }: ReviewGroup, index: number, coverId?: string) {

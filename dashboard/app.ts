@@ -4,6 +4,7 @@ import { parseUpdate, type State, type Update } from './contracts.js';
 import { bindDialogs, flash, isUpdating, modal, run, updateWorkspace, workspace } from './dialogs.js';
 import { $, asError, button, find, itemById, page, replacementControl } from './dom.js';
 import { createFrames, switchFrameView, updateWakeAlerts } from './frames.js';
+import { bindGalleryTabStops } from './grid.js';
 import { createPhotos } from './photos.js';
 import { bindPortraits } from './portraits.js';
 import { dialogHref, dialogParams, frameDialogHash, pageHash, route } from './routing.js';
@@ -131,6 +132,7 @@ function openDashboard(initial: State) {
   const framesLink = $('.navigation [href="#frames"]');
   let mounted: string | undefined;
   document.addEventListener('click', dispatch);
+  bindGalleryTabStops(() => (modal.open ? modal : workspace));
   // Keep Space activation on button-style links and gallery tiles.
   document.addEventListener('keydown', event => {
     if (event.key !== ' ' || event.defaultPrevented || modified(event)) return;

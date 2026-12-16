@@ -203,12 +203,7 @@ export function createThemes(save: Save) {
     matches.innerHTML = `<fieldset class="review-selection theme-selection" aria-labelledby="theme-${key}">
       ${reviewToolbar('theme', actions.join(''), key)}${grid(selection)}</fieldset>`;
     const picker = required('.theme-selection', HTMLFieldSetElement, matches);
-    bindReviewSelection(picker, selection, () => {
-      const top = $('.theme-photos', picker).getBoundingClientRect().top;
-      showPhotos(section, theme, key);
-      if (top < 0) window.scrollBy(0, $('.theme-photos', matches).getBoundingClientRect().top - top);
-      select.focus({ preventScroll: true });
-    });
+    bindReviewSelection(picker, selection, select, () => showPhotos(section, theme, key));
     for (const decision of choices) {
       const control = required(`[data-action="theme-${decision}"]`, HTMLButtonElement, picker);
       control.onclick = () => void run(control, () => saveReview(section, theme, key, decision));

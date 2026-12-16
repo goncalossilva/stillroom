@@ -164,9 +164,11 @@ export function reviewToolbar(scope: 'theme' | 'match', decisions: string, id?: 
 export function bindReviewSelection(
   picker: HTMLFieldSetElement,
   selection: PhotoSelection,
-  cancel: () => void,
+  select: HTMLElement,
+  browse: () => void,
 ) {
-  const syncEntry = bindGalleryKeys($('.theme-photos, .appearance-grid', picker));
+  const grid = $('.theme-photos, .appearance-grid', picker);
+  const syncEntry = bindGalleryKeys(grid);
   const all = $('[data-review-all]', picker);
   const status = $('[role="status"]', picker);
   const decisions = picker.querySelectorAll<HTMLButtonElement>('.review-decisions button');
@@ -198,6 +200,17 @@ export function bindReviewSelection(
     if (selection.ids.size < selection.limit) selection.selectAll();
     else selection.clear();
     sync();
+  };
+  const cancel = () => {
+    const parent = picker.parentElement;
+    if (!parent) return;
+    const top = grid.getBoundingClientRect().top;
+    const index = find('[tabindex="0"]', grid)?.dataset['photoIndex'];
+    browse();
+    const links = $('[data-gallery]', parent);
+    if (top < 0) window.scrollBy(0, links.getBoundingClientRect().top - top);
+    if (index != null) setGalleryEntry(links, find(`[data-photo-index="${index}"]`, links));
+    select.focus({ preventScroll: true });
   };
   $('[data-review-cancel]', picker).onclick = cancel;
   picker.onclick = event => {
@@ -501,20 +514,14 @@ export class PhotoGrid {
 // native links and checkboxes focusable by pointer, arrow keys and dialog return.
 export function bindGalleryKeys(grid: HTMLElement) {
   const controls = [...grid.querySelectorAll<HTMLElement>('a, input')];
-  let entry: HTMLElement | undefined;
-  const activate = (control: HTMLElement | undefined) => {
-    if (entry === control) return;
-    if (entry) entry.tabIndex = -1;
-    entry = control;
-    if (entry) entry.tabIndex = 0;
-  };
+  grid.dataset['gallery'] = '';
   const sync = () => {
-    if (!entry || entry.matches(':disabled')) activate(controls.find(item => !item.matches(':disabled')));
+    if (!find('[tabindex="0"]:not(:disabled)', grid)) setGalleryEntry(grid, find('a, input:enabled', grid));
   };
   for (const control of controls) control.tabIndex = -1;
   sync();
   grid.addEventListener('focusin', event => {
-    if (event.target instanceof HTMLElement) activate(event.target);
+    if (event.target instanceof HTMLElement) setGalleryEntry(grid, event.target);
   });
   grid.onkeydown = event => {
     const source = event.target;
@@ -543,6 +550,65 @@ export function bindGalleryKeys(grid: HTMLElement) {
     controls[next]?.focus();
   };
   return sync;
+}
+
+export function bindGalleryTabStops(root: () => HTMLElement) {
+  // Native Tab can scroll a long way to the next control. Reversing it should
+  // return to the same tile unless the user has since scrolled elsewhere.
+  const leftAt = new WeakMap<HTMLElement, number>();
+  document.addEventListener('focusin', event => {
+    if (!(event.relatedTarget instanceof HTMLElement)) return;
+    const grid = event.relatedTarget.closest<HTMLElement>('[data-gallery]');
+    if (grid && event.target instanceof Node && !grid.contains(event.target))
+      leftAt.set(grid, grid.getBoundingClientRect().top);
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Tab' || event.defaultPrevented) return;
+    const container = root();
+    const viewport = find('.dialog-body', container)?.getBoundingClientRect();
+    const bottom = viewport?.bottom ?? window.innerHeight;
+    for (const grid of container.querySelectorAll<HTMLElement>('[data-gallery]')) {
+      if (grid.contains(document.activeElement)) continue;
+      const bounds = grid.getBoundingClientRect();
+      if (!bounds.height || bounds.top === leftAt.get(grid) || bounds.top >= bottom) continue;
+      const top =
+        viewport?.top ?? galleryInset(grid.parentElement?.querySelector('.photo-toolbar:not([hidden])'));
+      if (bounds.bottom <= top) continue;
+      const entry = find('[tabindex="0"]:not(:disabled)', grid);
+      const tile = visibleTile(grid.querySelectorAll<HTMLElement>('a, input:enabled'), entry, top, bottom);
+      if (tile) setGalleryEntry(grid, tile);
+    }
+  });
+}
+
+export function galleryInset(toolbar?: Element | null) {
+  const padding = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+  return Math.max(padding, toolbar?.getBoundingClientRect().bottom ?? 0);
+}
+
+export function visibleTile(
+  tiles: Iterable<HTMLElement>,
+  preferred: HTMLElement | null | undefined,
+  top: number,
+  bottom = window.innerHeight,
+) {
+  const full = (rect: DOMRect) => rect.top >= top && rect.bottom <= bottom;
+  if (preferred && full(preferred.getBoundingClientRect())) return preferred;
+  let partial: HTMLElement | undefined;
+  for (const tile of tiles) {
+    const rect = tile.getBoundingClientRect();
+    if (rect.top >= bottom) break;
+    if (full(rect)) return tile;
+    if (rect.bottom > top) partial ??= tile;
+  }
+  return partial;
+}
+
+function setGalleryEntry(grid: HTMLElement, control: HTMLElement | null | undefined) {
+  const previous = find('[tabindex="0"]', grid);
+  if (previous === control) return;
+  if (previous) previous.tabIndex = -1;
+  if (control) control.tabIndex = 0;
 }
 
 function gridTarget(event: KeyboardEvent, layout: PhotoLayout, index: number, height: number) {
