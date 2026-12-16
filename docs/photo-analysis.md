@@ -18,6 +18,8 @@ Stillroom looks for faces upright and with the whole photo turned 90° in either
 
 On upgrade, Stillroom checks existing photos once with the same people detector it uses for uploads. A clear one-to-one match keeps the name and reviews on the new face box unless the face is now [in the background](#background-people). Stillroom removes old body labels and any old face or drawn person box without a clear match. You can review new faces in **Subjects**.
 
+A cat’s face can look like a person to the face detector. If a detected face falls entirely inside a detected cat, Stillroom checks the face up close and with a little more context. It drops the person box only when both views strongly indicate a cat and neither shows convincing evidence of a person. The same check runs once on existing photos, skipping drawings and reviewed faces. A cat’s face can still guide framing without appearing as a person in **Subjects**.
+
 For people, Stillroom lines up the eyes, nose and mouth before comparing faces. If it can’t get a usable alignment, it retries the face crop at different sizes and every 45° around the full circle. For cats, it compares the visible body, not just the face. A close-up can make a good portrait without being useful for matching.
 
 You can label a numbered box even when Stillroom can’t use it for matching. If it missed someone, choose **Draw a region** and box one face or one cat. Include the cat’s visible body if possible.

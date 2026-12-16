@@ -88,7 +88,9 @@ class CatHeadFinderTest(unittest.TestCase):
 
         ambiguous = Mock(detectMultiScale=loses_one_head)
         with patch.object(CatHeadFinder, "_cascades", (ambiguous, ambiguous)):
-            self.assertIsNone(CatHeadFinder().locate(marker_photo((244, 148), (568, 148)), BODY))
+            photo = marker_photo((244, 148), (568, 148))
+            self.assertIsNone(CatHeadFinder().locate(photo, BODY))
+            self.assertIsNone(CatHeadFinder().locate(photo, BODY, fallback=(0.2, 0.2, 0.2, 0.4)))
 
     def test_abstains_when_cascades_agree_in_only_one_view(self) -> None:
         hits = [_Hit(120, 60, 48, a, False) for a in (0, 5, 10)]
@@ -103,4 +105,7 @@ class CatHeadFinderTest(unittest.TestCase):
     def test_bundled_cascades_abstain_on_the_profile_fixture(self) -> None:
         with Image.open(FIXTURES / "cat.jpg") as photo:
             body: Box = (0.15, 0.17, 0.83, 0.82)
-            self.assertIsNone(CatHeadFinder().locate(photo, body))
+            finder = CatHeadFinder()
+            self.assertIsNone(finder.locate(photo, body))
+            face: Box = (0.16, 0.19, 0.22, 0.28)
+            self.assertEqual(finder.locate(photo, body, fallback=face), face)

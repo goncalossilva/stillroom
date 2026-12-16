@@ -27,6 +27,7 @@ from .inference import (
     PERSON_MODEL,
     VECTOR_DTYPE,
     Analyzer,
+    Box,
     Region,
     Vector,
     duplicate_cats,
@@ -107,6 +108,13 @@ def worker_tables(db: sqlite3.Connection) -> None:
         "worker_cat_cleanup",
         f"""SELECT r.photo_id FROM regions r WHERE {AUTOMATIC_CAT}
             GROUP BY r.photo_id HAVING count(*) > 1""",
+        (CAT_MODEL,),
+    )
+    snapshot_photos(
+        db,
+        "worker_cat_faces",
+        f"""SELECT DISTINCT r.photo_id FROM regions r WHERE {AUTOMATIC_CAT} AND EXISTS (
+               SELECT 1 FROM regions f WHERE f.photo_id=r.photo_id AND f.model GLOB 'yunet*')""",
         (CAT_MODEL,),
     )
     snapshot_photos(
@@ -224,6 +232,8 @@ def recover_cats(db: sqlite3.Connection, analysis: Analyzer) -> None:
                     continue
                 for cat in cats:
                     save_region(db, pid, cat)
+                if cats:
+                    db.execute("INSERT OR IGNORE INTO worker_cat_faces VALUES(?)", (pid,))
                 db.execute("DELETE FROM worker_cat_recovery WHERE photo_id=?", (pid,))
 
 
@@ -265,25 +275,27 @@ def analyze_photos(db: sqlite3.Connection, analysis: Analyzer) -> int:
                     # A deleted photo with delivery history keeps its ID on reupload.
                     db.execute("DELETE FROM worker_people_refresh WHERE photo_id=?", (digest,))
                     db.execute("DELETE FROM worker_face_rescan WHERE photo_id=?", (digest,))
+                    db.execute("DELETE FROM worker_cat_faces WHERE photo_id=?", (digest,))
                 db.execute("DELETE FROM theme_scores WHERE photo_id=?", (digest,))
             done += 1
 
 
 def extend_regions(db: sqlite3.Connection, analysis: Analyzer) -> None:
     # Share the source read and ownership check with any pending new drawings.
-    pending = """SELECT p.id,p.source,q.drawings,f.photo_id IS NOT NULL FROM photos p
-                 LEFT JOIN worker_people_refresh q ON q.photo_id=p.id
+    pending = """SELECT p.id,p.source,q.drawings,f.photo_id IS NOT NULL,c.photo_id IS NOT NULL
+                 FROM photos p LEFT JOIN worker_people_refresh q ON q.photo_id=p.id
                  LEFT JOIN worker_face_rescan f ON f.photo_id=p.id
+                 LEFT JOIN worker_cat_faces c ON c.photo_id=p.id
                  WHERE p.available AND NOT p.excluded AND p.model!='' AND (
-                   q.photo_id IS NOT NULL OR f.photo_id IS NOT NULL OR EXISTS (
-                       SELECT 1 FROM regions r JOIN labels l ON l.region_id=r.id
+                   q.photo_id IS NOT NULL OR f.photo_id IS NOT NULL OR c.photo_id IS NOT NULL
+                   OR EXISTS (SELECT 1 FROM regions r JOIN labels l ON l.region_id=r.id
                        WHERE r.photo_id=p.id AND r.model='manual' AND r.manual_model IS NULL))"""
     refreshing = False
     last = ""
     while batch := db.execute(f"{pending} AND p.id>? ORDER BY p.id LIMIT 32", (last,)).fetchall():
         last = batch[-1][0]
         for row in batch:
-            pid, source, drawings, rescan = row
+            pid, source, drawings, rescan, check_faces = row
             saved = saved_regions(db, pid)
             try:
                 jpeg = Path(source).read_bytes()
@@ -294,6 +306,11 @@ def extend_regions(db: sqlite3.Connection, analysis: Analyzer) -> None:
                 evidence = []
                 matches = {}
                 previous: set[str] = set()
+                cats = [
+                    s for s in saved if s.region.model == CAT_MODEL and s.id.startswith("worker:")
+                ]
+                cat_regions = [s.region for s in cats]
+                rejected: list[Box] = []
                 if drawings is not None:
                     # No old box can veto a detection. Only pre-upgrade people
                     # can be replaced; later drawings get the usual crop check.
@@ -306,9 +323,39 @@ def extend_regions(db: sqlite3.Connection, analysis: Analyzer) -> None:
                         and (s.region.model != "manual" or s.id in old_drawings)
                     }
                     matches = matching_reviews(analysis, image, people, saved, previous)
-                elif rescan:
-                    people, evidence = rescan_faces(analysis, image, saved)
+                elif check_faces:
+                    # Don't let an old false positive suppress a new face or dispute a drawing.
+                    faces = [
+                        s
+                        for s in saved
+                        if s.id.startswith("worker:")
+                        and s.region.model.startswith("yunet")
+                        and not s.reviewed
+                    ]
+                    if faces and cats:
+                        old = analysis.cat_faces(image, [s.region for s in faces], cat_regions)
+                        previous = {faces[i].id for i in old}
+                        rejected = list(old.values())
                 remaining = [s for s in saved if s.id not in previous]
+                if rescan:
+                    people, evidence = rescan_faces(analysis, image, remaining)
+                if people and cats:
+                    found = analysis.cat_faces(image, people, cat_regions)
+                    for i, item in matches.items():
+                        if item.reviewed or item.region.model == "manual":
+                            found.pop(i, None)
+                    if found:
+                        rejected.extend(found.values())
+                        people = [r for i, r in enumerate(people) if i not in found]
+                        if drawings is not None:
+                            matches = matching_reviews(analysis, image, people, saved, previous)
+                head = None
+                if rejected:
+                    known = [s.region for s in remaining if s.region.kind == "person"]
+                    bodies, head = analysis.cat_face_context(
+                        image, rejected, known + people, cat_regions
+                    )
+                    people.extend(bodies)
                 updates = drawing_updates(analysis, image, remaining, people, rescan=rescan)
             with write_snapshot(db):
                 if db.execute(f"{pending} AND p.id=?", (pid,)).fetchone() != row:
@@ -328,10 +375,22 @@ def extend_regions(db: sqlite3.Connection, analysis: Analyzer) -> None:
                         refreshing = True
                     replace_people(db, pid, people, previous, matches)
                     db.execute("DELETE FROM worker_people_refresh WHERE photo_id=?", (pid,))
-                elif rescan:
+                else:
+                    for rid in previous:
+                        discard_region(db, rid)
                     db.executemany("UPDATE regions SET model=?,embedding=? WHERE id=?", evidence)
-                    save_detections(db, pid, people, saved)
-                    db.execute("DELETE FROM worker_face_rescan WHERE photo_id=?", (pid,))
+                    if people:
+                        save_detections(db, pid, people, remaining)
+                    if rescan:
+                        db.execute("DELETE FROM worker_face_rescan WHERE photo_id=?", (pid,))
+                if head is not None:
+                    db.execute(
+                        """UPDATE regions SET cat_head=? WHERE id=?
+                           AND (cat_head IS NULL OR cat_head='null')""",
+                        (json.dumps(head), cats[0].id),
+                    )
+                if check_faces:
+                    db.execute("DELETE FROM worker_cat_faces WHERE photo_id=?", (pid,))
 
 
 class SavedRegion(NamedTuple):
@@ -347,10 +406,8 @@ class SavedRegion(NamedTuple):
     evidence: bytes | None
 
     @property
-    def protected(self) -> bool:
-        return not self.background and bool(
-            self.label or self.pin or self.rejections != "[]" or self.separations != "[]"
-        )
+    def reviewed(self) -> bool:
+        return bool(self.label or self.pin or self.rejections != "[]" or self.separations != "[]")
 
 
 def saved_regions(db: sqlite3.Connection, pid: str) -> list[SavedRegion]:
@@ -472,7 +529,9 @@ def save_detections(
     db: sqlite3.Connection, pid: str, detections: list[Region], saved: list[SavedRegion]
 ) -> set[str]:
     # Drawings added before initial indexing finishes aren't part of the upgrade.
-    protected = {s.id for s in saved if s.protected and s.region.kind == "person"}
+    protected = {
+        s.id for s in saved if s.reviewed and not s.background and s.region.kind == "person"
+    }
     written = set()
     matches, conflicts = match_drawings(detections, [s.region for s in saved])
     for index, match in matches:
@@ -580,10 +639,10 @@ def save_region(db: sqlite3.Connection, photo: str, r: Region) -> str:
     rid = "worker:" + hashlib.sha256(key.encode()).hexdigest()
     blob = r.embedding.tobytes() if r.embedding is not None else None
     db.execute(
-        """INSERT INTO regions(id,photo_id,kind,x,y,w,h,embedding,model)
-           VALUES (?,?,?,?,?,?,?,?,?)
+        """INSERT INTO regions(id,photo_id,kind,x,y,w,h,embedding,model,cat_head)
+           VALUES (?,?,?,?,?,?,?,?,?,?)
            ON CONFLICT(id) DO UPDATE SET embedding=excluded.embedding""",
-        (rid, photo, r.kind, *r.box, blob, r.model),
+        (rid, photo, r.kind, *r.box, blob, r.model, json.dumps(r.cat_head) if r.cat_head else None),
     )
     return rid
 

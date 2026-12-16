@@ -17,6 +17,7 @@ from numpy.typing import NDArray
 from PIL import Image
 
 from . import models
+from .cat_head import CatHeadFinder
 
 Vector = NDArray[np.float32]
 Box = tuple[float, float, float, float]
@@ -36,6 +37,8 @@ DETECTION_SCORE = 0.795
 FACE_NMS = 0.30
 SECOND_FACE_EDGE = 640
 CAT_SCORE = 0.412
+CAT_FACE_SCORE = 0.80
+CAT_FACE_PERSON_LIMIT = 0.25
 
 
 @dataclass(frozen=True)
@@ -44,6 +47,7 @@ class Region:
     box: Box
     model: str
     embedding: Vector | None = None
+    cat_head: Box | None = None
 
 
 @dataclass(frozen=True)
@@ -84,6 +88,12 @@ def _intersection_size(a: Box, b: Box) -> tuple[float, float]:
     w = max(0.0, min(ax + aw, bx + bw) - max(ax, bx))
     h = max(0.0, min(ay + ah, by + bh) - max(ay, by))
     return w, h
+
+
+def _contains(outer: Box, inner: Box) -> bool:
+    x, y, w, h = outer
+    a, b, u, v = inner
+    return x <= a and y <= b and a + u <= x + w and b + v <= y + h
 
 
 def _inside(box: Box, region: Box) -> bool:
@@ -355,7 +365,51 @@ class Analyzer:
             for i, box in enumerate(boxes)
             if i not in duplicates
         ]
-        return cats if cats_only else self.people(image) + cats
+        if cats_only:
+            return cats
+        people = self.people(image)
+        rejected = self.cat_faces(image, people, cats)
+        if rejected:
+            people = [r for i, r in enumerate(people) if i not in rejected]
+            bodies, head = self.cat_face_context(image, list(rejected.values()), people, cats)
+            people.extend(bodies)
+            if head is not None:
+                cats[0] = replace(cats[0], cat_head=head)
+        return people + cats
+
+    def cat_faces(
+        self, image: Image.Image, people: Sequence[Region], cats: Sequence[Region]
+    ) -> dict[int, Box]:
+        """Identify cat faces among the final detections, including recovered alignments."""
+        return {
+            i: face.box
+            for i, face in enumerate(people)
+            if face.model.startswith("yunet")
+            and any(cat.model == CAT_MODEL and _contains(cat.box, face.box) for cat in cats)
+            and self._cat_face(image, face.box)
+        }
+
+    def cat_face_context(
+        self,
+        image: Image.Image,
+        rejected: Sequence[Box],
+        people: Sequence[Region],
+        cats: Sequence[Region],
+    ) -> tuple[list[Region], Box | None]:
+        # A false face may have suppressed the body of someone holding the cat.
+        # Restore just that fallback, without trying to recover the same face again.
+        bodies = [
+            Region("person", box, BODY_MODEL)
+            for box in self._bodies(np.asarray(image))
+            if any(_inside(face, box) for face in rejected)
+            and not any(_inside(person.box, box) for person in people)
+        ]
+        head = None
+        # A rescan can reject the same face at slightly different coordinates. Never
+        # choose between distinct heads. The cropper ignores hints in group photos.
+        if rejected and len(cats) == 1 and all(_same_face(rejected[0], b) for b in rejected[1:]):
+            head = CatHeadFinder().locate(image, cats[0].box, fallback=rejected[0])
+        return bodies, head
 
     def people(self, image: Image.Image) -> list[Region]:
         faces = self._faces(image)
@@ -578,16 +632,49 @@ class Analyzer:
                 yield box
 
     def _cats(self, rgb: MatLike) -> Iterator[Box]:
-        tensor = _imagenet_input(cv2.resize(rgb, (384, 384)))
-        dets, labels = self.rfdetr.run(["dets", "labels"], {"input": tensor})
-        boxes, logits = _float_tensor(dets), _float_tensor(labels)
-        # RF-DETR uses independent logits and original COCO IDs (cat = 17).
-        scores = np.exp(-np.logaddexp(0.0, -logits[0, :, 17]))
-        for cx, cy, w, h in boxes[0, scores >= CAT_SCORE].tolist():
+        boxes, cats, _ = self._object_scores(rgb)
+        for cx, cy, w, h in boxes[cats >= CAT_SCORE].tolist():
             # The square resize maps normalized coordinates directly to the original raster.
             box = bounded_box(cx - w / 2, cy - h / 2, w, h, 1, 1)
             if min(box[2:]) > 0:
                 yield box
+
+    def _cat_face(self, image: Image.Image, face: Box) -> bool:
+        width, height = image.size
+        x, y, w, h = face
+        cx, cy = (x + w / 2) * width, (y + h / 2) * height
+        extent = max(w * width, h * height)
+        # A wider view alone can detect a cat next to a real face. Require two
+        # distinct views and strong local cat evidence without human support in either.
+        tight, wide = round(extent), round(1.25 * extent)
+        if not 0 < tight < wide <= min(width, height):
+            return False
+        for side in (tight, wide):
+            left = max(0, min(width - side, round(cx - side / 2)))
+            top = max(0, min(height - side, round(cy - side / 2)))
+            crop = image.crop((left, top, left + side, top + side))
+            boxes, cats, people = self._object_scores(np.asarray(crop))
+            # Only count detections covering at least half the central 30% square.
+            # Follow the face center when the crop slides away from an image edge.
+            center = np.array([(cx - left) / side, (cy - top) / side])
+            half = boxes[:, 2:] / 2
+            lo = np.maximum(boxes[:, :2] - half, center - 0.15)
+            hi = np.minimum(boxes[:, :2] + half, center + 0.15)
+            local = np.prod(np.maximum(hi - lo, 0), axis=1) >= 0.5 * 0.30**2
+            if not (
+                np.any(cats[local] >= CAT_FACE_SCORE)
+                and np.all(people[local] < CAT_FACE_PERSON_LIMIT)
+            ):
+                return False
+        return True
+
+    def _object_scores(self, rgb: MatLike) -> tuple[Vector, Vector, Vector]:
+        tensor = _imagenet_input(cv2.resize(rgb, (384, 384)))
+        dets, labels = self.rfdetr.run(["dets", "labels"], {"input": tensor})
+        # RF-DETR uses independent logits and original COCO IDs (cat = 17, person = 1).
+        logits = _float_tensor(labels)[0][:, [17, 1]]
+        scores = np.exp(-np.logaddexp(0.0, -logits))
+        return _float_tensor(dets)[0], scores[:, 0], scores[:, 1]
 
     def _cat_vector(self, image: Image.Image, box: Box) -> Vector | None:
         # A cut-off or frame-filling detection may be only a head. Keep it manual.

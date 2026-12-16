@@ -35,6 +35,7 @@ from worker.inference import (
     PERSON_MODEL,
     VECTOR_DTYPE,
     Analyzer,
+    Box,
     Region,
     Vector,
     theme_score,
@@ -331,6 +332,7 @@ class ConcurrentEditsTest(unittest.TestCase):
         self.vector = np.array([1.0, 0.0], dtype=VECTOR_DTYPE)
         self.analysis = Mock(spec=Analyzer, version="test-model")
         self.analysis.people.return_value = []
+        self.analysis.cat_faces.return_value = {}
         self.analysis.recognize_drawing.return_value = (None, False)
         for pid in ("a", "b", "c"):
             source = self.data / f"{pid}.jpg"
@@ -565,6 +567,130 @@ class ConcurrentEditsTest(unittest.TestCase):
             [("worker:body:b", "apart", 0), ("worker:body:c", "apart", 1)],
         )
         self.assertIsNone(self.db.execute("SELECT 1 FROM subject_matches").fetchone())
+
+    def test_cat_face_check_resumes_and_preserves_a_concurrent_review(self) -> None:
+        worker_tables(self.db)
+        body = Region("cat", (0.1, 0.1, 0.8, 0.7), CAT_MODEL, self.vector)
+        face = Region("person", (0.5, 0.2, 0.2, 0.2), PERSON_MODEL, self.vector)
+        with self.db:
+            self.db.execute("DROP TABLE worker_cat_faces")  # The earlier people passes are done.
+            self.db.execute("UPDATE photos SET model='ready',excluded=id='c'")
+            for pid in "abc":
+                replace_regions(self.db, pid, [body, face])
+            self.db.execute("INSERT INTO labels SELECT id,'Fern' FROM regions WHERE kind='cat'")
+            self.db.execute("UPDATE regions SET suggested_name='Sam' WHERE kind='person'")
+            self.db.execute("""INSERT INTO subject_matches SELECT id,1,1 FROM regions
+                WHERE kind='person' AND photo_id!='c'""")
+            self.db.execute("UPDATE regions SET cat_head='null' WHERE photo_id='a'")
+        worker_tables(self.db)
+        self.analysis.cat_faces.side_effect = [{0: face.box}, InterruptedError]
+        self.analysis.cat_face_context.return_value = ([], face.box)
+        with self.assertRaises(InterruptedError):
+            extend_regions(self.db, self.analysis)
+        self.assertIsNone(self.db.execute("SELECT 1 FROM subject_matches").fetchone())
+        self.assertEqual(
+            self.db.execute("SELECT photo_id FROM worker_cat_faces ORDER BY 1").fetchall(),
+            [("b",), ("c",)],
+        )
+
+        def review(*_args: object) -> dict[int, Box]:
+            with self.writer:
+                self.writer.execute("""INSERT INTO labels SELECT id,'Sam' FROM regions
+                    WHERE photo_id='b' AND kind='person'""")
+            return {0: face.box}
+
+        self.analysis.cat_faces.side_effect = review
+        extend_regions(self.db, self.analysis)
+        with self.writer:
+            self.writer.execute("UPDATE photos SET excluded=0 WHERE id='c'")
+        self.analysis.cat_faces.side_effect = [{}]  # Unconfirmed real face in the cat box.
+        for _ in range(2):
+            worker_tables(self.db)
+            extend_regions(self.db, self.analysis)
+        self.assertEqual(self.analysis.cat_faces.call_count, 4)
+        self.analysis.retry_faces.assert_not_called()
+        self.analysis.people.assert_not_called()
+        self.assertIsNone(self.db.execute("SELECT 1 FROM worker_cat_faces").fetchone())
+        self.assertEqual(
+            self.db.execute("""SELECT photo_id,name FROM regions
+            LEFT JOIN labels ON region_id=id WHERE kind='person' ORDER BY 1""").fetchall(),
+            [("b", "Sam"), ("c", None)],
+        )
+        self.assertEqual(
+            self.db.execute("""SELECT x,y,w,h,embedding,name,cat_head FROM regions
+            JOIN labels ON region_id=id WHERE kind='cat' ORDER BY photo_id""").fetchall(),
+            [
+                (*body.box, self.vector.tobytes(), "Fern", head)
+                for head in ("[0.5, 0.2, 0.2, 0.2]", None, None)
+            ],
+        )
+
+    def test_reviewed_and_drawn_faces_do_not_participate_in_cat_cleanup(self) -> None:
+        worker_tables(self.db)
+        with self.db:
+            self.db.execute("DROP TABLE worker_cat_faces")
+            self.db.execute("UPDATE photos SET model='ready'")
+            self.db.execute(
+                """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model)
+                SELECT 'worker:cat:'||id,id,'cat',0,0,1,1,? FROM photos""",
+                (CAT_MODEL,),
+            )
+            self.db.executemany(
+                """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model)
+                VALUES(?,'a','person',.4,.4,.2,.2,?)""",
+                [(f"worker:{i}", FACE_ONLY_MODEL) for i in range(4)] + [("drawn", "manual")],
+            )
+            self.db.execute("INSERT INTO labels VALUES('worker:0','Sam')")
+            self.db.execute("INSERT INTO rejections VALUES('worker:1','Sam')")
+            self.db.execute("UPDATE regions SET cluster_id='manual:pin' WHERE id='worker:2'")
+            self.db.execute("INSERT INTO subject_separations VALUES('worker:3','apart',1)")
+        worker_tables(self.db)
+        extend_regions(self.db, self.analysis)
+        self.analysis.cat_faces.assert_not_called()
+        self.assertEqual(self.db.execute("SELECT count(*) FROM regions").fetchone(), (8,))
+
+    def test_pending_rescan_does_not_restore_a_cat_face_or_hide_a_body(self) -> None:
+        worker_tables(self.db)
+        old = Region("person", (0.25, 0.3, 0.15, 0.2), FACE_ONLY_MODEL)
+        new = Region("person", (0.62, 0.3, 0.15, 0.2), FACE_ONLY_MODEL)
+        cat = Region("cat", (0.1, 0.1, 0.8, 0.7), CAT_MODEL)
+        body = (0.1, 0.1, 0.35, 0.8)
+        with self.db:
+            self.db.execute("DROP TABLE worker_cat_faces")
+            self.db.execute("UPDATE photos SET model='ready' WHERE id='a'")
+            self.db.execute("INSERT INTO worker_face_rescan VALUES('a')")
+            replace_regions(self.db, "a", [old, cat])
+        worker_tables(self.db)
+        analysis = Analyzer(Path("missing-models"))
+        with (
+            patch.object(analysis, "retry_faces", return_value=[new]) as rescan,
+            patch.object(analysis, "_cat_face", return_value=True),
+            patch.object(analysis, "_bodies", return_value=[body]),
+        ):
+            extend_regions(self.db, analysis)
+        self.assertEqual(rescan.call_args.args[1], [])
+        self.assertCountEqual(
+            self.db.execute("SELECT model,x,y,w,h,cat_head FROM regions").fetchall(),
+            [(CAT_MODEL, *cat.box, None), (BODY_MODEL, *body, None)],
+        )
+
+    def test_cat_face_is_filtered_before_a_refresh_can_hide_a_reviewed_neighbor(self) -> None:
+        tiny = Region("person", (0.1, 0.1, 0.04, 0.04), FACE_ONLY_MODEL)
+        cat_face = Region("person", (0.6, 0.4, 0.2, 0.2), FACE_ONLY_MODEL)
+        with self.db:
+            self.db.execute("UPDATE photos SET model='ready' WHERE id='a'")
+            replace_regions(self.db, "a", [tiny, Region("cat", (0.3, 0.1, 0.6, 0.8), CAT_MODEL)])
+            self.db.execute("INSERT INTO labels SELECT id,'Sam' FROM regions WHERE kind='person'")
+        worker_tables(self.db)
+        self.analysis.people.return_value = [cat_face, tiny]
+        self.analysis.cat_faces.return_value = {0: cat_face.box}
+        self.analysis.cat_face_context.return_value = ([], None)
+        extend_regions(self.db, self.analysis)
+        self.assertEqual(
+            self.db.execute("""SELECT x,y,w,h,name FROM regions
+            LEFT JOIN labels ON region_id=id WHERE kind='person'""").fetchall(),
+            [(*tiny.box, "Sam")],
+        )
 
     def test_cat_framing_upgrade_retries_misses_and_small_heads_once(self) -> None:
         with self.db:
@@ -1141,6 +1267,20 @@ class ModelBoundaryTest(unittest.TestCase):
 @unittest.skipUnless(os.environ.get("STILLROOM_MODEL_SMOKE") == "1", "requires the pinned models")
 class RealInferenceTest(unittest.TestCase):
     model_dir = Path(os.environ.get("STILLROOM_TEST_MODEL_DIR", str(models.MODEL_DIR)))
+
+    def test_cat_face_check_keeps_a_real_face_inside_an_oversized_cat(self) -> None:
+        analysis = Analyzer(self.model_dir)
+        with Image.open(FIXTURES / "astronaut.jpg") as image:
+            (face,) = analysis.people(image)
+            cat = Region("cat", (0.05, 0.01, 0.9, 0.8), CAT_MODEL)
+            self.assertFalse(analysis.cat_faces(image, [face], [cat]))
+        with Image.open(FIXTURES / "cat.jpg") as image:
+            face = Region("person", (0.16, 0.19, 0.22, 0.28), FACE_ONLY_MODEL)
+            with patch.object(analysis, "people", return_value=[face]):
+                (cat,) = analysis.regions(image)
+            self.assertEqual(cat.kind, "cat")
+            self.assertEqual(cat.cat_head, face.box)
+            self.assertNotEqual(cat.box, face.box)
 
     def test_frame_filling_cat_and_close_up_remain_manual(self) -> None:
         analysis = Analyzer(self.model_dir)

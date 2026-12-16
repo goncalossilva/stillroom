@@ -11,6 +11,7 @@ from PIL import Image, ImageEnhance
 from worker import models
 from worker.inference import (
     BODY_MODEL,
+    CAT_MODEL,
     FACE_ONLY_MODEL,
     PERSON_MODEL,
     Analyzer,
@@ -21,6 +22,63 @@ from worker.tests.support import FIXTURES
 
 
 class FaceRecoveryTest(unittest.TestCase):
+    def test_cat_faces_need_local_agreement_and_no_human_in_either_view(self) -> None:
+        analysis = Analyzer(Path("missing-models"))
+        image = Image.new("RGB", (320, 200))
+        cat = Region("cat", (0.1, 0.1, 0.85, 0.8), CAT_MODEL)
+        face = Region("person", (0.5, 0.3, 0.2, 0.4), FACE_ONLY_MODEL)
+        # A rival query can find a real person in the same part of the crop.
+        center = np.array([[0.5, 0.5, 0.9, 0.9], [0.5, 0.5, 0.6, 0.7]])
+        corner = np.array([[0.1, 0.1, 0.2, 0.2], [0.5, 0.5, 0.6, 0.7]])
+        clear = (center, np.array([0.94, 0.02]), np.array([0.1, 0.1]))
+        for disputed in (
+            (center, np.array([0.94, 0.02]), np.array([0.1, 0.55])),
+            (center, np.array([0.6, 0.02]), np.array([0.1, 0.1])),
+            (corner, np.array([0.94, 0.02]), np.array([0.1, 0.1])),
+        ):
+            for views in ([clear, disputed], [disputed, clear]):
+                with patch.object(analysis, "_object_scores", side_effect=views):
+                    self.assertFalse(analysis.cat_faces(image, [face], [cat]))
+        with patch.object(analysis, "_object_scores", return_value=clear) as score:
+            self.assertEqual(analysis.cat_faces(image, [face], [cat]), {0: face.box})
+            self.assertEqual(
+                [call.args[0].shape[:2] for call in score.call_args_list], [(80, 80), (100, 100)]
+            )
+
+    def test_only_automatic_enclosed_faces_are_checked(self) -> None:
+        analysis = Analyzer(Path("missing-models"))
+        image = Image.new("RGB", (320, 200))
+        cat = Region("cat", (0.1, 0.1, 0.8, 0.8), CAT_MODEL)
+        face = Region("person", (0.5, 0.3, 0.2, 0.4), PERSON_MODEL)
+        self.assertFalse(analysis.cat_faces(image, [face], [replace(cat, model="manual")]))
+        self.assertFalse(
+            analysis.cat_faces(
+                image,
+                [
+                    replace(face, model="manual"),
+                    replace(face, model=BODY_MODEL),
+                    replace(face, box=(0.71, 0.3, 0.2, 0.4)),
+                ],
+                [cat],
+            )
+        )
+
+    def test_false_face_does_not_hide_the_body_of_someone_holding_a_cat(self) -> None:
+        analysis = Analyzer(Path("missing-models"))
+        face = Region("person", (0.5, 0.3, 0.2, 0.4), PERSON_MODEL, np.ones(128, np.float32))
+        body = (0.15, 0.02, 0.7, 0.95)
+        cat = (0.3, 0.1, 0.6, 0.8)
+        with (
+            patch.object(analysis, "_faces", return_value=[face]),
+            patch.object(analysis, "_bodies", return_value=[body]),
+            patch.object(analysis, "_cats", return_value=[cat]),
+            patch.object(analysis, "_cat_vector", return_value=None),
+            patch.object(analysis, "_cat_face", return_value=True),
+        ):
+            person, kept = analysis.regions(Image.new("RGB", (320, 200)))
+        self.assertEqual(person, Region("person", body, BODY_MODEL))
+        self.assertEqual(kept.box, cat)
+
     def test_reviews_never_choose_between_competing_faces(self) -> None:
         left = Region("person", (0.1, 0.1, 0.2, 0.3), FACE_ONLY_MODEL)
         right = replace(left, box=(0.24, 0.1, 0.2, 0.3))

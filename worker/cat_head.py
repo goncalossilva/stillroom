@@ -35,7 +35,14 @@ class _Scan:
 
 
 class CatHeadFinder:
-    def locate(self, image: Image.Image, body: Box, *, previous: Box | None = None) -> Box | None:
+    def locate(
+        self,
+        image: Image.Image,
+        body: Box,
+        *,
+        previous: Box | None = None,
+        fallback: Box | None = None,
+    ) -> Box | None:
         """Return an unpadded face window in upright source coordinates, or abstain."""
         x, y, w, h = body
         if not (0 <= x < x + w <= 1.000000001 and 0 <= y < y + h <= 1.000000001):
@@ -55,9 +62,10 @@ class CatHeadFinder:
 
         # Dark fur can hide the face or leave only a muzzle-sized detection. Only expand
         # an existing hint if the larger face accounts for the entire original window.
-        larger = self._scan(rgb, body, recover=True).head
+        secondary = self._scan(rgb, body, recover=True)
+        larger = secondary.head
         if larger is None or _small(larger, body):
-            return head
+            return head if head is not None or secondary.ambiguous else fallback
         if head is not None:
             x, y, w, h = head
             a, b, u, v = larger
