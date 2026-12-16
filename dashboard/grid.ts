@@ -53,6 +53,68 @@ export function photoStatus(photo: Photo) {
   };
 }
 
+// Keep the order fixed for the duration of a selection, including off-screen photos.
+export class PhotoSelection {
+  readonly ids = new Set<string>();
+  private readonly positions: Map<string, number>;
+  private anchor: number | undefined;
+
+  constructor(
+    private readonly order: readonly string[],
+    readonly limit = order.length,
+  ) {
+    this.positions = new Map(order.map((id, index) => [id, index]));
+  }
+
+  disabled(id: string) {
+    return !this.positions.has(id) || (this.ids.size >= this.limit && !this.ids.has(id));
+  }
+
+  selectAll() {
+    this.clear();
+    for (const id of this.order.slice(0, this.limit)) this.ids.add(id);
+  }
+
+  clear() {
+    this.ids.clear();
+    this.anchor = undefined;
+  }
+
+  toggle(id: string, extend: boolean, checked: boolean) {
+    const end = this.positions.get(id);
+    if (end == null) return;
+    if (!extend || this.anchor == null) this.anchor = end;
+    const step = this.anchor <= end ? 1 : -1;
+    for (let i = this.anchor; i !== end + step; i += step) {
+      const target = this.order[i];
+      if (target == null) continue;
+      if (!checked) this.ids.delete(target);
+      else if (this.ids.size < this.limit) this.ids.add(target);
+    }
+  }
+}
+
+export function selectionKey(
+  event: KeyboardEvent,
+  { selectAll, toggleSelection }: Pick<GridOptions, 'selectAll' | 'toggleSelection'>,
+) {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a' && selectAll()) {
+    event.preventDefault();
+    return true;
+  }
+  const input = event.target;
+  if (
+    input instanceof HTMLInputElement &&
+    input.hasAttribute('data-photo-select') &&
+    (event.key === 'Enter' || (event.shiftKey && event.key === ' '))
+  ) {
+    event.preventDefault();
+    toggleSelection(input, event.shiftKey, !input.checked);
+    return true;
+  }
+  return false;
+}
+
 export function photoPage(index: number): number {
   return Math.floor(index / pageSize) * pageSize;
 }
@@ -325,20 +387,8 @@ export class PhotoGrid {
 
   private keydown(event: KeyboardEvent): void {
     const source = event.target instanceof HTMLElement ? event.target : undefined;
-    const input = source?.closest('[data-photo-select]');
+    if (selectionKey(event, this.options)) return;
     const jump = event.ctrlKey || event.metaKey;
-    if (jump && event.key.toLowerCase() === 'a' && this.options.selectAll()) {
-      event.preventDefault();
-      return;
-    }
-    if (
-      input instanceof HTMLInputElement &&
-      (event.key === 'Enter' || (event.shiftKey && event.key === ' '))
-    ) {
-      event.preventDefault();
-      this.options.toggleSelection(input, event.shiftKey, !input.checked);
-      return;
-    }
     const layout = this.layout;
     if (!layout) return;
     const index = Number(source?.dataset['photoIndex'] ?? this.active);

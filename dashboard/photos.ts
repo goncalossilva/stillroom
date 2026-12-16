@@ -41,7 +41,7 @@ import {
   required,
   value,
 } from './dom.js';
-import { PhotoGrid, photoPage, photoStatus, type GridPosition } from './grid.js';
+import { PhotoGrid, PhotoSelection, photoPage, photoStatus, type GridPosition } from './grid.js';
 import { createPhotoBrowser } from './photo-browser.js';
 import { exampleHint, media, nameInput, portraitImage, sameName, subjectUrl, thumbUrl } from './portraits.js';
 import { pageHash, photoDialogParams, photoHref, route } from './routing.js';
@@ -72,13 +72,6 @@ type UploadBatch = {
   failed: { name: string; error: string }[];
   busy: boolean;
   reloadError?: string;
-};
-
-type Selection = {
-  ids: Set<string>;
-  order: string[];
-  positions: Map<string, number>;
-  anchor?: number;
 };
 
 type OpenPhotoOptions = { focusAction?: string; backgroundId?: string };
@@ -117,7 +110,7 @@ export function createPhotos({
   let editorReturn:
     | { top: number; selector: string; backgroundOpen: boolean; boxesHidden: boolean; themesOpen: boolean }
     | undefined;
-  let photoSelection: Selection | undefined;
+  let photoSelection: PhotoSelection | undefined;
   let photoUpload: UploadBatch | undefined;
   let deletingPhotos = false;
   const browser = createPhotoBrowser(() => photoCatalog, openPhoto, loadPhotoPage);
@@ -279,11 +272,8 @@ export function createPhotos({
         return;
       case 'photo-select':
         void run(control, async () => {
-          // Freeze the selection order so Select all and ranges never pick up later uploads.
           const order = await getPhotoIds();
-          const positions = new Map(order.map((photoId, index) => [photoId, index]));
-          if (control.isConnected && canUploadPhotos())
-            setPhotoSelection({ ids: new Set(), order, positions });
+          if (control.isConnected && canUploadPhotos()) setPhotoSelection(new PhotoSelection(order));
         });
         return;
       case 'photo-select-cancel':
@@ -657,7 +647,7 @@ export function createPhotos({
     const control = `data-photo-index="${index}" tabindex="-1"`;
     if (photoSelection) {
       return `<div class="photo-tile photo-choice">${content}
-      <input type="checkbox" ${control} data-photo-select="${id}" aria-label="Select ${description}"${photoSelection.ids.has(photo.id) ? ' checked' : ''}${photoSelection.positions.has(photo.id) ? '' : ' disabled'}>
+      <input type="checkbox" ${control} data-photo-select="${id}" aria-label="Select ${description}"${photoSelection.ids.has(photo.id) ? ' checked' : ''}${photoSelection.disabled(photo.id) ? ' disabled' : ''}>
       <span class="photo-checkbox" aria-hidden="true">${icon('check')}</span></div>`;
     }
     return `<a class="photo-tile" href="${html(photoHref(photo.id))}" ${control} data-action="photo-open" data-id="${id}" aria-label="Open ${description}">${content}</a>`;
@@ -811,7 +801,7 @@ export function createPhotos({
         .join('');
   }
 
-  function setPhotoSelection(selection: Selection | undefined): void {
+  function setPhotoSelection(selection: PhotoSelection | undefined): void {
     photoSelection = selection;
     render();
     const focus = selection ? 'photo-select-all' : 'photo-select';
@@ -830,8 +820,7 @@ export function createPhotos({
 
   function selectAllPhotos(): boolean {
     if (!photoSelection) return false;
-    photoSelection.ids = new Set(photoSelection.order);
-    delete photoSelection.anchor;
+    photoSelection.selectAll();
     syncPhotoSelection(photoSelection.ids);
     return true;
   }
@@ -839,21 +828,11 @@ export function createPhotos({
   function togglePhotoSelection(input: HTMLInputElement, extend: boolean, checked: boolean): void {
     const id = input.dataset['photoSelect'];
     if (!photoSelection || id == null) return;
-    const { order, ids, anchor, positions } = photoSelection;
-    const end = positions.get(id);
-    if (end == null) return;
-    const start = extend && anchor != null ? anchor : end;
-    if (!extend || anchor == null) photoSelection.anchor = end;
-    for (let index = Math.min(start, end); index <= Math.max(start, end); index++) {
-      const selectionId = order[index];
-      if (selectionId == null) continue;
-      if (checked) ids.add(selectionId);
-      else ids.delete(selectionId);
-    }
-    syncPhotoSelection(ids);
+    photoSelection.toggle(id, extend, checked);
+    syncPhotoSelection(photoSelection.ids);
   }
 
-  function confirmPhotoDeletion(target: Photo | Selection): void {
+  function confirmPhotoDeletion(target: Photo | PhotoSelection): void {
     const ids = 'ids' in target ? [...target.ids] : [target.id];
     if (!ids.length || deletingPhotos) return;
     const photo = 'id' in target ? target : undefined;

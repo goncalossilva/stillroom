@@ -15,6 +15,7 @@ import {
   required,
   value,
 } from './dom.js';
+import { PhotoSelection, selectionKey } from './grid.js';
 import { media } from './portraits.js';
 import { dialogHref, photoHref } from './routing.js';
 
@@ -154,6 +155,7 @@ export function createThemes(save: Save) {
   function showPhotos(section: HTMLElement, theme: ThemeDetail, key: ThemeSection, checked?: Set<string>) {
     const select = $('[data-action="theme-select"]', section);
     const matches = $('.theme-matches', section);
+    const photos = theme[key];
     select.hidden = !!checked;
     if (!checked) {
       matches.innerHTML = `<div class="theme-photos">${theme[key]
@@ -169,6 +171,8 @@ export function createThemes(save: Save) {
       return;
     }
 
+    const selection = new PhotoSelection(photos, Math.min(photos.length, selectionLimit));
+    for (const id of photos) if (checked.has(id)) selection.ids.add(id);
     matches.innerHTML = `<fieldset class="theme-selection" aria-labelledby="theme-${key}">
       <div class="photo-toolbar spread">
         <div class="spread"><span role="status" class="muted"></span><div class="actions">
@@ -180,7 +184,7 @@ export function createThemes(save: Save) {
       <div class="theme-photos">${theme[key]
         .map(
           (id, i) => `<div class="photo-tile photo-choice">${media(id)}
-          <input type="checkbox" value="${html(id)}" aria-label="Select photo ${i + 1}"${checked.has(id) ? ' checked' : ''}>
+          <input type="checkbox" data-photo-select="${html(id)}" value="${html(id)}" aria-label="Select photo ${i + 1}"${checked.has(id) ? ' checked' : ''}>
           <span class="photo-checkbox" aria-hidden="true">${icon('check')}</span></div>`,
         )
         .join('')}</div></fieldset>`;
@@ -192,14 +196,10 @@ export function createThemes(save: Save) {
       select.focus({ preventScroll: true });
     };
     $('[data-action="theme-cancel"]', picker).onclick = cancel;
-    picker.onkeydown = event => {
-      if (event.key === 'Escape' && !picker.disabled) cancel();
-    };
     const actions = $('.theme-decisions', picker);
     const all = $('[data-action="theme-all"]', picker);
-    const boxes = [...picker.querySelectorAll('input')];
-    const limit = Math.min(boxes.length, selectionLimit);
-    const selectLabel = boxes.length > limit ? `Select first ${limit}` : 'Select all';
+    const boxes = picker.querySelectorAll('input');
+    const selectLabel = photos.length > selection.limit ? `Select first ${selection.limit}` : 'Select all';
     const choices: Decision[] =
       key === 'confirmed'
         ? ['reset', 'reject']
@@ -220,20 +220,41 @@ export function createThemes(save: Save) {
       control.onclick = () => void run(control, () => saveReview(section, theme, key, decision));
     }
     const sync = () => {
-      const count = selected(picker).length;
+      const count = selection.ids.size;
       $('[role="status"]', picker).textContent = `${count} selected`;
-      all.textContent = count === limit ? 'Clear' : selectLabel;
-      if (limit < boxes.length) {
-        for (const box of boxes) box.disabled = count >= limit && !box.checked;
+      all.textContent = count === selection.limit ? 'Clear' : selectLabel;
+      const focused = document.activeElement;
+      for (const box of boxes) {
+        box.checked = selection.ids.has(box.value);
+        box.disabled = selection.disabled(box.value);
       }
       for (const control of actions.querySelectorAll('button')) control.disabled = !count;
+      // A capped range can disable its own endpoint. Keep keyboard control of the picker.
+      if (picker.contains(focused) && focused?.matches(':disabled')) all.focus({ preventScroll: true });
     };
-    all.onclick = () => {
-      const check = selected(picker).length < limit;
-      for (const [i, box] of boxes.entries()) box.checked = check && i < limit;
+    const selectAll = () => {
+      selection.selectAll();
+      sync();
+      return true;
+    };
+    const toggleSelection = (box: HTMLInputElement, extend: boolean, checked: boolean) => {
+      selection.toggle(box.value, extend, checked);
       sync();
     };
-    picker.onchange = sync;
+    all.onclick = () => {
+      if (selection.ids.size < selection.limit) selection.selectAll();
+      else selection.clear();
+      sync();
+    };
+    picker.onclick = event => {
+      const box = event.target;
+      if (box instanceof HTMLInputElement) toggleSelection(box, event.shiftKey, box.checked);
+    };
+    picker.onkeydown = event => {
+      if (picker.disabled) return;
+      if (event.key === 'Escape') cancel();
+      else selectionKey(event, { selectAll, toggleSelection });
+    };
     sync();
   }
 

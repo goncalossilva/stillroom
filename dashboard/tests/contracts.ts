@@ -10,7 +10,7 @@ import {
   decodeUnnamedSubjects,
   parseUpdate,
 } from '../contracts.js';
-import { PhotoLayout, photoNeighbor, photoStatus } from '../grid.js';
+import { PhotoLayout, PhotoSelection, photoNeighbor, photoStatus } from '../grid.js';
 import { dialogHref, dialogParams, frameDialogHash, photoDialogParams, photoHref } from '../routing.js';
 
 // A small household in the shape returned by engine::state_page. Older confirmed
@@ -178,6 +178,24 @@ const overlap = decodePhotos({ ...page, photos: [photo, { ...photo, id: secondId
 const theme = { ...state.themes[0], confirmed: [id], suggested: [], possible: [secondId], rejected: [] };
 check(decodeTheme(theme).possible[0] === secondId, 'Review candidates lost');
 invalid(() => decodeTheme({ ...theme, suggested: 1 }));
+
+const selection = new PhotoSelection(['a', 'b', 'c', 'd', 'e'], 3);
+selection.toggle('e', false, true);
+selection.toggle('a', true, true);
+check(
+  [...selection.ids].join('') === 'edc' && selection.disabled('b'),
+  'A reverse range exceeded the review limit or dropped its anchor',
+);
+selection.toggle('d', true, false);
+check(
+  selection.ids.size === 1 && selection.ids.has('c') && !selection.disabled('b'),
+  'Deselecting a range did not free the other choices',
+);
+selection.selectAll();
+check([...selection.ids].join('') === 'abc', 'Select first included photos outside the batch');
+selection.clear();
+selection.toggle('b', true, true);
+check([...selection.ids].join('') === 'b', 'Clear left a stale selection anchor');
 check(photoNeighbor(overlap, 47, { id, index: 47 }, 1)?.id === secondId, 'Lost the next page');
 check(photoNeighbor(overlap, 47, { id: secondId, index: 48 }, -1)?.id === id, 'Lost the previous page');
 check(!photoNeighbor(overlap, 47, { id: secondId, index: 47 }, 1), 'Followed a stale gallery offset');
