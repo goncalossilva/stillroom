@@ -1,6 +1,6 @@
 # How Stillroom analyzes photos
 
-A photo can qualify for a birthday even if Stillroom can’t recognize the person in it. **Names count when you confirm them.** Themes work differently: an automatic match counts unless you override it.
+**Suggested names and themes count for your frames.** A suggestion is never evidence for another suggestion. Only names you confirm can help Stillroom recognize someone in another photo.
 
 ## What the boxes mean
 

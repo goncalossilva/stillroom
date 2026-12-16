@@ -3,10 +3,13 @@ WITH detections AS (
            r.background, NOT r.background AND r.embedding IS NOT NULL AS recognizable,
            r.model='manual' AS manual,
            r.model GLOB 'yolox22-person:*' AS body_only,
-           p.excluded, p.captured_at,
+           r.kind='person' AND r.model GLOB 'yunet*' AS face, r.cat_head,
+           p.available, p.excluded, coalesce(p.date_override,p.captured_at) AS captured_at,
            l.name AS label,
            -- A confirmation may have changed since the last worker pass.
-           CASE WHEN r.suggested_name IS NOT NULL AND NOT r.background AND l.name IS NULL AND NOT p.excluded
+           CASE WHEN r.suggested_name IS NOT NULL AND NOT r.background AND l.name IS NULL
+                AND r.embedding IS NOT NULL AND r.model NOT GLOB 'yolox22-person:*'
+                AND p.available AND NOT p.excluded
                 -- Count support once per name, not once per suggestion. The conflict
                 -- check below rejects any confirmation in the query photo.
                 AND j.region_id IS NULL AND (r.suggested_name COLLATE NOCASE,r.kind,r.model) IN (
@@ -29,12 +32,11 @@ WITH detections AS (
     FROM classified_regions r JOIN photos p ON p.id=r.photo_id
     LEFT JOIN labels l ON l.region_id=r.id
     LEFT JOIN rejections j ON j.region_id=r.id AND j.name=r.suggested_name
-    WHERE p.available
 ), appearances AS (
     -- Body geometry can help frame a photo, but is not a request to identify someone.
     -- Keep deliberate confirmations editable until the user removes the label.
     SELECT *, NOT background AND (NOT body_only OR label IS NOT NULL) AS labelable
-    FROM detections
+    FROM detections WHERE available
 ), members AS (
     SELECT *, kind || ':' || coalesce('name:' || lower(coalesce(label,suggestion)),
                                       cluster_id, 'single:' || id) AS subject

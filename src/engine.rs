@@ -39,6 +39,15 @@ pub(crate) const PLAN_TRIGGERS: &[&str] = &[
      WHEN (OLD.x,OLD.y,OLD.w,OLD.h,OLD.model GLOB 'yunet*',nullif(OLD.cat_head,'null')) IS NOT
           (NEW.x,NEW.y,NEW.w,NEW.h,NEW.model GLOB 'yunet*',nullif(NEW.cat_head,'null'))
      BEGIN DELETE FROM plans; END",
+    // A worker pass can add or withdraw a name, or make another photo support it.
+    "CREATE TRIGGER IF NOT EXISTS invalidate_suggestion AFTER UPDATE OF suggested_name,model,embedding ON regions
+     WHEN (OLD.suggested_name,OLD.model,OLD.embedding IS NULL) IS NOT
+          (NEW.suggested_name,NEW.model,NEW.embedding IS NULL)
+     BEGIN DELETE FROM plans; END",
+    // An exact reupload can improve a date without queuing another analysis job.
+    "CREATE TRIGGER IF NOT EXISTS notify_import_date AFTER UPDATE OF captured_at,date_source ON photos
+     WHEN NEW.available AND (NEW.captured_at,NEW.date_source) IS NOT (OLD.captured_at,OLD.date_source)
+     BEGIN DELETE FROM plans; UPDATE config SET library_revision=library_revision+1; END",
     "CREATE TRIGGER IF NOT EXISTS invalidate_orientation AFTER UPDATE OF orientation ON frames
      WHEN OLD.orientation<>NEW.orientation BEGIN DELETE FROM plans; END",
     // Pending offers count in rotation. A failure removes one, a successful retry restores it.
@@ -88,7 +97,7 @@ pub fn action(path: &Path, origin: &str, input: &Value) -> Result<Value> {
 }
 
 pub fn edit_subject(path: &Path, input: &Value) -> Result<()> {
-    // Label triggers invalidate plans. Decisions about unnamed pairs don't affect picks.
+    // Label and suggestion triggers invalidate plans. Unnamed pairs alone don't affect picks.
     transact(path, |tx| catalog::subjects::edit(tx, input)).map_err(message)
 }
 

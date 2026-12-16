@@ -37,7 +37,7 @@ Naming a group confirms all its appearances. Use **Split** first if someone does
 - **Suggested merges:** **Merge** groups appearances without naming them. **Separate** remembers that they’re different. **Skip** leaves the decision for later. With several pairs, choose **Review all** to save multiple decisions together. Unmarked pairs stay undecided.
 - **Manual merges:** When you choose **Merge** for an unnamed person, **Likely matches** can show up to three candidates. You can still pick someone else.
 - **Single appearances:** Choose **Select**, pick the same person or cat in different photos, then choose **Assign name**. Review the portraits before entering a new name or choosing an existing one.
-- **Name suggestions:** Confirm a name in at least two different photos with a usable face or cat crop. Drawn boxes and excluded photos don’t count as examples. Open the subject to confirm or reject suggestions.
+- **Name suggestions:** Confirm a name in at least two different photos with a usable face or cat crop. Drawn boxes and excluded photos don’t count as examples. Suggested names count for your frames, but only confirmed names can help identify more photos. Open the subject to confirm or reject suggestions.
 
 Stillroom won’t ask you to name a person without a detected face. Body-only detections under **Other detections** can still help frame the photo. Existing confirmations remain editable. [Background people](photo-analysis.md#background-people) don’t affect matching, calendar rules, cropping or variety.
 

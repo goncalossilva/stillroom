@@ -559,6 +559,7 @@ export function createSubjects({
         suggestions.length
           ? `<section class="matches" aria-labelledby="suggested-matches-title"><div class="section-head"><h2 id="suggested-matches-title">Suggested matches (${suggestions.length})</h2><div class="actions">
         ${button('Select all', 'match-all', plain)}${button('Reject', 'match-reject', { compact: true })}${button('Confirm', 'match-confirm', primary)}</div></div>
+        <p class="help">Suggestions already count for your frames. Only confirmed names help identify more photos.</p>
         ${appearanceGrid(suggestions, true, 'matches')}</section>`
           : ''
       }

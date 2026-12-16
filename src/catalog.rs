@@ -11,12 +11,14 @@ pub(crate) const SCHEMA: &str = concat!(
     include_str!("classified_regions.sql")
 );
 
-// Use the same geometry for scoring a pick and rendering it. A hand-drawn person
-// may enclose a detected face; keep its weight without counting a second face.
-pub(crate) const CROP_REGIONS: &str =
-    "SELECT r.photo_id,l.name,r.x,r.y,r.w,r.h,r.kind='cat' AS cat,
-    r.kind='person' AND r.model GLOB 'yunet*' AS face,l.name IS NOT NULL AS confirmed,r.cat_head
-    FROM classified_regions r LEFT JOIN labels l ON r.id=l.region_id WHERE NOT r.background";
+// Score and render the same crop. Keep unlabeled bodies for geometry, and use
+// the same current suggestions as Subjects without treating them as labels.
+pub(crate) const CROP_REGIONS: &str = concat!(
+    include_str!("catalog/members.sql"),
+    "SELECT r.photo_id,coalesce(r.label,r.suggestion) AS name,r.label IS NOT NULL AS tagged,
+            r.x,r.y,r.w,r.h,r.kind='cat' AS cat,r.face,r.cat_head
+     FROM detections r WHERE NOT r.background"
+);
 
 pub(crate) fn crop_subject(row: &Row<'_>) -> rusqlite::Result<crate::device::CropSubject> {
     let head: Option<String> = row.get("cat_head")?;
@@ -28,7 +30,7 @@ pub(crate) fn crop_subject(row: &Row<'_>) -> rusqlite::Result<crate::device::Cro
             h: row.get("h")?,
         },
         face: row.get("face")?,
-        confirmed: row.get("confirmed")?,
+        named: row.get_ref("name")? != rusqlite::types::ValueRef::Null,
         cat_head: head.and_then(|json| serde_json::from_str(&json).ok()),
     })
 }
@@ -985,8 +987,8 @@ mod tests {
         let c = db()?;
         insert_photo(&c, "cat", true)?;
         c.execute(
-            "INSERT INTO regions (id, photo_id, kind, x, y, w, h, model, suggested_name)
-             VALUES ('detected', 'cat', 'cat', 0, 0, 0.3, 0.3, 'pet-test', 'Mittens')",
+            "INSERT INTO regions (id, photo_id, kind, x, y, w, h, model, suggested_name, embedding)
+             VALUES ('detected', 'cat', 'cat', 0, 0, 0.3, 0.3, 'pet-test', 'Mittens', x'01')",
             [],
         )?;
         for id in ["example1", "example2"] {

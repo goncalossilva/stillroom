@@ -32,7 +32,7 @@ pub(crate) struct CropRect {
 pub(crate) struct CropSubject {
     pub(crate) rect: CropRect,
     pub(crate) face: bool,
-    pub(crate) confirmed: bool,
+    pub(crate) named: bool,
     pub(crate) cat_head: Option<CropRect>,
 }
 
@@ -230,10 +230,10 @@ fn subject_offset<'a>(
             if start.0 >= end.0 || start.1 >= end.1 {
                 return None;
             }
-            // Bounded weights favor prominent and confirmed subjects without letting area
+            // Bounded weights favor prominent and named subjects without letting area
             // outweigh the number of people we can keep whole.
             let area = (end.0 - start.0) * (end.1 - start.1);
-            let weight = 1.0 + area.sqrt() + f64::from(u8::from(s.confirmed));
+            let weight = 1.0 + area.sqrt() + f64::from(u8::from(s.named));
             Some((axis(start), axis(end), s.face, weight, s.cat_head))
         })
         .collect();

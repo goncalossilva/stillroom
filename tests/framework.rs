@@ -54,6 +54,10 @@ fn catalog_upgrade_preserves_photos_and_reviews_without_mount_state() -> Test {
         DELETE FROM migrations WHERE migration LIKE '2026_%';
         DROP VIEW classified_regions;
         DROP TRIGGER invalidate_crop;
+        DROP TRIGGER invalidate_suggestion;
+        DROP TRIGGER notify_import_date;
+        ALTER TABLE photos DROP COLUMN date_source;
+        ALTER TABLE photos DROP COLUMN date_override;
         ALTER TABLE config DROP COLUMN cadence_unit;
         ALTER TABLE config DROP COLUMN hourly_anchor;
         ALTER TABLE rules DROP COLUMN cadence_unit;
@@ -75,6 +79,7 @@ fn catalog_upgrade_preserves_photos_and_reviews_without_mount_state() -> Test {
         CREATE TABLE sessions (id TEXT PRIMARY KEY, payload TEXT);
         INSERT INTO sessions VALUES('old-session','old-data');
         INSERT INTO photos(id,width,height,source,thumb,embedding,model) VALUES('photo',10,20,'s','t',x'0000803f','siglip2-so400m-int8:catalog-v1');
+        UPDATE photos SET captured_at='2012-01-19T13:00:00' WHERE id='photo';
         INSERT INTO paths VALUES('kitten.jpg','photo'),('album/trips/copy.jpg','photo');
         INSERT INTO worker_stats VALUES('kitten.jpg',42,1,2,3);
         INSERT INTO regions(id,photo_id,kind,x,y,w,h,embedding,model) VALUES('face','photo','person',0,0,1,1,x'cafe','sface');
@@ -98,6 +103,10 @@ fn catalog_upgrade_preserves_photos_and_reviews_without_mount_state() -> Test {
          FROM config c, rules r WHERE r.title='Holiday'",
         [],
         |row| row.get::<_, bool>(0),
+    )?);
+    assert!(db.query_row(
+        "SELECT captured_at='2012-01-19T13:00:00' AND date_source IS NULL AND date_override IS NULL FROM photos WHERE id='photo'",
+        [], |r| r.get::<_, bool>(0),
     )?);
     let annotation: (bool, String, String, bool) = db.query_row(
         "SELECT p.embedding IS NULL AND r.cluster_id IS NULL AND r.cat_head IS NULL,l.name,hex(r.embedding),pt.enabled FROM photos p

@@ -6,7 +6,7 @@ Stillroom chooses **photos, not people**. It first finds the photos allowed by t
 
 Only available photos that aren’t excluded can win. The highest-priority special date matching the frame and local day takes precedence. Rules don’t stack.
 
-- A list of names requires **at least one** of those people or cats to have a confirmed label. Suggestions and unnamed groups don’t count.
+- A list of names requires **at least one** confirmed or suggested name. Unnamed groups and possible merges don’t count.
 - A list of themes requires **at least one** matching theme. Your choices on a photo override automatic matches.
 - With both lists, the photo must match **both** conditions. With neither, even an unnamed or undated photo can win.
 
@@ -20,9 +20,9 @@ For example, after a close-up of someone, another portrait of them is less attra
 
 Three distinctions matter:
 
-- **Calendar eligibility** uses confirmed names in the full photo, even if a particular frame crops someone out.
+- **Calendar eligibility** uses confirmed and currently suggested names in the full photo, even if a particular frame crops someone out.
 - **Upcoming picks** use the actual crop for each frame. A name outside the crop contributes nothing to variety. An unnamed subject can still stand out, but Stillroom can’t track that person by name. Background detections don’t count.
-- **Past offers** use the full photo’s confirmed names as labeled **now**, not a record of who was visible in the old crop. Labeling a photo today can therefore affect how it counts in history.
+- **Past offers** use the names confirmed or suggested in the full photo **now**, not a record of who was visible in the old crop. Rejecting a suggestion today can therefore change how that photo counts in history.
 
 When a special date requires one particular name, Stillroom doesn’t penalize that name for repeating. It can still vary companions, and it puts more weight on changes of scene and year.
 
@@ -59,7 +59,7 @@ This is a preference, not a guarantee that every photo appears before any repeat
 
 ## How a preview becomes an offer
 
-Stillroom keeps one next pick per frame. Opening Preview repeatedly doesn’t shuffle the photos. Changes to labels, availability, theme matches, Calendar rules or crops can invalidate saved picks. Rotating one frame can change another frame’s pick because the two crops may now show the same person. Reviewing unnamed pairs doesn’t change picks. If a frame wakes late on a different local day, the new day’s rules apply.
+Stillroom keeps one next pick per frame. Opening Preview repeatedly doesn’t shuffle the photos. Changes to names, suggestions, photo dates, availability, theme matches, Calendar rules or crops can invalidate saved picks. Rotating one frame can change another frame’s pick because the two crops may now show the same person. Reviewing unnamed pairs doesn’t change picks. If a frame wakes late on a different local day, the new day’s rules apply.
 
 Stillroom considers saved picks first, then fills missing ones in wake order. Each choice influences the next; it doesn’t try every possible combination. A pull consumes only that frame’s pick. The photo and crop are fixed for that offer, although excluding or deleting the photo can prevent a later download. A frame’s acknowledgement is its report of success, not an independent reading of the screen.
 

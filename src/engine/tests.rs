@@ -375,6 +375,33 @@ fn frame_links_follow_the_registration_when_rooms_are_reordered() -> Test {
 }
 
 #[test]
+fn crop_weights_current_suggestions_like_labels_and_keeps_unlabeled_bodies() -> Test {
+    let c = rusqlite::Connection::open_in_memory()?;
+    c.execute_batch(crate::catalog::SCHEMA)?;
+    c.execute_batch(
+        "INSERT INTO photos(id,width,height,thumb,source)
+         SELECT value,1600,800,'','' FROM json_each('[\"group\",\"first\",\"second\"]');
+         INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,embedding)
+         SELECT id,id,'cat',.1,.2,.1,.2,'pet',x'01' FROM photos;
+         INSERT INTO labels VALUES ('first','Pip'),('second','Pip');
+         UPDATE regions SET suggested_name='Pip' WHERE id='group';
+         INSERT INTO regions(id,photo_id,kind,x,y,w,h,model) VALUES
+             ('body','group','person',.7,.1,.2,.8,'yolox22-person:v3'),
+             ('background','group','person',.8,.1,.04,.05,'yolox22-person:v3');",
+    )?;
+    // Only one side fits. The small cat outranks the larger body, but would
+    // lose to two subjects if the background detection counted as well.
+    let crop = || super::protocol::photo_crop(&c, "group", 480, 800, "portrait");
+    let suggested = crop()?;
+    assert!(suggested.x <= 0.1);
+    c.execute("INSERT INTO rejections VALUES ('group','Pip')", [])?;
+    assert!(crop()?.x > 0.5);
+    c.execute("INSERT INTO labels VALUES ('group','Pip')", [])?;
+    assert_eq!(crop()?, suggested);
+    Ok(())
+}
+
+#[test]
 fn smart_enhance_is_frozen_at_pull_not_first_download() -> Test {
     let dir = tempdir()?;
     let db = dir.path().join("db");

@@ -12,8 +12,8 @@ mod naming;
 mod review;
 pub use review::recommendations;
 
-// A named subject is still defined by confirmed labels. Unnamed groups and suggestions
-// are a review aid only; neither is an input to the frame planner.
+// Confirmed labels define a named subject. The planner also uses current
+// suggestions, but they never become examples for matching other photos.
 pub(crate) const MEMBERS: &str = include_str!("members.sql");
 pub const CHANGED: &str = "This group changed. Review it again before saving.";
 pub const NOT_FOUND: &str = "Subject not found";

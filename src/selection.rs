@@ -336,7 +336,7 @@ fn choose(
 ) -> Pick {
     let rule = active.map(|(rule, _)| rule);
     // Named occasions put more weight on scene and year variety. A single required
-    // subject cannot vary, but other confirmed subjects in the picture still can.
+    // subject cannot vary, but other named subjects in the picture still can.
     let occasion = active
         .filter(|(rule, _)| !rule.names.is_empty())
         .map(|(_, date)| date);
@@ -366,9 +366,9 @@ fn choose(
         let reason = match rule {
             Some(rule) if !rule.names.is_empty() || !rule.themes.is_empty() => {
                 let filters = match (rule.names.is_empty(), rule.themes.is_empty()) {
-                    (_, true) => "confirmed names",
+                    (_, true) => "names",
                     (true, false) => "themes",
-                    (false, false) => "confirmed names and themes",
+                    (false, false) => "names and themes",
                 };
                 format!(
                     "{}: no available photo matches the selected {filters}. Keep the current picture.",
@@ -394,8 +394,13 @@ fn choose(
         ""
     };
     let mut reason = format!("{title}: {pool}{fit}.");
-    if let Some(name) = matched.name {
-        reason.push_str(&format!(" You tagged {name}."));
+    if let Some((name, tagged)) = matched.name {
+        let source = if tagged {
+            "You tagged"
+        } else {
+            "Stillroom suggested"
+        };
+        reason.push_str(&format!(" {source} {name}."));
     }
     if let Some((theme, _)) = matched.theme {
         reason.push_str(&format!(" It matches the “{theme}” theme."));
@@ -404,18 +409,23 @@ fn choose(
     if let Some(repeat) = references.repeat_reason(id, photo) {
         reason.push_str(repeat);
     } else if count > 1 {
+        let taken = if photo.filename_date {
+            "The filename suggests it was taken"
+        } else {
+            "Taken"
+        };
         if let Some((event, captured)) = occasion
             .zip(photo.captured)
             .filter(|&(event, captured)| event_proximity(captured, event) > 0.0)
         {
             reason.push_str(&format!(
-                " Taken {}, close to {} on the calendar.",
+                " {taken} {}, close to {} on the calendar.",
                 captured.strftime("%B %-d, %Y"),
                 event.strftime("%B %-d"),
             ));
         } else if let Some(captured) = photo.captured.filter(|_| score.year_variety > 0.0) {
             reason.push_str(&format!(
-                " Taken in {}, a change from recent or upcoming picks.",
+                " {taken} in {}, a change from recent or upcoming picks.",
                 captured.year(),
             ));
         } else if score.scene_variety >= 0.1 && !score.near_duplicate {
@@ -427,7 +437,7 @@ fn choose(
                 " A person stands out in this photo."
             });
         } else if let Some(captured) = photo.captured {
-            reason.push_str(&format!(" Taken {}.", captured.strftime("%B %-d, %Y")));
+            reason.push_str(&format!(" {taken} {}.", captured.strftime("%B %-d, %Y")));
         }
     }
     Pick {
@@ -437,7 +447,7 @@ fn choose(
 }
 
 struct Match<'a> {
-    name: Option<&'a str>,
+    name: Option<(&'a str, bool)>,
     theme: Option<(&'a str, f64)>,
     subject_prominence: f64,
     visible: VisibleSubjects<'a>,
@@ -462,8 +472,8 @@ impl<'a> Match<'a> {
                     .max_by(|(_, a), (_, b)| a.total_cmp(b))?,
             )
         };
-        // Calendar names match confirmed labels in the original photo. The crop
-        // only influences ranking once a photo is eligible.
+        // Calendar names match labels and current suggestions in the full photo.
+        // The crop only influences ranking once a photo is eligible.
         if !names.is_empty()
             && !names
                 .iter()
@@ -476,21 +486,21 @@ impl<'a> Match<'a> {
             .iter()
             .filter_map(|name| {
                 let folded = key(name);
-                let &area = photo.names.get(&folded)?;
+                let original = photo.names.get(&folded)?;
                 let shown = visible
                     .names
                     .get(folded.as_str())
                     .copied()
                     .unwrap_or_default();
-                Some((name.as_str(), shown, area))
+                Some((name.as_str(), shown, original))
             })
             .max_by(|(_, a, original_a), (_, b, original_b)| {
                 a.total_cmp(b)
-                    .then_with(|| original_a.total_cmp(original_b))
+                    .then_with(|| original_a.area.total_cmp(&original_b.area))
             });
         let (name, subject_prominence) = named.map_or_else(
             || (None, visible.subject_prominence()),
-            |(name, area, _)| (Some(name), area.sqrt()),
+            |(name, area, original)| (Some((name, original.tagged)), area.sqrt()),
         );
         Some(Self {
             name,
@@ -677,15 +687,22 @@ fn event_proximity(capture: Date, event: Date) -> f64 {
 #[derive(Default)]
 struct Photo {
     eligible: bool,
-    names: BTreeMap<String, f64>,
+    names: BTreeMap<String, PhotoName>,
     regions: Vec<Region>,
     size: (u32, u32),
     // Eligible automatic scores after manual overrides.
     themes: BTreeMap<String, f64>,
     captured: Option<Date>,
+    filename_date: bool,
     vector: Vec<f32>,
     model: String,
     offers_this_rotation: u32,
+}
+
+#[derive(Default)]
+struct PhotoName {
+    area: f64,
+    tagged: bool,
 }
 
 struct Region {
@@ -780,7 +797,7 @@ impl VisibleSubjects<'_> {
     }
 
     fn named_prominence(&self, area: f64) -> f64 {
-        // Discount a confirmed companion by its size relative to the main
+        // Discount a named companion by its size relative to the main
         // subject, even if that main subject is unidentified.
         if self.main_subject > 0.0 {
             area.sqrt() * (area / self.main_subject)
@@ -802,7 +819,10 @@ fn load_photos(db: &Connection) -> rusqlite::Result<BTreeMap<String, Photo>> {
          ), counts AS (
             SELECT photo_id,count(*) AS offers FROM rotation GROUP BY photo_id
          )
-         SELECT id,captured_at,embedding,model,available AND NOT excluded,coalesce(offers,0),width,height
+         SELECT id,coalesce(date_override, CASE WHEN date_source IS NULL OR date_source IN ('camera','filename')
+                                                THEN captured_at END),
+                embedding,model,available AND NOT excluded,coalesce(offers,0),width,height,
+                date_override IS NULL AND date_source IS 'filename'
          FROM photos LEFT JOIN counts ON photo_id=id",
     )?;
     let mut rows = statement.query([])?;
@@ -821,6 +841,7 @@ fn load_photos(db: &Connection) -> rusqlite::Result<BTreeMap<String, Photo>> {
                 eligible: row.get(4)?,
                 offers_this_rotation: row.get(5)?,
                 size: (row.get(6)?, row.get(7)?),
+                filename_date: row.get(8)?,
                 ..Photo::default()
             },
         );
@@ -842,11 +863,9 @@ fn load_regions(db: &Connection, photos: &mut BTreeMap<String, Photo>) -> rusqli
             let subject = catalog::crop_subject(row)?;
             let rect = subject.rect;
             if let Some(name) = &name {
-                add_weight(
-                    &mut photo.names,
-                    name.clone(),
-                    (rect.w * rect.h).clamp(0.0, 1.0),
-                );
+                let original = photo.names.entry(name.clone()).or_default();
+                original.area = original.area.max((rect.w * rect.h).clamp(0.0, 1.0));
+                original.tagged |= row.get::<_, bool>("tagged")?;
             }
             photo.regions.push(Region {
                 subject,
@@ -1140,7 +1159,7 @@ mod tests {
     }
 
     #[test]
-    fn named_theme_rule_uses_confirmed_names_and_authoritative_theme_overrides() -> TestResult {
+    fn named_theme_rule_rejects_unsupported_suggestions_and_respects_overrides() -> TestResult {
         let db = catalog()?;
         db.execute_batch(
             "INSERT INTO themes (id,name) VALUES (100,'Beach days');
@@ -1160,6 +1179,7 @@ mod tests {
         db.execute_batch(
             "UPDATE photos SET excluded=1 WHERE id='excluded';
              UPDATE photos SET available=0 WHERE id='offline';
+             UPDATE regions SET suggested_name='Ana' WHERE photo_id='suggestion';
              INSERT INTO theme_scores (photo_id,theme_id,score) VALUES
                 ('valid',100,0.65),('weak',100,0.649),('rejected',100,0.99),('suggestion',100,0.9),
                 ('excluded',100,0.9),('offline',100,0.9);
@@ -1187,6 +1207,85 @@ mod tests {
                 .reason
                 .contains("matches the “Seaside” theme")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn calendar_uses_live_suggestions_without_promoting_them_to_examples() -> TestResult {
+        let mut db = Connection::open_in_memory()?;
+        crate::engine::init_catalog(&mut db)?;
+        photo(&db, "first", None, &[], Some("Ana"))?;
+        photo(&db, "second", None, &[], Some("ANA"))?;
+        photo(&db, "beach", None, &[], None)?;
+        photo(&db, "other", None, &[], None)?;
+        db.execute_batch(
+            "UPDATE regions SET model='yunet:test',embedding=x'01';
+             UPDATE regions SET suggested_name='ana' WHERE photo_id IN ('beach','other');
+             INSERT INTO photo_themes VALUES ('beach','Sea',1);
+             INSERT INTO rules (title,kind,start,frame_ids,names,themes,priority)
+                VALUES ('By the sea','annual','06-24','[]','[\"Ana\"]','[\"Sea\"]',1);",
+        )?;
+        let slots = [("hall".into(), at(SLOT)?)];
+        let picked = plan(&db, &slots)?;
+        assert_eq!(picked["hall"].photo_id.as_deref(), Some("beach"));
+        assert!(picked["hall"].reason.contains("suggested Ana"));
+        assert!(!picked["hall"].reason.contains("You tagged"));
+        let group = catalog::subjects::detail(&db, "r-first")?;
+        assert_eq!(group["members"].as_array().map(Vec::len), Some(2));
+        assert_eq!(group["suggestions"].as_array().map(Vec::len), Some(2));
+
+        // The worker can withdraw a suggestion or invalidate one of its examples.
+        // Reopen the cached preview without clearing plans in the test helper.
+        for change in [
+            "UPDATE regions SET suggested_name=NULL WHERE photo_id='beach'",
+            "UPDATE regions SET model='yunet:other' WHERE photo_id='first'",
+            "UPDATE regions SET embedding=NULL WHERE photo_id='first'",
+            "UPDATE regions SET embedding=NULL WHERE photo_id='beach'",
+        ] {
+            let tx = db.unchecked_transaction()?;
+            tx.execute(change, [])?;
+            Planner::new(&tx)?.ensure_plans(Timestamp::MIN)?;
+            assert!(saved_pick(&tx, "hall")?.photo_id.is_none(), "{change}");
+        }
+
+        // A second suggestion cannot replace a missing example, and new
+        // conflicts apply even before the next worker pass.
+        for change in [
+            "DELETE FROM labels WHERE region_id='r-second'",
+            "UPDATE photos SET excluded=1 WHERE id='first'",
+            "UPDATE photos SET available=0 WHERE id='first'",
+            "UPDATE regions SET photo_id='beach' WHERE photo_id='other'",
+            "INSERT INTO labels VALUES ('r-beach','Pip')",
+            "INSERT INTO rejections VALUES ('r-beach','ANA')",
+            "INSERT INTO subject_separations VALUES ('r-beach','split',0),('r-first','split',1)",
+            "UPDATE regions SET model='yolox22-person:v3'",
+        ] {
+            let tx = db.unchecked_transaction()?;
+            tx.execute(change, [])?;
+            assert!(plan(&tx, &slots)?["hall"].photo_id.is_none(), "{change}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn suggested_leads_count_for_variety_in_plans_and_past_offers() -> TestResult {
+        let db = catalog()?;
+        photo(&db, "lead", None, &[], None)?;
+        photo(&db, "ana-1", None, &[], Some("Ana"))?;
+        photo(&db, "ana-2", None, &[], Some("Ana"))?;
+        photo(&db, "pip", None, &[], Some("Pip"))?;
+        db.execute_batch(
+            "UPDATE regions SET embedding=x'01';
+             UPDATE regions SET w=.8,h=.8,suggested_name='ANA' WHERE photo_id='lead';",
+        )?;
+        let slots = [("left".into(), at(SLOT)?), ("right".into(), at(SLOT)?)];
+        let simultaneous = plan(&db, &slots)?;
+        assert_eq!(simultaneous["left"].photo_id.as_deref(), Some("lead"));
+        assert_eq!(simultaneous["right"].photo_id.as_deref(), Some("pip"));
+
+        delivery(&db, "left", "lead", "2026-06-23T08:00:00Z", None)?;
+        let next = plan(&db, &slots)?;
+        assert_eq!(next["left"].photo_id.as_deref(), Some("pip"));
         Ok(())
     }
 
@@ -1623,6 +1722,12 @@ mod tests {
         assert!(reason.starts_with("Beach weekend: Picked from 4 available photos"));
         assert!(reason.contains("matches the “Beach days” theme"));
         assert!(reason.contains("Taken in 2012"));
+        for id in ["a-last", "d-different-year"] {
+            let tx = db.unchecked_transaction()?;
+            tx.execute("UPDATE photos SET date_source='file' WHERE id=?", [id])?;
+            let weak = plan(&tx, &slots)?;
+            assert_eq!(weak["hall"].photo_id.as_deref(), Some("c-different-scene"));
+        }
         db.execute(
             "UPDATE photos SET excluded=1 WHERE id='d-different-year'",
             [],
@@ -1771,8 +1876,8 @@ mod tests {
             params![id, date, bytes],
         )?;
         db.execute(
-            "INSERT INTO regions (id,photo_id,kind,x,y,w,h,suggested_name)
-             VALUES ('r-' || ?1,?1,'person',0.1,0.1,0.4,0.4,'Ana')",
+            "INSERT INTO regions (id,photo_id,kind,x,y,w,h)
+             VALUES ('r-' || ?1,?1,'person',0.1,0.1,0.4,0.4)",
             [id],
         )?;
         if let Some(name) = name {

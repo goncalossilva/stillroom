@@ -63,6 +63,7 @@ pub(super) fn delete(path: &Path, ids: &Value) -> StoreResult<Value> {
              DELETE FROM photos WHERE id IN deleting AND id NOT IN
                 (SELECT photo_id FROM deliveries WHERE photo_id IS NOT NULL);
              UPDATE photos SET available=0, excluded=0, filename=NULL, captured_at=NULL,
+                date_source=NULL, date_override=NULL,
                 width=0, height=0, source='', thumb='', embedding=NULL, model='' WHERE id IN deleting;",
         )?;
         Ok(files)

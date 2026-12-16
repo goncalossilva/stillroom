@@ -4,7 +4,7 @@ Stillroom is a self-hosted photo scheduler for BLOOMIN8 Canvas. Upload photos fr
 
 For a birthday, you can show only photos of that person. For a holiday, describe a theme in your own words, like “Christmas morning around the tree.” Stillroom varies the people, scenes and years across frames.
 
-Stillroom groups photos of people and cats for you to review in **Subjects**. Only confirmed names count toward calendar rules. Analysis runs locally on your CPU, without a GPU, cloud service or Home Assistant.
+Stillroom groups photos of people and cats for you to review in **Subjects**. Suggested names and themes count toward calendar rules unless you reject them. Analysis runs locally on your CPU, without a GPU, cloud service or Home Assistant.
 
 ## Quick start
 

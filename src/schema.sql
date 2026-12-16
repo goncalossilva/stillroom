@@ -9,6 +9,7 @@ INSERT OR IGNORE INTO config (id, timezone, cadence, times) VALUES (1, 'Europe/L
 -- The ID is the original upload's SHA-256, independent of its display name.
 CREATE TABLE IF NOT EXISTS photos (
     id TEXT PRIMARY KEY, filename TEXT, captured_at TEXT, width INTEGER NOT NULL, height INTEGER NOT NULL,
+    date_source TEXT, date_override TEXT, -- Preserve the imported value when correcting the day.
     available INTEGER NOT NULL DEFAULT 1, excluded INTEGER NOT NULL DEFAULT 0,
     thumb TEXT NOT NULL, source TEXT NOT NULL, embedding BLOB, model TEXT NOT NULL DEFAULT ''
 );
