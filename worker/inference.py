@@ -445,7 +445,7 @@ class Analyzer:
         bgr = cv2.cvtColor(np.asarray(image.crop(bounds)), cv2.COLOR_RGB2BGR)
         observed: Box | None = None
         upright: _FaceHit | None = None
-        alignments: list[tuple[MatLike, list[_FaceHit]]] = []
+        alignments: list[tuple[MatLike, list[_FaceHit], bool]] = []
         angles: tuple[int, ...] = (0, 90, -90, 180)
         if not is_body:
             angles += (45, -45, 135, -135)
@@ -480,7 +480,10 @@ class Analyzer:
                     if not _owns_face(person, box, others):
                         return None, True
                     matched = True
-                    observed = observed or box
+                    # Use the detector box as the reference across turns. Only
+                    # bodies and drawings need a crop hit to establish one.
+                    if scan_all and observed is None:
+                        observed = box
                     if drawn and not _covered_by_drawing(box, person.box):
                         continue  # Still a possible rival, never matching evidence.
                     if upright is None and _usable_recovered_face(face, rw, rh):
@@ -490,24 +493,23 @@ class Analyzer:
                     if not scan_all:
                         vector = self._face_vector(bgr, upright.face)
                         return Region("person", upright.box, PERSON_MODEL, vector), False
-            if scan_all:
-                if upright is None and len(hits) >= 3:
-                    alignments.append((crop, hits))
-            else:
-                result = self._consistent_face(crop, hits)
-                if result is not None:
-                    if inverse is not None:
-                        result = replace(result, box=person.box)
-                    return result, False
+            if upright is None and len(hits) >= 3:
+                alignments.append((crop, hits, inverse is not None))
 
         # For a body or drawing even a strong upright hit is provisional until
         # every view has been checked for a second face.
         if upright is not None:
             vector = self._face_vector(bgr, upright.face)
             return Region("person", upright.box, PERSON_MODEL, vector), False
-        for crop, hits in alignments:
+        # Mirrored views can agree even when the face is upside down. Prefer
+        # the strongest orientation that passes the same consensus checks.
+        if not is_body:
+            alignments.sort(key=lambda group: max(hit.face[-1] for hit in group[1]), reverse=True)
+        for crop, hits, tilted in alignments:
             result = self._consistent_face(crop, hits)
             if result is not None:
+                if tilted and not drawn:
+                    result = replace(result, box=person.box)
                 return result, False
         return None, False
 
