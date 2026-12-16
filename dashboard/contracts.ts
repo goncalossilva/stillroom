@@ -7,6 +7,7 @@ export type Update = ReturnType<typeof decodeUpdate>;
 export type Settings = State['settings'];
 export type Theme = State['themes'][number];
 export type ThemeDetail = ReturnType<typeof decodeTheme>;
+export type ThemePhoto = ReturnType<typeof themePhoto>;
 export type ThemeSection = 'confirmed' | 'suggested' | 'possible' | 'rejected';
 export type Rule = ReturnType<typeof rule>;
 export type DateKind = 'once' | 'annual' | 'easter' | 'carnival';
@@ -71,10 +72,21 @@ export function decodeTheme(input: unknown) {
   const t = record(input);
   return {
     ...theme(t),
-    confirmed: list(t['confirmed'], text),
-    suggested: list(t['suggested'], text),
-    possible: list(t['possible'], text),
-    rejected: list(t['rejected'], text),
+    confirmed: list(t['confirmed'], themePhoto),
+    suggested: list(t['suggested'], themePhoto),
+    possible: list(t['possible'], themePhoto),
+    rejected: list(t['rejected'], themePhoto),
+  };
+}
+
+function themePhoto(input: unknown) {
+  const photo = record(input);
+  return {
+    id: text(photo['id']),
+    captured_at: nullable(photo['captured_at'], text),
+    people: count(photo['people']),
+    cats: count(photo['cats']),
+    themes: count(photo['themes']),
   };
 }
 

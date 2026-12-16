@@ -620,16 +620,24 @@ fn read_regions(c: &Connection, photo_id: &str) -> rusqlite::Result<Vec<Value>> 
         .collect()
 }
 
+// Resolve manual and automatic themes for requested(id). Photos and theme
+// badges share this so a manual veto or confirmation always wins in both.
+const PHOTO_THEME_ROWS: &str = "
+    SELECT m.photo_id,coalesce(t.name,m.name) AS name,m.enabled,1 AS manual
+    FROM requested p CROSS JOIN photo_themes m ON m.photo_id=p.id
+    LEFT JOIN themes t ON t.name=m.name COLLATE NOCASE
+    UNION ALL
+    SELECT s.photo_id,t.name,1,0
+    FROM requested p CROSS JOIN theme_scores s ON s.photo_id=p.id
+    JOIN themes t ON t.id=s.theme_id WHERE s.score>=?2 AND NOT EXISTS (
+        SELECT 1 FROM photo_themes m WHERE m.photo_id=s.photo_id AND m.name=t.name COLLATE NOCASE
+    )";
+
 fn read_photo_themes(c: &Connection, photo_id: &str) -> rusqlite::Result<Vec<Value>> {
-    let mut statement = c.prepare_cached(
-        "SELECT COALESCE(t.name, p.name) AS name, p.enabled, 1 FROM photo_themes p
-         LEFT JOIN themes t ON t.name = p.name COLLATE NOCASE WHERE p.photo_id = ?1
-         UNION ALL
-         SELECT t.name, 1, 0 FROM theme_scores s JOIN themes t ON t.id = s.theme_id
-          WHERE s.photo_id = ?1 AND s.score >= ?2 AND NOT EXISTS
-            (SELECT 1 FROM photo_themes p WHERE p.photo_id = s.photo_id AND p.name = t.name COLLATE NOCASE)
-         ORDER BY name COLLATE NOCASE",
-    )?;
+    let mut statement = c.prepare_cached(&format!(
+        "WITH requested(id) AS (VALUES (?1)), effective_themes AS ({PHOTO_THEME_ROWS})
+         SELECT name,enabled,manual FROM effective_themes ORDER BY name COLLATE NOCASE"
+    ))?;
     statement
         .query_map(params![photo_id, crate::selection::THEME_FLOOR], |row| {
             Ok(json!({

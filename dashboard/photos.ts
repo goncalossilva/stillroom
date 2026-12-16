@@ -41,7 +41,7 @@ import {
   required,
   value,
 } from './dom.js';
-import { PhotoGrid, PhotoSelection, photoPage, photoStatus, type GridPosition } from './grid.js';
+import { PhotoGrid, PhotoSelection, photoPage, photoTile, type GridPosition } from './grid.js';
 import { createPhotoBrowser } from './photo-browser.js';
 import { exampleHint, media, nameInput, portraitImage, sameName, subjectUrl, thumbUrl } from './portraits.js';
 import { pageHash, photoDialogParams, photoHref, route } from './routing.js';
@@ -215,7 +215,7 @@ export function createPhotos({
         catalog: () => photoCatalog,
         groupByDate: () => groupByDate,
         requestPages: requestPhotoPages,
-        renderTile: renderPhotoTile,
+        renderTile: (photo, index) => photoTile(photo, index, photoSelection),
         selectAll: selectAllPhotos,
         toggleSelection: togglePhotoSelection,
       },
@@ -636,21 +636,6 @@ export function createPhotos({
     </div></div>${uploadFeedback}
     <div class="photo-grid" role="grid" aria-label="All photos"></div>
   </section>`;
-  }
-
-  function renderPhotoTile(photo: Photo, index: number): string {
-    const id = html(photo.id);
-    const status = photoStatus(photo);
-    const date = photo.captured_at ? captureDate(photo) : 'Unknown date';
-    const description = [`photo ${index + 1}, ${html(date)}`, status.description].filter(Boolean).join('. ');
-    const content = `${media(photo.id)}${status.badge ? `<span class="photo-status" aria-hidden="true">${status.badge}</span>` : ''}`;
-    const control = `data-photo-index="${index}" tabindex="-1"`;
-    if (photoSelection) {
-      return `<div class="photo-tile photo-choice">${content}
-      <input type="checkbox" ${control} data-photo-select="${id}" aria-label="Select ${description}"${photoSelection.ids.has(photo.id) ? ' checked' : ''}${photoSelection.disabled(photo.id) ? ' disabled' : ''}>
-      <span class="photo-checkbox" aria-hidden="true">${icon('check')}</span></div>`;
-    }
-    return `<a class="photo-tile" href="${html(photoHref(photo.id))}" ${control} data-action="photo-open" data-id="${id}" aria-label="Open ${description}">${content}</a>`;
   }
 
   function requestPhotoPages(needed: ReadonlySet<number>): void {

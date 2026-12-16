@@ -175,8 +175,20 @@ invalid(() => decodePhotos({ ...page, photos: [] }, 48));
 invalid(() => decodePhoto({ ...photo, date_source: 'uploaded' }));
 const secondId = '2'.padStart(64, '0');
 const overlap = decodePhotos({ ...page, photos: [photo, { ...photo, id: secondId }] }, 47).photos;
-const theme = { ...state.themes[0], confirmed: [id], suggested: [], possible: [secondId], rejected: [] };
-check(decodeTheme(theme).possible[0] === secondId, 'Review candidates lost');
+const tile = { id, captured_at: null, people: 1, cats: 1, themes: 1 };
+const theme = {
+  ...state.themes[0],
+  confirmed: [tile],
+  suggested: [],
+  possible: [{ ...tile, id: secondId }],
+  rejected: [],
+};
+const candidate = decodeTheme(theme).possible[0];
+check(
+  candidate?.id === secondId && photoStatus(candidate).badge === photoStatus(mixedPhoto).badge,
+  'Theme thumbnails should show the same badges as Photos',
+);
+invalid(() => decodeTheme({ ...theme, suggested: [{ ...tile, cats: -1 }] }));
 invalid(() => decodeTheme({ ...theme, suggested: 1 }));
 
 const selection = new PhotoSelection(['a', 'b', 'c', 'd', 'e'], 3);

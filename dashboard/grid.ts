@@ -1,5 +1,7 @@
-import { pageSize, type Photo, type PhotoDay } from './contracts.js';
+import { pageSize, type Photo, type PhotoDay, type ThemePhoto } from './contracts.js';
 import { $, find, formatDate, html, icon } from './dom.js';
+import { media } from './portraits.js';
+import { photoHref } from './routing.js';
 
 type CatalogView = {
   days: readonly PhotoDay[];
@@ -35,21 +37,44 @@ type PaintedRow = {
   lastPage?: readonly Photo[] | undefined;
 };
 
-export function photoStatus(photo: Photo) {
-  if (photo.excluded) return { badge: 'Excluded', description: 'Excluded' };
-  const named = { person: 0, cat: 0 };
-  for (const region of photo.regions) {
-    if (region.labelable && region.label) named[region.kind]++;
+export function photoTile(photo: Photo | ThemePhoto, index: number, selection?: PhotoSelection) {
+  const id = html(photo.id);
+  const status = photoStatus(photo);
+  const date = photo.captured_at ? html(formatDate(photo.captured_at.slice(0, 10))) : 'Unknown date';
+  const description = [`photo ${index + 1}, ${date}`, status.description].filter(Boolean).join('. ');
+  const content = `${media(photo.id)}${status.badge ? `<span class="photo-status" aria-hidden="true">${status.badge}</span>` : ''}`;
+  const control = `data-photo-index="${index}"${'regions' in photo ? ' tabindex="-1"' : ''}`;
+  if (selection) {
+    return `<div class="photo-tile photo-choice">${content}
+      <input type="checkbox" ${control} data-photo-select="${id}" value="${id}" aria-label="Select ${description}"${selection.ids.has(photo.id) ? ' checked' : ''}${selection.disabled(photo.id) ? ' disabled' : ''}>
+      <span class="photo-checkbox" aria-hidden="true">${icon('check')}</span></div>`;
   }
-  const themes = photo.themes.filter(theme => theme.enabled).length;
+  return `<a class="photo-tile" href="${html(photoHref(photo.id))}" ${control} data-action="photo-open" data-id="${id}" aria-label="Open ${description}">${content}</a>`;
+}
+
+export function photoStatus(photo: Photo | ThemePhoto) {
+  if ('excluded' in photo && photo.excluded) return { badge: 'Excluded', description: 'Excluded' };
+  const { people, cats, themes } = 'regions' in photo ? photoCounts(photo) : photo;
   const counts = [
-    { glyph: 'person', count: named.person, label: named.person === 1 ? 'named person' : 'named people' },
-    { glyph: 'cat', count: named.cat, label: named.cat === 1 ? 'named cat' : 'named cats' },
+    { glyph: 'person', count: people, label: people === 1 ? 'named person' : 'named people' },
+    { glyph: 'cat', count: cats, label: cats === 1 ? 'named cat' : 'named cats' },
     { glyph: 'tag', count: themes, label: themes === 1 ? 'theme' : 'themes' },
   ].filter(item => item.count > 0);
   return {
     badge: counts.map(({ glyph, count }) => icon(glyph) + count).join(''),
     description: counts.map(({ count, label }) => `${count} ${label}`).join(', '),
+  };
+}
+
+function photoCounts(photo: Photo) {
+  const named = { person: 0, cat: 0 };
+  for (const region of photo.regions) {
+    if (region.labelable && region.label) named[region.kind]++;
+  }
+  return {
+    people: named.person,
+    cats: named.cat,
+    themes: photo.themes.filter(theme => theme.enabled).length,
   };
 }
 

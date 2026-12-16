@@ -4,7 +4,7 @@ use jiff::{ToSpan, civil::Date};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
-use super::{db_error, integer, rows};
+use super::{PHOTO_THEME_ROWS, db_error, integer, rows, subjects::MEMBERS};
 use crate::{calendar::RuleDates, selection::THEME_FLOOR};
 
 pub const CHANGED: &str = "This theme or its photos changed. Review it again before saving.";
@@ -47,11 +47,18 @@ pub(super) fn summaries(c: &Connection) -> rusqlite::Result<Vec<Value>> {
 
 pub fn detail(c: &Connection, id: i64) -> Result<Value, String> {
     let (name, description) = theme(c, id)?.ok_or(NOT_FOUND)?;
-    let photos = |section| members(c, id, &name, section);
+    let [confirmed, suggested, possible, rejected] = thumbnails(
+        c,
+        [
+            members(c, id, &name, "confirmed")?,
+            members(c, id, &name, "suggested")?,
+            members(c, id, &name, "possible")?,
+            members(c, id, &name, "rejected")?,
+        ],
+    )?;
     Ok(json!({
         "id":id, "name":name, "description":description,
-        "confirmed":photos("confirmed")?, "suggested":photos("suggested")?,
-        "possible":photos("possible")?, "rejected":photos("rejected")?
+        "confirmed":confirmed, "suggested":suggested, "possible":possible, "rejected":rejected
     }))
 }
 
@@ -103,6 +110,47 @@ pub(super) fn review(c: &Connection, input: &Value) -> Result<(), String> {
     }
     .map(|_| ())
     .map_err(db_error)
+}
+
+fn thumbnails(c: &Connection, sections: [Vec<String>; 4]) -> Result<[Vec<Value>; 4], String> {
+    // Keep the membership order, and aggregate only these photos. The engine's
+    // read transaction keeps the badges and membership on the same snapshot.
+    let sql = format!(
+        "{MEMBERS}, requested AS MATERIALIZED (
+            SELECT p.id,section.key AS section,photo.key AS position,
+                   coalesce(p.date_override,p.captured_at) AS captured_at
+            FROM json_each(?1) section, json_each(section.value) photo
+            JOIN photos p ON p.id=photo.value
+        ), named AS (
+            SELECT a.photo_id,count(*) FILTER (WHERE a.kind='person') AS people,
+                   count(*) FILTER (WHERE a.kind='cat') AS cats
+            FROM requested p CROSS JOIN appearances a ON a.photo_id=p.id
+            WHERE a.labelable AND a.label<>'' GROUP BY a.photo_id
+        ), effective_themes AS ({PHOTO_THEME_ROWS}), enabled AS (
+            SELECT photo_id,count(*) AS themes FROM effective_themes WHERE enabled GROUP BY photo_id
+        )
+        SELECT p.section,p.id,p.captured_at,coalesce(n.people,0),coalesce(n.cats,0),coalesce(e.themes,0)
+        FROM requested p LEFT JOIN named n ON n.photo_id=p.id LEFT JOIN enabled e ON e.photo_id=p.id
+        ORDER BY p.section,p.position"
+    );
+    let mut groups = [const { Vec::new() }; 4];
+    for (section, photo) in rows(
+        c,
+        &sql,
+        params![json!(sections).to_string(), THEME_FLOOR],
+        |row| {
+            Ok((
+                row.get::<_, u8>(0)?,
+                json!({
+                    "id":row.get::<_, String>(1)?, "captured_at":row.get::<_, Option<String>>(2)?,
+                    "people":row.get::<_, i64>(3)?, "cats":row.get::<_, i64>(4)?, "themes":row.get::<_, i64>(5)?
+                }),
+            ))
+        },
+    )? {
+        groups[usize::from(section)].push(photo);
+    }
+    Ok(groups)
 }
 
 fn theme(c: &Connection, id: i64) -> Result<Option<(String, String)>, String> {
@@ -230,13 +278,106 @@ mod tests {
         assert_eq!(
             detail(&c, 1)?,
             json!({
-                "id":1,"name":"Lights","description":"Lanterns","confirmed":["manual"],
-                "suggested":["score"],"possible":["weak"],"rejected":["veto"]
+                "id":1,"name":"Lights","description":"Lanterns",
+                "confirmed":[{"id":"manual","people":0,"cats":0,"themes":1,"captured_at":null}],
+                "suggested":[{"id":"score","people":0,"cats":0,"themes":1,"captured_at":null}],
+                "possible":[{"id":"weak","people":0,"cats":0,"themes":0,"captured_at":null}],
+                "rejected":[{"id":"veto","people":0,"cats":0,"themes":0,"captured_at":null}]
             })
         );
         assert_eq!(detail(&c, 3), Err(NOT_FOUND.into()));
         review(&c, &decision("confirmed", "reset", json!(["manual"])))?;
         assert_eq!(catalog::photo(&c, "manual")?["themes"], json!([]));
+        Ok(())
+    }
+
+    #[test]
+    fn thumbnail_badges_match_photos() -> TestResult {
+        let c = db(&json!(["mixed", "confirmed", "possible", "rejected"]))?;
+        c.execute_batch(
+            "INSERT INTO themes VALUES (3,'Automatic',''),(4,'Weak','');
+             INSERT INTO theme_scores VALUES ('mixed',1,.65),('mixed',2,.99),('mixed',3,.8),('mixed',4,.64),
+                 ('confirmed',1,.99),('confirmed',2,.8),('possible',1,.62),('rejected',1,.99),('rejected',3,.65);
+             INSERT INTO photo_themes VALUES ('mixed','oTHER',0),('mixed','Retired',1),
+                 ('confirmed','LIGHTS',1),('confirmed','OTHER',1),('rejected','lights',0);
+             UPDATE photos SET captured_at='2024-12-30T23:59:00-03:00' WHERE id='mixed';
+             UPDATE photos SET captured_at='2020-06-07T08:09:10+02:00',date_override='2025-01-03' WHERE id='confirmed';
+             INSERT INTO regions (id,photo_id,kind,x,y,w,h,model,embedding,suggested_name) VALUES
+                 ('face','mixed','person',0,0,.2,.2,'yunet23-sface21:v1',NULL,NULL),
+                 ('background-face','mixed','person',.8,.8,.01,.01,'yunet23-sface21:v1',NULL,NULL),
+                 ('body','mixed','person',.3,0,.4,.4,'yolox22-person:v1',NULL,NULL),
+                 ('background-body','mixed','person',.7,0,.1,.1,'yolox22-person:v1',NULL,NULL),
+                 ('drawn','mixed','cat',0,.3,.2,.2,'manual',NULL,NULL),
+                 ('unnamed','mixed','person',.4,.4,.2,.2,'manual',NULL,NULL),
+                 ('suggestion','mixed','cat',.4,.4,.2,.2,'yolox22-pet-small-9dd4c91:v1',X'00','Biscuit'),
+                 ('example1','confirmed','cat',0,0,.2,.2,'yolox22-pet-small-9dd4c91:v1',X'00',NULL),
+                 ('example2','possible','cat',0,0,.2,.2,'yolox22-pet-small-9dd4c91:v1',X'00',NULL);
+             INSERT INTO labels VALUES ('face','Rosa'),('background-face','Ana'),
+                 ('body','Rosa'),('background-body','Luis'),('drawn','Mittens'),('unnamed',''),
+                 ('example1','Biscuit'),('example2','Biscuit');",
+        )?;
+
+        let detail = detail(&c, 1)?;
+        let page = catalog::photos(&c, 0, None, None)?;
+        let photos = page["photos"].as_array().ok_or("Missing Photos page")?;
+        for (section, id, people, cats, themes, captured_at) in [
+            (
+                "suggested",
+                "mixed",
+                2,
+                1,
+                3,
+                Some("2024-12-30T23:59:00-03:00"),
+            ),
+            ("confirmed", "confirmed", 0, 1, 2, Some("2025-01-03")),
+            ("possible", "possible", 0, 1, 0, None),
+            ("rejected", "rejected", 0, 0, 1, None),
+        ] {
+            let photo = photos
+                .iter()
+                .find(|photo| photo["id"] == id)
+                .ok_or("Missing photo")?;
+            let regions = photo["regions"].as_array().ok_or("Missing regions")?;
+            if id == "mixed" {
+                assert!(
+                    regions
+                        .iter()
+                        .any(|region| region["suggested_name"] == "Biscuit")
+                );
+            }
+            // Apply Photos grid's badge rules to the full Photo response.
+            let named = |kind| {
+                regions
+                    .iter()
+                    .filter(|region| {
+                        region["kind"] == kind
+                            && region["labelable"] == true
+                            && region["label"]
+                                .as_str()
+                                .is_some_and(|label| !label.is_empty())
+                    })
+                    .count()
+            };
+            let enabled = photo["themes"]
+                .as_array()
+                .ok_or("Missing themes")?
+                .iter()
+                .filter(|theme| theme["enabled"] == true)
+                .count();
+            assert_eq!(
+                detail[section],
+                json!([{
+                    "id":id,"people":named("person"),"cats":named("cat"),"themes":enabled,
+                    "captured_at":photo["captured_at"]
+                }])
+            );
+            assert_eq!(
+                detail[section],
+                json!([{
+                    "id":id,"people":people,"cats":cats,"themes":themes,"captured_at":captured_at
+                }])
+            );
+        }
         Ok(())
     }
 
@@ -265,17 +406,18 @@ mod tests {
             stale[field] = value;
             assert_eq!(review(&c, &stale), Err(CHANGED.into()), "{stale}");
         }
-        assert_eq!(detail(&c, 1)?["suggested"], json!(["a"]));
+        assert_eq!(section_ids(&detail(&c, 1)?, "suggested"), ["a"]);
         review(&c, &confirm)?;
         assert_eq!(review(&c, &confirm), Err(CHANGED.into()));
         review(&c, &decision("confirmed", "reject", json!(["a"])))?;
         c.execute("UPDATE theme_scores SET score=.62 WHERE photo_id='a'", [])?;
         review(&c, &decision("rejected", "reset", json!(["a"])))?;
-        assert_eq!(detail(&c, 1)?["possible"], json!(["a"]));
-        assert_eq!(detail(&c, 1)?["rejected"], json!(["b"]));
-        assert_eq!(detail(&c, 2)?["confirmed"], json!(["a"]));
+        let lights = detail(&c, 1)?;
+        assert_eq!(section_ids(&lights, "possible"), ["a"]);
+        assert_eq!(section_ids(&lights, "rejected"), ["b"]);
+        assert_eq!(section_ids(&detail(&c, 2)?, "confirmed"), ["a"]);
         review(&c, &decision("rejected", "reset", json!(["b"])))?;
-        assert_eq!(detail(&c, 1)?["suggested"], json!(["b"]));
+        assert_eq!(section_ids(&detail(&c, 1)?, "suggested"), ["b"]);
         Ok(())
     }
 
@@ -291,16 +433,16 @@ mod tests {
                 VALUES ('Lights','annual','12-31','01-01','[]','[]','[\"Other\"]',1);",
         )?;
         assert_eq!(
-            detail(&c, 1)?["possible"],
-            json!(["a", "camera", "estimate", "manual"])
+            section_ids(&detail(&c, 1)?, "possible"),
+            ["a", "camera", "estimate", "manual"]
         );
         c.execute("UPDATE rules SET themes='[\"LIGHTS\"]'", [])?;
         let stale = decision("possible", "confirm", json!(["a", "weak"]));
         assert_eq!(review(&c, &stale), Err(CHANGED.into()));
         let detail = detail(&c, 1)?;
         assert_eq!(
-            detail["possible"],
-            json!(["camera", "manual", "a", "estimate"])
+            section_ids(&detail, "possible"),
+            ["camera", "manual", "a", "estimate"]
         );
         assert_eq!(summaries(&c)?[0]["cover_id"], Value::Null);
         assert_eq!(detail["suggested"], json!([]));
@@ -322,8 +464,19 @@ mod tests {
             assert!(review(&c, &decision("suggested", "reject", invalid)).is_err());
         }
         review(&c, &decision("suggested", "reject", json!(ids[..800])))?;
-        assert_eq!(detail(&c, 1)?["suggested"], json!(["800"]));
+        let detail = detail(&c, 1)?;
+        assert_eq!(section_ids(&detail, "suggested"), ["800"]);
+        assert_eq!(section_ids(&detail, "rejected").len(), 800);
         Ok(())
+    }
+
+    fn section_ids<'a>(detail: &'a Value, section: &str) -> Vec<&'a Value> {
+        detail[section]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|photo| &photo["id"])
+            .collect()
     }
 
     fn db(ids: &Value) -> rusqlite::Result<Connection> {

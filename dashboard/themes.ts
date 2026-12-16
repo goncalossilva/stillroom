@@ -15,9 +15,9 @@ import {
   required,
   value,
 } from './dom.js';
-import { PhotoSelection, selectionKey } from './grid.js';
+import { PhotoSelection, photoTile, selectionKey } from './grid.js';
 import { media } from './portraits.js';
-import { dialogHref, photoHref } from './routing.js';
+import { dialogHref } from './routing.js';
 
 const selectionLimit = 800;
 const sections = {
@@ -156,14 +156,11 @@ export function createThemes(save: Save) {
     const select = $('[data-action="theme-select"]', section);
     const matches = $('.theme-matches', section);
     const photos = theme[key];
+    const grid = (selection?: PhotoSelection) =>
+      `<div class="theme-photos">${photos.map((photo, i) => photoTile(photo, i, selection)).join('')}</div>`;
     select.hidden = !!checked;
     if (!checked) {
-      matches.innerHTML = `<div class="theme-photos">${theme[key]
-        .map(
-          (id, i) =>
-            `<a class="photo-tile" href="${html(photoHref(id))}" data-action="photo-open" aria-label="Open photo ${i + 1}">${media(id)}</a>`,
-        )
-        .join('')}</div>`;
+      matches.innerHTML = grid();
       select.onclick = () => {
         showPhotos(section, theme, key, new Set());
         $('[data-action="theme-all"]', matches).focus({ preventScroll: true });
@@ -171,8 +168,11 @@ export function createThemes(save: Save) {
       return;
     }
 
-    const selection = new PhotoSelection(photos, Math.min(photos.length, selectionLimit));
-    for (const id of photos) if (checked.has(id)) selection.ids.add(id);
+    const selection = new PhotoSelection(
+      photos.map(photo => photo.id),
+      Math.min(photos.length, selectionLimit),
+    );
+    for (const { id } of photos) if (checked.has(id)) selection.ids.add(id);
     matches.innerHTML = `<fieldset class="theme-selection" aria-labelledby="theme-${key}">
       <div class="photo-toolbar spread">
         <div class="spread"><span role="status" class="muted"></span><div class="actions">
@@ -180,14 +180,7 @@ export function createThemes(save: Save) {
           ${button('Cancel', 'theme-cancel', { id: key, plain: true })}
         </div></div>
         <div class="actions theme-decisions"></div>
-      </div>
-      <div class="theme-photos">${theme[key]
-        .map(
-          (id, i) => `<div class="photo-tile photo-choice">${media(id)}
-          <input type="checkbox" data-photo-select="${html(id)}" value="${html(id)}" aria-label="Select photo ${i + 1}"${checked.has(id) ? ' checked' : ''}>
-          <span class="photo-checkbox" aria-hidden="true">${icon('check')}</span></div>`,
-        )
-        .join('')}</div></fieldset>`;
+      </div>${grid(selection)}</fieldset>`;
     const picker = required('.theme-selection', HTMLFieldSetElement, matches);
     const cancel = () => {
       const top = $('.theme-photos', picker).getBoundingClientRect().top;
