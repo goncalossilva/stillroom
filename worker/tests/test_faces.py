@@ -36,13 +36,13 @@ class RealFaceRecoveryTest(unittest.TestCase):
         )
         with Image.open(FIXTURES / "astronaut.jpg") as image:
             self.portrait = image.copy()
-        (self.reference,) = self.analysis._faces(np.asarray(self.portrait))
+        (self.reference,) = self.analysis._faces(self.portrait)
 
     def test_smaller_pass_restores_a_close_up_without_repeating_the_other_face(self) -> None:
         # YuNet finds only the inset at 1280, but both faces at 640.
         photo = self.portrait.crop((144, 40, 304, 200)).resize((1280, 1280))
         photo.paste(self.portrait.resize((320, 320)))
-        small, large = sorted(self.analysis._faces(np.asarray(photo)), key=lambda r: r.box[2])
+        small, large = sorted(self.analysis._faces(photo), key=lambda r: r.box[2])
         self.assertLess(small.box[2], 0.1)
         self.assertGreater(large.box[2], 0.5)
         self.assert_matches_reference(large)
@@ -56,6 +56,27 @@ class RealFaceRecoveryTest(unittest.TestCase):
         body = Region("person", (0.0, 0.0, 0.6, 0.8), BODY_MODEL)
         (companion,) = self.analysis.missed_faces(photo, [loose, body])
         self.assert_matches_reference(companion)
+
+    def test_whole_photo_turns_find_both_sideways_faces(self) -> None:
+        # The upright passes see neither face at the smaller size and weak
+        # copies at the larger size. One shared body crop can't recover a pair.
+        for side in (180, 256, 512):
+            with self.subTest(side=side):
+                tile = self.portrait.resize((side, side))
+                photo = Image.new("RGB", (2 * side, side))
+                photo.paste(tile.transpose(Image.Transpose.ROTATE_270))
+                photo.paste(tile.transpose(Image.Transpose.ROTATE_90), (side, 0))
+                left, right = sorted(self.analysis._faces(photo), key=lambda r: r.box[0])
+                self.assert_matches_reference(left)
+                self.assert_matches_reference(right)
+                x, y, w, h = self.reference.box
+                for face, cx, cy in (
+                    (left, (1 - y - h / 2) / 2, x + w / 2),
+                    (right, (1 + y + h / 2) / 2, 1 - x - w / 2),
+                ):
+                    fx, fy, fw, fh = face.box
+                    self.assertAlmostEqual(fx + fw / 2, cx, delta=0.03)
+                    self.assertAlmostEqual(fy + fh / 2, cy, delta=0.03)
 
     def test_drawn_face_supplies_evidence_but_a_pair_in_one_drawing_is_ambiguous(self) -> None:
         drawing = Region("person", self.reference.box, "manual")
@@ -77,7 +98,7 @@ class RealFaceRecoveryTest(unittest.TestCase):
         dark = ImageEnhance.Brightness(self.portrait).enhance(0.07)
         for photo in (small, dark):
             with self.subTest(size=photo.size):
-                (weak,) = self.analysis._faces(np.asarray(photo))
+                (weak,) = self.analysis._faces(photo)
                 self.assertIsNone(weak.embedding)
                 (face,) = self.analysis.recover_faces(photo, [replace(weak, model=PERSON_MODEL)])
                 self.assert_matches_reference(face)
@@ -132,7 +153,7 @@ class RealFaceRecoveryTest(unittest.TestCase):
         photo = Image.new("RGB", (640, 480), "#303030")
         dim = ImageEnhance.Brightness(self.portrait.resize((128, 128))).enhance(0.12)
         photo.paste(dim, (1, 3))
-        self.assertEqual(self.analysis._faces(np.asarray(photo)), [])
+        self.assertEqual(self.analysis._faces(photo), [])
         (face,) = self.analysis.regions(photo)
         self.assert_matches_reference(face)
         self.assertLess(face.box[2] * photo.width, 30)  # Return the face, not the body box.

@@ -273,6 +273,10 @@ def _owns_face(person: Region, box: Box, others: list[Region]) -> bool:
     return True
 
 
+def _strong_face(face: Vector) -> bool:
+    return bool(face[-1] >= FACE_SCORE and min(face[2:4]) >= 40)
+
+
 def _usable_recovered_face(face: Vector, width: int, height: int) -> bool:
     # Upscaling helps YuNet place the landmarks; it does not add detail for SFace.
     if face[-1] < DETECTION_SCORE or min(face[2:4]) < 20:
@@ -330,7 +334,7 @@ class Analyzer:
         if cats_only:
             return cats
 
-        faces = self._faces(rgb)
+        faces = self._faces(image)
         people = list(faces)
         for box in self._bodies(rgb):
             # Prefer the aligned face region for naming; do not ask twice about one person.
@@ -564,11 +568,12 @@ class Analyzer:
         tensor = _imagenet_input(np.asarray(crop.resize((224, 224), Image.Resampling.BILINEAR)))
         return normalized(_float_tensor(self.pet.run(["embedding"], {"input": tensor})[0]))
 
-    def _faces(self, rgb: MatLike) -> list[Region]:
-        bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    def _faces(self, image: Image.Image) -> list[Region]:
+        bgr = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
         faces = self._face_pass(bgr, 1280, [])
         if max(bgr.shape[:2]) > SECOND_FACE_EDGE:
             faces.extend(self._face_pass(bgr, SECOND_FACE_EDGE, faces))
+        self._add_turned_faces(image, bgr, faces)
         return faces
 
     def _face_pass(self, bgr: MatLike, edge: int, known: list[Region]) -> list[Region]:
@@ -580,24 +585,78 @@ class Analyzer:
             box = bounded_box(x, y, w, h, width, height)
             if min(box[2:]) <= 0 or any(_already_detected(box, r) for r in known):
                 continue
-            if min(w, h) >= 40 and face[-1] >= FACE_SCORE:
+            if _strong_face(face):
                 result.append(Region("person", box, PERSON_MODEL, self._face_vector(bgr, face)))
             else:
                 result.append(Region("person", box, FACE_ONLY_MODEL))
         return result
+
+    def _add_turned_faces(self, image: Image.Image, bgr: MatLike, faces: list[Region]) -> None:
+        # A body crop can span several people, or there may be no crop to retry.
+        # YuNet can also see faces upside down, so compare both turns by score.
+        candidates = sorted(self._turned_detections(bgr), key=lambda hit: -hit[1][-1])
+        weak = []
+        for box, face in candidates:
+            overlaps = [i for i, r in enumerate(faces) if _already_detected(box, r)]
+            if not _strong_face(face):
+                if not overlaps and not any(_already_detected(box, r) for r in weak):
+                    weak.append(Region("person", box, FACE_ONLY_MODEL))
+                continue
+            if not overlaps:
+                faces.append(Region("person", box, PERSON_MODEL, self._face_vector(bgr, face)))
+            elif len(overlaps) == 1:
+                # Improve a weak upright hit without replacing an aligned face.
+                i = overlaps[0]
+                if faces[i].embedding is None and _same_face(box, faces[i].box):
+                    faces[i] = Region("person", box, PERSON_MODEL, self._face_vector(bgr, face))
+
+        # Don't turn a lone weak sideways hit into a naming prompt or let it
+        # suppress a real body. Require the usual close-up recovery to confirm it.
+        if weak:
+            start = len(faces)
+            recovered = self.recover_faces(image, faces + weak, skip=set(range(start)))
+            for hit in recovered[start:]:
+                if hit.embedding is not None and not any(
+                    _already_detected(hit.box, r) for r in faces
+                ):
+                    faces.append(hit)
+
+    def _turned_detections(self, bgr: MatLike) -> Iterator[tuple[Box, Vector]]:
+        height, width = bgr.shape[:2]
+        scale = min(1.0, SECOND_FACE_EDGE / max(width, height))
+        small = cv2.resize(bgr, (max(1, round(width * scale)), max(1, round(height * scale))))
+        for angle in (90, -90):
+            view = np.ascontiguousarray(np.rot90(small, angle // 90))
+            for face in self._detect_view(view, height, width):
+                if not _usable_recovered_face(face, height, width):
+                    continue
+                box = _recovery_box(face, angle, (0, 0, width, height), (width, height), None)
+                # Restore landmark pixel centers so SFace can use the full source
+                # without rotating the full raster. Keep the anatomical point order.
+                xs, ys = face[4:14:2].copy(), face[5:14:2].copy()
+                if angle == 90:
+                    face[4:14:2], face[5:14:2] = width - 1 - ys, xs
+                else:
+                    face[4:14:2], face[5:14:2] = ys, height - 1 - xs
+                yield box, face
 
     def _face_detections(
         self, bgr: MatLike, scale: float, interpolation: int = cv2.INTER_LINEAR
     ) -> Vector:
         height, width = bgr.shape[:2]
         size = (max(1, round(width * scale)), max(1, round(height * scale)))
-        self.yunet.setInputSize(size)
-        _, found = self.yunet.detect(cv2.resize(bgr, size, interpolation=interpolation))
+        return self._detect_view(cv2.resize(bgr, size, interpolation=interpolation), width, height)
+
+    def _detect_view(self, view: MatLike, width: int, height: int) -> Vector:
+        # Return boxes and landmarks in source pixels in the view's orientation.
+        h, w = view.shape[:2]
+        self.yunet.setInputSize((w, h))
+        _, found = self.yunet.detect(view)
         if found is None:
             return np.empty((0, 15), dtype=np.float32)
         faces = np.asarray(found, dtype=np.float32).reshape(-1, 15)
-        faces[:, 0:14:2] *= width / size[0]
-        faces[:, 1:14:2] *= height / size[1]
+        faces[:, 0:14:2] *= width / w
+        faces[:, 1:14:2] *= height / h
         return faces
 
     def _face_vector(self, bgr: MatLike, face: Vector) -> Vector:
