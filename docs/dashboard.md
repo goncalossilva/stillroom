@@ -2,6 +2,8 @@
 
 [Connect your first frame](../README.md#your-first-frame), then use the five dashboard views below. Cmd-click (Ctrl-click on Windows or Linux) a photo, subject, theme, frame name or calendar entry to open it in a new tab. To share a view, copy the browser address. Links open saved data, not unsaved edits or deletion prompts.
 
+In Photos, Subjects and Themes, press Tab to enter or leave a grid. Use the arrow keys to move between tiles, Home or End to reach either end of a row, and Page Up or Page Down to move a screen at a time.
+
 ## Frames
 
 If **Add frame** doesn’t find your Canvas, keep the frame awake and choose **Add by IP**. Enter its private IPv4 address and check the device and orientation before registering it.

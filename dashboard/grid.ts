@@ -166,6 +166,7 @@ export function bindReviewSelection(
   selection: PhotoSelection,
   cancel: () => void,
 ) {
+  const syncEntry = bindGalleryKeys($('.theme-photos, .appearance-grid', picker));
   const all = $('[data-review-all]', picker);
   const status = $('[role="status"]', picker);
   const decisions = picker.querySelectorAll<HTMLButtonElement>('.review-decisions button');
@@ -180,6 +181,7 @@ export function bindReviewSelection(
       box.checked = selection.ids.has(box.value);
       box.disabled = selection.disabled(box.value);
     }
+    syncEntry();
     for (const control of decisions) control.disabled = !count;
     // A capped range can disable its own endpoint. Keep keyboard control of the picker.
     if (picker.contains(focused) && focused?.matches(':disabled')) all.focus({ preventScroll: true });
@@ -486,7 +488,7 @@ export class PhotoGrid {
     const source = event.target instanceof HTMLElement ? event.target : undefined;
     if (!this.layout) return;
     const index = Number(source?.dataset['photoIndex'] ?? this.active);
-    const target = gridTarget(event, this.layout, index, this.inset());
+    const target = gridTarget(event, this.layout, index, window.innerHeight - this.inset());
     if (target != null) this.focus(target, true);
   }
 
@@ -495,16 +497,34 @@ export class PhotoGrid {
   }
 }
 
-// Subject and theme sections are fully mounted. Measure the actual grid so
-// square portraits and landscape photos share the same row and page keys.
-export function bindPhotoGridKeys(grid: HTMLElement) {
+// Mounted galleries have one Tab stop, like the virtual photo grid. Keep the
+// native links and checkboxes focusable by pointer, arrow keys and dialog return.
+export function bindGalleryKeys(grid: HTMLElement) {
+  const controls = [...grid.querySelectorAll<HTMLElement>('a, input')];
+  let entry: HTMLElement | undefined;
+  const activate = (control: HTMLElement | undefined) => {
+    if (entry === control) return;
+    if (entry) entry.tabIndex = -1;
+    entry = control;
+    if (entry) entry.tabIndex = 0;
+  };
+  const sync = () => {
+    if (!entry || entry.matches(':disabled')) activate(controls.find(item => !item.matches(':disabled')));
+  };
+  for (const control of controls) control.tabIndex = -1;
+  sync();
+  grid.addEventListener('focusin', event => {
+    if (event.target instanceof HTMLElement) activate(event.target);
+  });
   grid.onkeydown = event => {
     const source = event.target;
-    if (!(source instanceof HTMLElement) || source.dataset['photoIndex'] == null) return;
+    if (!(source instanceof HTMLElement)) return;
+    const index = controls.indexOf(source);
+    if (index < 0) return;
     const style = getComputedStyle(grid);
-    const toolbar = grid.closest('fieldset')?.querySelector('.photo-toolbar');
+    const toolbar = grid.parentElement?.querySelector('.photo-toolbar:not([hidden])');
     const layout = new PhotoLayout(
-      [{ date: null, count: grid.childElementCount }],
+      [{ date: null, count: controls.length }],
       style.gridTemplateColumns.split(' ').length,
       grid.getBoundingClientRect().width,
       parseFloat(style.rowGap),
@@ -512,15 +532,23 @@ export function bindPhotoGridKeys(grid: HTMLElement) {
       grid.firstElementChild?.getBoundingClientRect().height,
     );
     const inset = toolbar ? parseFloat(getComputedStyle(toolbar).top) + toolbar.clientHeight : 0;
-    const target = gridTarget(event, layout, Number(source.dataset['photoIndex']), inset);
-    if (target != null) find(`[data-photo-index="${target}"]`, grid)?.focus();
+    const height = grid.closest('.dialog-body')?.clientHeight ?? window.innerHeight - inset;
+    const target = gridTarget(event, layout, index, height);
+    if (target == null || target === index) return;
+    // At a selection limit, or when naming incompatible groups, a disabled
+    // choice must not cut off keyboard access to the rest of the row or grid.
+    const step = event.key === 'Home' ? 1 : event.key === 'End' ? -1 : target > index ? 1 : -1;
+    let next = target;
+    while (controls[next]?.matches(':disabled')) next += step;
+    controls[next]?.focus();
   };
+  return sync;
 }
 
-function gridTarget(event: KeyboardEvent, layout: PhotoLayout, index: number, inset: number) {
+function gridTarget(event: KeyboardEvent, layout: PhotoLayout, index: number, height: number) {
   const jump = event.ctrlKey || event.metaKey;
   const row = layout.row(layout.rowForPhoto(index));
-  const page = Math.max(layout.pitch, window.innerHeight - inset);
+  const page = Math.max(layout.pitch, height);
   const targets: Record<string, number> = {
     ArrowLeft: index - 1,
     ArrowRight: index + 1,

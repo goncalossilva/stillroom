@@ -41,7 +41,7 @@ import {
   value,
 } from './dom.js';
 import {
-  bindPhotoGridKeys,
+  bindGalleryKeys,
   bindReviewSelection,
   PhotoSelection,
   photoThumbnail,
@@ -178,6 +178,7 @@ export function createSubjects({
     </section>`
         : ''
     }${subjectGallery(groups)}`;
+    for (const grid of root.querySelectorAll<HTMLElement>('.subject-grid')) bindGalleryKeys(grid);
     const select = find('[data-action="subject-select"]', root);
     if (select instanceof HTMLButtonElement) {
       select.onclick = () =>
@@ -425,6 +426,7 @@ export function createSubjects({
     list.replaceWith(picker);
     const toolbar = $('.photo-toolbar', picker);
     const choicesGrid = $('.subject-grid', picker);
+    const syncEntry = bindGalleryKeys(choicesGrid);
     const boxes = picker.querySelectorAll('input');
     const options = unnamed.flatMap((group, i) => {
       const box = boxes[i];
@@ -448,6 +450,7 @@ export function createSubjects({
         ? `${choices.length} selected${photos.size > choices.length ? ` (${appearances(photos.size)})` : ''}`
         : 'Pick the same person or cat';
       assign.disabled = !choices.length;
+      syncEntry();
       return assign.disabled ? cancel : assign;
     };
     // A retry must not select new or changed members behind an unchanged cover.
@@ -607,10 +610,10 @@ export function createSubjects({
       <section class="members" data-section="members"><div class="section-head"><h2>${group.name ? 'Confirmed' : 'Appearances'}</h2>
         ${button(crops ? 'Show photos' : 'Show crops', 'subject-toggle', plain)}</div>${appearanceGrid(members, crops)}</section>`;
 
-    bindPhotoGridKeys($('.members .appearance-grid', root));
+    bindGalleryKeys($('.members .appearance-grid', root));
     const drawMembers = (selected?: ReadonlySet<string>) => {
       $('.members .appearance-grid', root).outerHTML = appearanceGrid(members, crops, selected);
-      bindPhotoGridKeys($('.members .appearance-grid', root));
+      bindGalleryKeys($('.members .appearance-grid', root));
     };
     const toggle = required('[data-action="subject-toggle"]', HTMLButtonElement, root);
     const split = members.length > 1 ? splitSubject(root, detail, toggle, drawMembers) : undefined;
@@ -658,7 +661,7 @@ export function createSubjects({
       select.hidden = !!previous;
       if (!previous) {
         content.innerHTML = grid();
-        bindPhotoGridKeys($('.appearance-grid', content));
+        bindGalleryKeys($('.appearance-grid', content));
         return;
       }
       const selection = new PhotoSelection(suggestions.map(item => item.id));
@@ -666,7 +669,6 @@ export function createSubjects({
       content.innerHTML = `<fieldset class="review-selection match-selection" aria-labelledby="suggested-matches-title">
         ${toolbar}${grid(selection.ids)}</fieldset>`;
       const picker = required('.match-selection', HTMLFieldSetElement, content);
-      bindPhotoGridKeys($('.appearance-grid', picker));
       // Editing a member photo or retrying a stale review can refresh this
       // section. Keep only the exact suggestions that were already reviewed.
       matchSelections.set(picker, detail => {
@@ -791,6 +793,7 @@ export function createSubjects({
       `<span class="merge-source" aria-hidden="true">${portraitImage(group.cover)}</span>
       <span class="merge-source-title" title="${html(title)}">${html(title)}</span>`;
     const picker = $('.merge-picker', modal);
+    for (const grid of picker.querySelectorAll<HTMLElement>('.subject-grid')) bindGalleryKeys(grid);
     if (linkedTarget) formError(picker, 'This match is no longer available.');
   }
 

@@ -15,7 +15,7 @@ import {
   required,
   value,
 } from './dom.js';
-import { bindPhotoGridKeys, bindReviewSelection, PhotoSelection, photoTile, reviewToolbar } from './grid.js';
+import { bindGalleryKeys, bindReviewSelection, PhotoSelection, photoTile, reviewToolbar } from './grid.js';
 import { media } from './portraits.js';
 import { dialogHref } from './routing.js';
 
@@ -51,6 +51,8 @@ export function createThemes(save: Save) {
     current = undefined;
     if (!id) {
       workspace.innerHTML = `${page('Themes')}<div class="theme-library">${gallery(themes)}</div>`;
+      const covers = find('.theme-covers', workspace);
+      if (covers) bindGalleryKeys(covers);
       return;
     }
     const theme = themes.find(item => String(item.id) === id);
@@ -171,7 +173,7 @@ export function createThemes(save: Save) {
     select.hidden = !!checked;
     if (!checked) {
       matches.innerHTML = grid();
-      bindPhotoGridKeys($('.theme-photos', matches));
+      bindGalleryKeys($('.theme-photos', matches));
       select.onclick = () => {
         showPhotos(section, theme, key, new Set());
         $('[data-action="theme-all"]', matches).focus({ preventScroll: true });
@@ -201,7 +203,6 @@ export function createThemes(save: Save) {
     matches.innerHTML = `<fieldset class="review-selection theme-selection" aria-labelledby="theme-${key}">
       ${reviewToolbar('theme', actions.join(''), key)}${grid(selection)}</fieldset>`;
     const picker = required('.theme-selection', HTMLFieldSetElement, matches);
-    bindPhotoGridKeys($('.theme-photos', picker));
     bindReviewSelection(picker, selection, () => {
       const top = $('.theme-photos', picker).getBoundingClientRect().top;
       showPhotos(section, theme, key);
