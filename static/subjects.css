@@ -50,7 +50,8 @@
 .matches:has(.match-selection) > .section-head { display: none; }
 .matches .help { margin-bottom: .8rem; }
 .match-selection .photo-choice > input { -webkit-tap-highlight-color: transparent; }
-.appearance-grid { gap: .8rem; }
+.appearance-grid { gap: .8rem; align-items: start; }
+.appearance-grid.crops .photo-caption { position: static; display: block; max-width: none; padding: .2rem 0 0; background: none; color: var(--muted); text-align: center; font-size: .75rem; }
 .appearance-grid:not(.crops) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .split-selection .photo-choice:has(:checked) { outline: 2px solid var(--ink); outline-offset: 2px; }
 .split-selection .photo-choice:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 3px; }

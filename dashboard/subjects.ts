@@ -1173,11 +1173,14 @@ function appearanceGrid(
           ? photoThumbnail(item, item.photo_id)
           : { content: portraitImage(item), description: item.excluded ? 'Excluded' : '' };
       const label = [`appearance ${index + 1}`, description].filter(Boolean).join(', ');
+      // Crops and split choices don't show the photo badges.
+      const caption =
+        item.excluded && (crops || selection) ? '<span class="photo-caption">Excluded</span>' : '';
       return selection
-        ? `<div class="appearance photo-tile photo-choice">${content}
+        ? `<div class="appearance photo-tile photo-choice">${content}${caption}
           <input type="checkbox" name="region" data-photo-index="${index}" value="${html(item.id)}" aria-label="Select ${label}"${selection.has(item.id) ? ' checked' : ''}>
           <span class="photo-checkbox" aria-hidden="true">${icon('check')}</span></div>`
-        : `<div class="appearance"><a class="photo-tile" href="${html(photoHref(item.photo_id))}" data-action="photo-open" data-id="${html(item.photo_id)}" data-region="${html(item.id)}" data-photo-index="${index}" aria-label="Open photo for ${label}">${content}</a></div>`;
+        : `<div class="appearance"><a class="photo-tile" href="${html(photoHref(item.photo_id))}" data-action="photo-open" data-id="${html(item.photo_id)}" data-region="${html(item.id)}" data-photo-index="${index}" aria-label="Open photo for ${label}">${content}${caption}</a></div>`;
     })
     .join('')}</div>`;
 }
