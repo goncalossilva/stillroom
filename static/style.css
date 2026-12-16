@@ -208,12 +208,14 @@ li:last-child { padding-bottom: 0; }
 .photo-upload { flex: 1; padding: .5rem; text-align: center; }
 .photo-drop-hint { display: none; }
 .is-drop-target .photo-upload { background: var(--wash); border-radius: 8px; outline: 1px dashed var(--accent); }
-.photo-upload-feedback { display: grid; gap: .45rem; margin-bottom: 1rem; text-align: start; }
+.photo-upload-feedback { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; margin-bottom: 1rem; text-align: start; }
 .photo-upload-feedback .spread { flex-wrap: wrap; gap: .1rem 1rem; font-variant-numeric: tabular-nums; }
 .photo-upload-feedback .muted { text-wrap: pretty; }
+.photo-upload-feedback .icon-button { grid-area: 2 / 2; width: 44px; min-height: 44px; margin-block: -.5rem; outline-offset: -4px; color: var(--muted); }
+.photo-upload-feedback details { grid-column: 1 / -1; margin-top: .3rem; }
 .photo-upload-feedback .is-error { color: var(--danger); }
 .photo-upload-feedback .spread > .is-error { flex-basis: 100%; }
-.photo-upload-feedback progress { width: 100%; }
+.photo-upload-feedback progress { grid-column: 1; width: 100%; }
 @media (forced-colors: none) {
   .photo-upload-feedback progress { appearance: none; height: .25rem; border: 0; border-radius: .125rem; overflow: hidden; background: var(--line); }
   .photo-upload-feedback progress::-webkit-progress-bar { background: transparent; }

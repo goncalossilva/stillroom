@@ -18,7 +18,9 @@ Select the frame’s name for its last contact, battery, firmware and [display h
 
 ## Photos
 
-Upload or drop JPEG, PNG, HEIC or HEIF files, up to 256 MiB and 64 megapixels each. Stillroom keeps one copy of each photo and starts [photo analysis](photo-analysis.md) automatically. Groups and suggestions appear when analysis finishes.
+Upload or drop JPEG, PNG, HEIC or HEIF files, up to 256 MiB and 64 megapixels each. Choose **×** beside the progress bar to cancel the upload. Photos already imported stay in the library.
+
+Stillroom keeps one copy of each photo and starts [photo analysis](photo-analysis.md) automatically. Groups and suggestions appear when analysis finishes.
 
 Photos are grouped by date, including [estimated dates](photo-analysis.md#where-photo-dates-come-from). **Unknown date** comes last. Choose **Hide dates** for one continuous grid in the same order, or **Show dates** to bring the groups back. Your browser remembers the choice.
 

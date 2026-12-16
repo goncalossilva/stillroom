@@ -145,9 +145,10 @@ export const getMatches = () => request('subject-matches', decodeMatches);
 export const discover = () => request('action', decodeCandidates, post({ op: 'discover' }));
 export const action = (command: Action) => request('action', confirmMutation, post(command));
 export const editSubject = (command: SubjectCommand) => request('subjects', confirmMutation, post(command));
-export const uploadPhoto = (file: File) =>
+export const uploadPhoto = (file: File, signal: AbortSignal) =>
   request('photos', decodeUpload, {
     method: 'POST',
+    signal,
     body: file,
     headers: {
       'Content-Type': 'application/octet-stream',

@@ -274,14 +274,16 @@ try {
     editSubject({ op: 'review', pairs: [] }),
   );
   const file = new File(['image'], 'São João.jpg', { lastModified: new Date(2007, 5, 23, 0, 30).valueOf() });
+  const { signal } = new AbortController();
   globalThis.fetch = (url, options) => {
     check(url === '/api/photos' && options?.body === file, 'Upload must be binary');
+    check(options?.signal === signal, 'Cancel must stop the active transfer');
     const headers = new Headers(options?.headers);
     check(headers.get('X-Photo-Name') === encodeURIComponent(file.name), 'Lost upload name');
     check(headers.get('X-Photo-Modified') === '2007-06-23', 'Modified day shifted out of local time');
     return Promise.resolve(Response.json({ status: 'duplicate', id }));
   };
-  check((await uploadPhoto(file)).status === 'duplicate', 'Duplicate upload counted as new');
+  check((await uploadPhoto(file, signal)).status === 'duplicate', 'Duplicate upload counted as new');
 } finally {
   globalThis.fetch = original;
 }

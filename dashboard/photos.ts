@@ -65,6 +65,7 @@ type Catalog = {
 };
 
 type UploadBatch = {
+  controller: AbortController;
   total: number;
   added: number;
   duplicates: number;
@@ -262,6 +263,9 @@ export function createPhotos({
     switch (event) {
       case 'photo-upload':
         if (canUploadPhotos()) fileInput.click();
+        return;
+      case 'photo-upload-cancel':
+        photoUpload?.controller.abort();
         return;
       case 'photo-group':
         groupByDate = !groupByDate;
@@ -612,6 +616,7 @@ export function createPhotos({
     const uploadFeedback = `<div class="photo-upload-feedback" hidden>
     <p id="photo-upload-status" class="spread" role="status"></p>
     <progress id="photo-upload-progress" aria-label="Photo upload progress" hidden></progress>
+    <button type="button" class="icon-button" data-action="photo-upload-cancel" aria-label="Cancel upload" title="Cancel upload" hidden>${icon('close')}</button>
     <details id="photo-upload-errors" hidden><summary>View failed files</summary><ul></ul></details>
   </div>`;
     return `<section id="photo-library" aria-label="Manage photos">
@@ -712,6 +717,7 @@ export function createPhotos({
   async function uploadPhotos(files: File[]): Promise<void> {
     if (!files.length || !canUploadPhotos()) return;
     const batch: UploadBatch = {
+      controller: new AbortController(),
       total: files.length,
       added: 0,
       duplicates: 0,
@@ -719,18 +725,20 @@ export function createPhotos({
       busy: true,
     };
     photoUpload = batch;
-    syncPhotoUpload();
+    const { signal } = batch.controller;
     for (const file of files) {
+      syncPhotoUpload();
       try {
-        const result = await uploadPhoto(file);
+        const result = await uploadPhoto(file, signal);
         if (result.status === 'added') batch.added++;
         else batch.duplicates++;
       } catch (error) {
+        if (signal.aborted) break;
         batch.failed.push({ name: file.name, error: asError(error).message });
       }
-      syncPhotoUpload();
     }
-    // Even an exact duplicate can improve a photo’s date and move it in the gallery.
+    syncPhotoUpload();
+    // An interrupted request may already have committed, and duplicates can improve dates.
     try {
       await updateWorkspace(reloadPhotoWorkspace, { wait: true });
     } catch (error) {
@@ -743,7 +751,8 @@ export function createPhotos({
   function syncPhotoUpload(): void {
     const feedback = find('.photo-upload-feedback', workspace);
     if (!feedback || !photoUpload) return;
-    const { busy, total, added, duplicates, failed, reloadError } = photoUpload;
+    const { controller, busy, total, added, duplicates, failed, reloadError } = photoUpload;
+    const canceled = controller.signal.aborted;
     const processed = added + duplicates + failed.length;
     for (const control of document.querySelectorAll(
       '[data-action="photo-upload"], [data-action="photo-select"]',
@@ -754,8 +763,13 @@ export function createPhotos({
     const progress = required('#photo-upload-progress', HTMLProgressElement, feedback);
     progress.max = total;
     progress.value = processed;
-    progress.hidden = !busy;
-    const status = busy ? `Uploading ${processed} of ${total}` : '';
+    progress.hidden = !busy || canceled;
+    const cancel = $('[data-action="photo-upload-cancel"]', feedback);
+    const uploading = !canceled && processed < total;
+    if (!uploading && document.activeElement === cancel)
+      $('[data-action="photo-upload"]').focus({ preventScroll: true });
+    cancel.hidden = !uploading;
+    const status = canceled ? 'Upload canceled' : busy ? `Uploading ${processed} of ${total}` : '';
     const counts = [
       added && `${added} added`,
       duplicates && `${duplicates} ${duplicates === 1 ? 'duplicate' : 'duplicates'}`,
