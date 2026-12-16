@@ -40,7 +40,11 @@ export function themesSkeleton(detail?: string) {
 export function createThemes(save: Save) {
   const expanded = new Map<number, Set<ThemeSection>>();
   let current: Promise<ThemeDetail> | undefined;
-  return { mount, openLinked, photoOrder: async (section: ThemeSection) => (await current)?.[section] };
+  return {
+    mount,
+    openLinked,
+    photoOrder: async (section: ThemeSection) => (await current)?.[section].map(photo => photo.id),
+  };
 
   async function mount(themes: Theme[], id?: string) {
     const previous = current;

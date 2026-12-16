@@ -42,7 +42,7 @@ import {
   value,
 } from './dom.js';
 import { PhotoGrid, PhotoSelection, photoPage, photoTile, selectionKey, type GridPosition } from './grid.js';
-import { createPhotoBrowser, type ThemePhotos } from './photo-browser.js';
+import { createPhotoBrowser, type SectionPhotos } from './photo-browser.js';
 import { exampleHint, media, nameInput, portraitImage, sameName, subjectUrl, thumbUrl } from './portraits.js';
 import { pageHash, photoDialogParams, photoHref, route } from './routing.js';
 
@@ -83,11 +83,11 @@ export function createPhotos({
   readState,
   state,
   save,
-  refreshThemes,
-  themePhotos,
+  refreshGallery,
+  sectionPhotos,
 }: {
-  refreshThemes: () => Promise<void>;
-  themePhotos: ThemePhotos;
+  refreshGallery: () => Promise<void>;
+  sectionPhotos: SectionPhotos;
   render: () => void;
   readState: () => Promise<void>;
   state: () => State;
@@ -117,7 +117,7 @@ export function createPhotos({
   let photoSelection: PhotoSelection | undefined;
   let photoUpload: UploadBatch | undefined;
   let deletingPhotos = false;
-  const browser = createPhotoBrowser(() => photoCatalog, openPhoto, loadPhotoPage, themePhotos);
+  const browser = createPhotoBrowser(() => photoCatalog, openPhoto, loadPhotoPage, sectionPhotos);
   const fileInput = required('#photo-files', HTMLInputElement);
   const regionLabels = new ResizeObserver(entries => {
     for (const { target } of entries) {
@@ -256,14 +256,12 @@ export function createPhotos({
     if (origin.section) {
       // A review can move the opener elsewhere, or remove the whole section.
       const tiles = [
-        ...workspace.querySelectorAll<HTMLAnchorElement>(
-          `.theme-review [data-section="${origin.section}"] a.photo-tile`,
-        ),
+        ...workspace.querySelectorAll<HTMLAnchorElement>(`[data-section="${origin.section}"] a.photo-tile`),
       ];
       const target =
-        tiles.find(tile => tile.dataset['id'] === origin.id) ??
+        tiles.find(tile => tile.dataset['id'] === origin.id && tile.dataset['region'] === origin.region) ??
         tiles[Math.min(origin.index, tiles.length - 1)] ??
-        find('[data-action="theme-edit"]', workspace);
+        find('.members a.photo-tile, [data-action="theme-edit"]', workspace);
       target?.focus({ preventScroll: true });
       return !!target;
     }
@@ -405,12 +403,9 @@ export function createPhotos({
       return;
     }
     const tileIndex = trigger?.dataset['photoIndex'];
-    if (tileIndex != null && route().main === 'themes') {
-      browser.start(
-        id,
-        Number(tileIndex),
-        trigger?.closest<HTMLElement>('[data-section]')?.dataset['section'],
-      );
+    const section = trigger?.closest<HTMLElement>('[data-section]')?.dataset['section'];
+    if (tileIndex != null && section) {
+      browser.start(id, Number(tileIndex), section, trigger?.dataset['region']);
     } else if (tileIndex != null && route().main === 'photos') {
       const index = Number(tileIndex);
       const offset = photoPage(index);
@@ -905,7 +900,11 @@ export function createPhotos({
         let reloadError = '';
         try {
           await reloadPhotoWorkspace();
-          if (route().main === 'themes') await refreshThemes();
+          if (
+            route().main === 'themes' ||
+            (route().main === 'subjects' && !deletingSubjectAnchor(confirmed > 0))
+          )
+            await refreshGallery();
         } catch (error) {
           if (route().main === 'photos') render();
           reloadError = `Could not reload the library: ${asError(error).message} Reload the page to try again.`;
@@ -922,18 +921,20 @@ export function createPhotos({
     });
   }
 
+  function deletingSubjectAnchor(deleted: boolean) {
+    return deleted && activePhoto?.regions.some(region => subjectUrl(region.id) === pageHash());
+  }
+
   function closeDeletion(deleted: boolean): void {
     if (deleted && activePhoto) browser.deleted(activePhoto.id);
-    if (route().main === 'subjects') {
-      // A subject URL identifies one appearance, which may have just been deleted.
-      if (deleted && activePhoto?.regions.some(region => subjectUrl(region.id) === pageHash())) {
-        const next = find(`.members [data-region]:not([data-id="${CSS.escape(activePhoto.id)}"])`, workspace);
-        const region = next?.dataset['region'];
-        closeDialogTo(region ? subjectUrl(region) : '#subjects');
-        return;
-      }
-      render();
-    } else if (route().main === 'frames') render();
+    // A subject URL identifies one appearance, which may have just been deleted.
+    if (activePhoto && deletingSubjectAnchor(deleted)) {
+      const next = find(`.members [data-region]:not([data-id="${CSS.escape(activePhoto.id)}"])`, workspace);
+      const region = next?.dataset['region'];
+      closeDialogTo(region ? subjectUrl(region) : '#subjects');
+      return;
+    }
+    if (route().main === 'frames') render();
     modal.close();
   }
 

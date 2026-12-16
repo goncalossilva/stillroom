@@ -38,6 +38,7 @@ Open a photo to see its filename. Browse with the arrow keys, **Previous** and *
 
 **Named** and **Unnamed** show people and cats with the most appearances first. Naming a group confirms all its appearances. Use **Split** first if someone doesn’t belong. Renaming a subject also updates calendar rules.
 
+- Open a portrait or photo to browse that section with **Previous** and **Next**, the arrow keys or a horizontal swipe. A photo with several appearances is shown only once.
 - **Suggested merges:** **Merge** groups appearances without naming them. **Separate** remembers that they’re different. **Skip** leaves the decision for later. With several pairs, choose **Review all** to save multiple decisions together. Unmarked pairs stay undecided.
 - **Manual merges:** When you choose **Merge** for an unnamed person, **Likely matches** can show up to three candidates. You can still pick someone else.
 - **Bulk naming:** Choose **Select** beside **Unnamed**, pick groups or single appearances of the same person or cat, then choose **Assign name**. Review all the portraits and enter a new name or choose an existing one. Each photo can appear only once in the selection.

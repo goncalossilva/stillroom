@@ -74,7 +74,7 @@ function openDashboard(initial: State) {
         return;
       }
       if (route().main === 'calendar' && command.op !== 'settings') calendar.refreshRules(before);
-      else if (route().main === 'themes') await refreshThemes();
+      else if (route().main === 'themes' || route().main === 'subjects') await refreshGallery();
       else render();
       if (modal.open && body?.isConnected) {
         const { photoId, themeFocus, focusAction } = options;
@@ -109,15 +109,18 @@ function openDashboard(initial: State) {
     },
   });
   const themes = createThemes(save);
+  const subjects = createSubjects({ render, openLinkedDialog, readState });
   const photos = createPhotos({
     state,
     save,
     render,
     readState,
-    refreshThemes,
-    themePhotos: themes.photoOrder,
+    refreshGallery,
+    sectionPhotos: section =>
+      section === 'members' || section === 'suggestions'
+        ? subjects.photoOrder(section)
+        : themes.photoOrder(section),
   });
-  const subjects = createSubjects({ render, openLinkedDialog, readState });
   const calendar = createCalendar({ state, save });
 
   bindPortraits();
@@ -217,9 +220,11 @@ function openDashboard(initial: State) {
     updateWakeAlerts();
   }
 
-  async function refreshThemes() {
+  async function refreshGallery() {
     const focused = document.activeElement;
-    await themes.mount(data.themes, route().themeId);
+    const { main, themeId } = route();
+    if (main === 'themes') await themes.mount(data.themes, themeId);
+    else if (main === 'subjects') await subjects.loadSubjects($('.subjects', workspace));
     restoreFocus(focused);
   }
 
@@ -381,7 +386,7 @@ function openDashboard(initial: State) {
           photos.schedule();
         }
         if (root && view) subjects.showSubjects(root, view);
-        if (library && main === 'themes') await refreshThemes();
+        if (library && main === 'themes') await refreshGallery();
         if (main === 'calendar') calendar.refreshRules(before);
         restoreFocus(focused);
       } catch (error) {

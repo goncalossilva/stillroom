@@ -1,23 +1,22 @@
 import { ApiError, getPhoto, getPhotoIds } from './api.js';
-import {
-  isRecord,
-  pageSize,
-  themeSections,
-  type Photo,
-  type ThemePhoto,
-  type ThemeSection,
-} from './contracts.js';
+import { isRecord, pageSize, themeSections, type Photo } from './contracts.js';
 import { isUpdating, modal } from './dialogs.js';
 import { $, icon, required } from './dom.js';
 import { photoNeighbor, photoPage } from './grid.js';
-import { route } from './routing.js';
+import { pageHash, route } from './routing.js';
 
-export type ThemePhotos = (section: ThemeSection) => Promise<readonly ThemePhoto[] | undefined>;
+const sections = [...themeSections, 'members', 'suggestions'] as const;
+type Section = (typeof sections)[number];
+export type SectionPhotos = (section: Section) => Promise<readonly string[] | undefined>;
 
 type CatalogView = { total: number; revision: number; pages: ReadonlyMap<number, readonly Photo[]> };
 type Page = { catalog: CatalogView; offset: number; photos: readonly Photo[] };
 type Tile = { id: string; index: number };
-type Position = Tile & { origin: Tile; revision: number | undefined; section: ThemeSection | undefined };
+type Position = Tile & {
+  origin: Tile & { region?: string };
+  revision: number | undefined;
+  section: Section | undefined;
+};
 type Direction = -1 | 1;
 
 const orderChanged = 'The gallery order changed. Close this photo and reopen it from the gallery.';
@@ -27,14 +26,13 @@ export function createPhotoBrowser(
   catalogView: () => CatalogView,
   open: (photo: Photo) => void,
   loadPage: (offset: number, signal: AbortSignal) => Promise<Page | undefined>,
-  themePhotos: ThemePhotos,
+  sectionPhotos: SectionPhotos,
 ) {
   let position: Position | undefined;
-  // Keep the most recent section snapshot for Back/Forward, even after a
-  // decision moved the open photo. Don't copy a whole gallery into history.
-  let order:
-    | { themeId: string; section: ThemeSection; revision: number; photos: readonly ThemePhoto[] }
-    | undefined;
+  // Keep recent section orders in memory, not in every history entry. Back
+  // can revisit a reviewed photo after another gallery has been opened.
+  const orders = new Map<string, readonly string[]>();
+  let order: readonly string[] | undefined;
   let fetched: Page | undefined;
   let request: AbortController | undefined;
   let view: ReturnType<typeof setupControls> | undefined;
@@ -51,14 +49,13 @@ export function createPhotoBrowser(
   });
 
   return {
-    start(id: string, index: number, key?: string) {
+    start(id: string, index: number, key?: string, region?: string) {
       stop();
-      const section = themeSections.find(section => section === key);
-      if (section) order = undefined;
+      const section = sections.find(section => section === key);
       position = {
         id,
         index,
-        origin: { id, index },
+        origin: { id, index, ...(region && { region }) },
         revision: catalogView().revision,
         section,
       };
@@ -78,7 +75,7 @@ export function createPhotoBrowser(
     },
     mount(photo: Photo, stage: HTMLElement, image: HTMLImageElement) {
       const { main } = route();
-      if (main !== 'photos' && main !== 'themes') return stop();
+      if (main !== 'photos' && main !== 'themes' && main !== 'subjects') return stop();
       const entry: unknown = history.state;
       if (position?.id !== photo.id) {
         stop();
@@ -94,15 +91,21 @@ export function createPhotoBrowser(
         )
           return;
         const revision = entry['galleryRevision'];
+        const section = sections.find(section => section === entry['gallerySection']);
+        if (section && isIndex(revision)) order = orders.get(orderKey(section, revision));
         position = {
           id: photo.id,
           index,
-          origin: { id: origin['id'], index: origin['index'] },
+          origin: {
+            id: origin['id'],
+            index: origin['index'],
+            ...(typeof origin['region'] === 'string' && { region: origin['region'] }),
+          },
           revision: isIndex(revision) ? revision : undefined,
-          section: themeSections.find(section => section === entry['gallerySection']),
+          section,
         };
       }
-      if ((main === 'themes') !== Boolean(position.section)) return stop();
+      if (position.section ? main === 'photos' : main !== 'photos') return stop();
       modal.classList.add('browsing-photos');
       request?.abort();
       request = undefined;
@@ -115,8 +118,12 @@ export function createPhotoBrowser(
     },
   };
 
+  function orderKey(section: Section, revision: number) {
+    return `${pageHash()}:${section}:${revision}`;
+  }
+
   function total() {
-    return position?.section ? (order?.photos.length ?? 0) : catalogView().total;
+    return position?.section ? (order?.length ?? 0) : catalogView().total;
   }
 
   function isIndex(value: unknown): value is number {
@@ -127,6 +134,7 @@ export function createPhotoBrowser(
     request?.abort();
     request = undefined;
     position = undefined;
+    order = undefined;
     fetched = undefined;
     view = undefined;
     modal.classList.remove('browsing-photos');
@@ -147,28 +155,26 @@ export function createPhotoBrowser(
       if (from.section) {
         // Review can move a photo to another section. Keep browsing the list
         // that opened the dialog rather than jumping into the new section.
-        const { themeId } = route();
-        if (!themeId) throw new Error(orderChanged);
-        if (
-          order?.themeId !== themeId ||
-          order.section !== from.section ||
-          order.revision !== from.revision ||
-          order.photos[from.index]?.id !== from.id
-        ) {
+        if (order?.[from.index] !== from.id) {
           order = undefined;
-          const photos = await themePhotos(from.section);
+          const ids = await sectionPhotos(from.section);
           if (!current()) return;
-          const index = photos?.findIndex(photo => photo.id === from.id) ?? -1;
-          if (!photos || index < 0) throw new Error(orderChanged);
+          const index = ids?.indexOf(from.id) ?? -1;
+          if (!ids || index < 0) throw new Error(orderChanged);
           from.index = index;
           from.revision = catalogView().revision;
-          order = { themeId, section: from.section, revision: from.revision, photos };
+          order = ids;
+          const key = orderKey(from.section, from.revision);
+          orders.delete(key);
+          orders.set(key, ids);
+          const oldest = orders.keys().next();
+          if (orders.size > 8 && !oldest.done) orders.delete(oldest.value);
         }
         if (!direction) return;
-        const neighbor = order.photos[from.index + direction];
+        const neighbor = order[from.index + direction];
         if (!neighbor) return;
-        loading(order.photos.length);
-        next = await getPhoto(neighbor.id, controller.signal);
+        loading(order.length);
+        next = await getPhoto(neighbor, controller.signal);
       } else {
         for (let attempt = 0; attempt < 2; attempt++) {
           const catalog = catalogView();

@@ -65,8 +65,15 @@ export function createSubjects({
   const subjectDialogs = new WeakMap<HTMLElement, (params: URLSearchParams) => boolean>();
   const splitRoutes = new WeakMap<HTMLElement, () => void>();
   let preferCrops: boolean | undefined;
+  let currentView: Promise<SubjectsView> | undefined;
 
-  return { loadSubjects, fetchSubjects, showSubjects, openLinkedSubject, syncSplitRoute };
+  return { loadSubjects, fetchSubjects, showSubjects, openLinkedSubject, syncSplitRoute, photoOrder };
+
+  async function photoOrder(section: 'members' | 'suggestions') {
+    const items = (await currentView)?.detail?.[section];
+    // Several appearances can open the same photo. Only visit it once.
+    return items && [...new Set(items.map(item => item.photo_id))];
+  }
 
   function syncSplitRoute() {
     const root = find('.subjects', workspace);
@@ -87,7 +94,8 @@ export function createSubjects({
       return true;
     });
     try {
-      const subjects = await fetchSubjects();
+      currentView = fetchSubjects();
+      const subjects = await currentView;
       if (!loading.isConnected) return;
       showSubjects(root, subjects);
     } catch (error) {
@@ -115,7 +123,9 @@ export function createSubjects({
     return { groups, group, detail };
   }
 
-  function showSubjects(root: HTMLElement, { groups, group, detail }: SubjectsView) {
+  function showSubjects(root: HTMLElement, view: SubjectsView) {
+    currentView = Promise.resolve(view);
+    const { groups, group, detail } = view;
     subjectDialogs.delete(root);
     splitRoutes.delete(root);
     if (!groups.length) {
@@ -562,13 +572,13 @@ export function createSubjects({
       </div>
       ${
         suggestions.length
-          ? `<section class="matches" aria-labelledby="suggested-matches-title"><div class="section-head"><h2 id="suggested-matches-title">Suggested matches (${suggestions.length})</h2><div class="actions">
+          ? `<section class="matches" data-section="suggestions" aria-labelledby="suggested-matches-title"><div class="section-head"><h2 id="suggested-matches-title">Suggested matches (${suggestions.length})</h2><div class="actions">
         ${button('Select all', 'match-all', plain)}${button('Reject', 'match-reject', { compact: true })}${button('Confirm', 'match-confirm', primary)}</div></div>
         <p class="help">Suggestions already count for your frames. Only confirmed names help identify more photos.</p>
         ${appearanceGrid(suggestions, true, 'matches')}</section>`
           : ''
       }
-      <section class="members"><div class="section-head"><h2>${group.name ? 'Confirmed' : 'Appearances'}</h2>
+      <section class="members" data-section="members"><div class="section-head"><h2>${group.name ? 'Confirmed' : 'Appearances'}</h2>
         ${button(crops ? 'Show photos' : 'Show crops', 'subject-toggle', plain)}</div>${appearanceGrid(members, crops)}</section>`;
 
     const drawMembers = (selected?: ReadonlySet<string>) => {
@@ -1028,7 +1038,7 @@ function appearanceGrid(items: Appearance[], crops: boolean, selection?: 'matche
         : '';
       return split
         ? `<div class="appearance photo-tile photo-choice">${photo}${checkbox}<span class="photo-checkbox" aria-hidden="true">${icon('check')}</span></div>`
-        : `<div class="appearance"><a class="photo-tile" href="${html(photoHref(item.photo_id))}" data-action="photo-open" data-id="${html(item.photo_id)}" data-region="${html(item.id)}" aria-label="Open photo for appearance ${index + 1}">${photo}</a>
+        : `<div class="appearance"><a class="photo-tile" href="${html(photoHref(item.photo_id))}" data-action="photo-open" data-id="${html(item.photo_id)}" data-region="${html(item.id)}" data-photo-index="${index}" aria-label="Open photo for appearance ${index + 1}">${photo}</a>
         ${checkbox}</div>`;
     })
     .join('')}</div>`;
