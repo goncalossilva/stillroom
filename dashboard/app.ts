@@ -77,19 +77,12 @@ function openDashboard(initial: State) {
       else if (route().main === 'themes' || route().main === 'subjects') await refreshGallery();
       else render();
       if (modal.open && body?.isConnected) {
-        const { photoId, themeFocus, focusAction } = options;
+        const { photoId } = options;
         if (options.close) modal.close();
         if (photoId != null) {
           try {
             const photo = itemById(data.photos, photoId) ?? (await getPhoto(photoId));
-            if (modal.open && body.isConnected) {
-              photos.openPhoto(photo, focusAction ? { focusAction } : {});
-              if (themeFocus) {
-                for (const input of modal.querySelectorAll('input')) {
-                  if (input.dataset['photoTheme'] === themeFocus) input.focus();
-                }
-              }
-            }
+            if (modal.open && body.isConnected) photos.openPhoto(photo, options);
           } catch (error) {
             if (modal.open && body.isConnected) modal.close();
             flash(`${success} Could not reload the photo: ${asError(error).message}`, true);

@@ -285,7 +285,8 @@ a.region-box:focus-visible { outline: 2px solid white; box-shadow: 0 0 0 6px var
 .photo-detail ol li:has(.actions) { flex-wrap: wrap; }
 .region-editor > .danger { justify-self: start; }
 .photo-themes li:first-child { border-top: 0; }
-.photo-themes li { flex-wrap: wrap; }
+.photo-themes li { flex-wrap: wrap; padding-block: .4rem; }
+.photo-themes .check { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .photo-themes .check label { display: grid; place-items: center; flex: none; width: 2rem; min-height: 42px; margin-inline-start: -.5rem; cursor: pointer; }
 .photo-themes .actions { margin-left: auto; }
 .background-regions summary { width: fit-content; padding-block: .6rem; }

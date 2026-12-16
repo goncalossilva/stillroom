@@ -55,7 +55,10 @@ export type Action =
       ids: string[];
     }
   | { op: 'exclude'; photo_id: string; excluded: boolean }
-  | { op: 'photo_theme'; photo_id: string; name: string; enabled: boolean }
+  | ({ op: 'photo_theme'; photo_id: string; name: string } & (
+      | { enabled: boolean }
+      | { enabled: null; previous: boolean }
+    ))
   | { op: 'label' | 'confirm' | 'reject'; region_id: string; name: string }
   | { op: 'unlabel'; region_id: string }
   | ({ op: 'region_add'; photo_id: string; kind: Kind; name: string } & Crop)
@@ -79,13 +82,15 @@ export type Action =
       times: string[] | null;
     };
 
+export type ThemeFocus = { name: string; checkbox?: boolean };
+
 export type Save = (
   command: Action,
   success: string,
   options?: {
     close?: boolean;
     photoId?: string;
-    themeFocus?: string;
+    themeFocus?: ThemeFocus;
     focusAction?: string;
   },
 ) => Promise<void>;

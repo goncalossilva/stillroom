@@ -29,7 +29,7 @@ Open a photo to see its filename. Browse with the arrow keys, **Previous** and *
 - **Estimated** appears in photo details, not on the grid. Choose **Edit date** to correct any photo or date an undated one. **Reset to original** removes your correction.
 - Select a numbered box to label a person or cat. Select a name below the photo to open the subject, or **Edit** to change the label. Tap outside the boxes or use the eye button to hide or show them.
 - If Stillroom missed someone, choose **Draw a region** and box one face or one cat. To delete a drawn box, open its label and choose **Remove region**.
-- Under **Themes**, select a theme’s name to open it. **Confirm** or **Reject** a suggestion, or use the checkbox to change whether the photo belongs to that theme.
+- Under **Themes**, select a theme’s name to open it. **Confirm** or **Reject** a suggestion, or use the checkbox to change whether the photo belongs to that theme. Choose **Use automatic matching** next to a **Confirmed** or **Rejected** theme to undo your decision, even on a photo excluded from frames.
 - **Exclude from frames** takes a photo out of rotation without losing your reviews.
 - **Delete photo** removes Stillroom’s copies, labels and scores after confirmation. It doesn’t erase delivery history or copies sent to a frame’s gallery.
 - To delete several photos, choose **Select**, pick the photos, then choose **Delete**. Shift-click to select a range, or use **Select all** (Cmd+A or Ctrl+A) for the whole library. **Clear** unchecks all photos. **Cancel** or Escape leaves selection without deleting anything.

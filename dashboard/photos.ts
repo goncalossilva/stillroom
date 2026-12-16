@@ -1,4 +1,13 @@
-import { action, ApiError, getPhoto, getPhotoIds, getPhotos, uploadPhoto, type Save } from './api.js';
+import {
+  action,
+  ApiError,
+  getPhoto,
+  getPhotoIds,
+  getPhotos,
+  uploadPhoto,
+  type Save,
+  type ThemeFocus,
+} from './api.js';
 import {
   kind,
   normalizedRegion,
@@ -74,7 +83,7 @@ type UploadBatch = {
   reloadError?: string;
 };
 
-type OpenPhotoOptions = { focusAction?: string; backgroundId?: string };
+type OpenPhotoOptions = { focusAction?: string; themeFocus?: ThemeFocus; backgroundId?: string };
 type Box = [number, number, number, number];
 type Point = [number, number];
 
@@ -335,20 +344,30 @@ export function createPhotos({
         }
         return;
       case 'theme-confirm':
-      case 'theme-reject': {
-        const photoId = find('.photo-detail', modal)?.dataset['photo'];
+      case 'theme-reject':
+      case 'theme-reset': {
+        if (!modal.open || !activePhoto || id == null) return;
+        const { id: photoId, themes } = activePhoto;
         const confirm = event === 'theme-confirm';
-        if (photoId && id != null)
-          void run(
-            control,
-            () =>
-              save(
-                { op: 'photo_theme', photo_id: photoId, name: id, enabled: confirm },
-                confirm ? 'Theme confirmed.' : 'Theme rejected.',
-                { photoId },
-              ),
-            photoError,
-          );
+        const reset = event === 'theme-reset';
+        const previous = reset ? themes.find(item => item.name === id && item.manual)?.enabled : undefined;
+        if (reset && previous == null) return;
+        formError($('.photo-detail', modal));
+        void run(
+          control,
+          () =>
+            save(
+              {
+                op: 'photo_theme',
+                photo_id: photoId,
+                name: id,
+                ...(previous == null ? { enabled: confirm } : { enabled: null, previous }),
+              },
+              reset ? 'Using automatic matching.' : confirm ? 'Theme confirmed.' : 'Theme rejected.',
+              { photoId, themeFocus: { name: id } },
+            ),
+          photoError,
+        );
         return;
       }
       case 'region-unlabel': {
@@ -457,7 +476,7 @@ export function createPhotos({
     }
   }
 
-  function openPhoto(photo: Photo, { focusAction, backgroundId }: OpenPhotoOptions = {}): void {
+  function openPhoto(photo: Photo, { focusAction, themeFocus, backgroundId }: OpenPhotoOptions = {}): void {
     linkDialog(photoDialogParams(photo.id, backgroundId));
     const regions = photo.regions.filter(region => region.labelable);
     const background = photo.regions.filter(region => !region.labelable);
@@ -471,11 +490,13 @@ export function createPhotos({
       (samePhoto && find('.background-regions[open]', modal));
     const boxesHidden = returning?.boxesHidden ?? (samePhoto && find('.region-board.boxes-hidden', modal));
     const previousThemes = samePhoto ? modal.querySelector<HTMLDetailsElement>('.photo-themes') : null;
+    const themeTop = samePhoto && themeFocus != null ? modal.scrollTop : undefined;
+    const { themes } = state();
+    const assignments = new Map(photo.themes.map(assignment => [assignment.name, assignment]));
     const themesOpen =
-      returning?.themesOpen ?? previousThemes?.open ?? photo.themes.some(theme => theme.enabled);
+      returning?.themesOpen ?? previousThemes?.open ?? themes.some(theme => assignments.has(theme.name));
     if (dateEditor?.photoId !== photo.id || focusAction === 'photo-date-edit') dateEditor = undefined;
     activePhoto = photo;
-    const { themes } = state();
     dialog(
       photo.filename || 'Photo details',
       `<div class="stack photo-detail" data-photo="${html(photo.id)}">
@@ -499,16 +520,7 @@ export function createPhotos({
     <summary class="section-summary"><h3>Themes</h3>${icon('chevron')}</summary>
     ${
       themes.length
-        ? `<ul class="item-list">${themes
-            .map(theme => {
-              const assignment = photo.themes.find(item => item.name === theme.name);
-              const suggested = assignment?.enabled && !assignment.manual;
-              const name = html(theme.name);
-              return `<li><div class="check"><label><input type="checkbox" data-photo-theme="${name}" aria-label="Include in ${name}"${assignment?.enabled ? ' checked' : ''}></label>
-                <div><a class="subject-link" href="#themes/${theme.id}">${name}</a>${suggested ? ` ${badge('Suggested')}` : ''}</div></div>
-                ${suggested ? `<div class="actions">${button('Confirm', 'theme-confirm', { compact: true, primary: true, id: theme.name })}${button('Reject', 'theme-reject', { plain: true, id: theme.name })}</div>` : ''}</li>`;
-            })
-            .join('')}</ul>`
+        ? `<ul class="item-list">${themes.map(theme => renderPhotoTheme(theme, assignments.get(theme.name))).join('')}</ul>`
         : '<p class="help">No themes yet. Create one in Themes.</p>'
     }</details>
     ${formErrorMarkup()}</div>`,
@@ -543,6 +555,20 @@ export function createPhotos({
       const trigger = find(returning.selector, modal) ?? $('[data-action="region-draw"]', modal);
       trigger.focus({ preventScroll: true });
       modal.scrollTop = returning.top;
+    } else if (themeTop != null && themeFocus != null) {
+      const check = find(`.photo-themes[open] [data-photo-theme="${CSS.escape(themeFocus.name)}"]`, modal);
+      // A decision replaces its button. Focus the row so the arrow keys can
+      // still browse photos, but leave direct checkbox edits on the checkbox.
+      const target =
+        (themeFocus.checkbox ? check : check?.closest('li')) ?? $('.photo-themes summary', modal);
+      target.focus({ preventScroll: true });
+      modal.scrollTop = themeTop;
+      // A wrapped action may have been visible below the sticky heading.
+      const bounds = target.getBoundingClientRect();
+      const top = $('.dialog-head', modal).getBoundingClientRect().bottom + 6;
+      const bottom = modal.getBoundingClientRect().bottom - 6;
+      if (bounds.top < top) modal.scrollTop += bounds.top - top;
+      else if (bounds.bottom > bottom) modal.scrollTop += bounds.bottom - bottom;
     } else if (focusAction) find(`[data-action="${CSS.escape(focusAction)}"]`, modal)?.focus();
     for (const checkbox of modal.querySelectorAll('input[data-photo-theme]')) {
       if (!(checkbox instanceof HTMLInputElement)) continue;
@@ -556,7 +582,7 @@ export function createPhotos({
             save(
               { op: 'photo_theme', photo_id: photo.id, name, enabled: checkbox.checked },
               'Photo themes updated.',
-              { photoId: photo.id, themeFocus: name },
+              { photoId: photo.id, themeFocus: { name, checkbox: true } },
             ),
           error => {
             checkbox.checked = !checkbox.checked;
@@ -1050,6 +1076,27 @@ export function createPhotos({
       );
     });
   }
+}
+
+function renderPhotoTheme(theme: State['themes'][number], assignment?: Photo['themes'][number]): string {
+  const name = html(theme.name);
+  const manual = assignment?.manual === true;
+  const suggested = assignment?.enabled && !manual;
+  const status = manual ? (assignment.enabled ? 'Confirmed' : 'Rejected') : suggested ? 'Suggested' : '';
+  const statusId = `photo-theme-status-${theme.id}`;
+  const actions = manual
+    ? button('Use automatic matching', 'theme-reset', {
+        plain: true,
+        id: theme.name,
+        extra: `aria-label="Use automatic matching for ${name}"`,
+      })
+    : suggested
+      ? button('Confirm', 'theme-confirm', { compact: true, primary: true, id: theme.name }) +
+        button('Reject', 'theme-reject', { plain: true, id: theme.name })
+      : '';
+  return `<li tabindex="-1"><div class="check"><label><input type="checkbox" data-photo-theme="${name}" aria-label="Include in ${name}"${status ? ` aria-describedby="${statusId}"` : ''}${assignment?.enabled ? ' checked' : ''}></label>
+    <div><a class="subject-link" href="#themes/${theme.id}">${name}</a>${status ? ` <span id="${statusId}">${badge(status)}</span>` : ''}</div></div>
+    ${actions ? `<div class="actions">${actions}</div>` : ''}</li>`;
 }
 
 function photoSummary(photo: Photo): string {

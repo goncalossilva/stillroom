@@ -517,7 +517,6 @@ fn exclude(c: &Connection, input: &Value) -> Result<(), String> {
 fn set_photo_theme(c: &Connection, input: &Value) -> Result<(), String> {
     let id = text(input, "photo_id", ID_LIMIT)?;
     let name = text(input, "name", NAME_LIMIT)?;
-    let enabled = boolean(input, "enabled")?;
     if !exists(
         c,
         "SELECT EXISTS(SELECT 1 FROM photos WHERE id = ?1 AND available)",
@@ -525,6 +524,23 @@ fn set_photo_theme(c: &Connection, input: &Value) -> Result<(), String> {
     )? {
         return Err(PHOTO_NOT_FOUND.into());
     }
+    if input.get("enabled") == Some(&Value::Null) {
+        let previous = boolean(input, "previous")?;
+        // Unlike bulk theme review, Photos can reset an override on an excluded photo.
+        let deleted = c
+            .execute(
+                "DELETE FROM photo_themes WHERE photo_id=?1 AND name=?2 AND enabled=?3",
+                params![id, name, previous],
+            )
+            .map_err(db_error)?;
+        if deleted == 0 {
+            return Err(
+                "This photo’s theme decision changed. Reopen the photo to review it.".into(),
+            );
+        }
+        return Ok(());
+    }
+    let enabled = boolean(input, "enabled")?;
     c.execute(
         "INSERT INTO photo_themes (photo_id, name, enabled) VALUES (?1, ?2, ?3)
          ON CONFLICT (photo_id, name) DO UPDATE SET enabled = excluded.enabled",
@@ -1700,6 +1716,61 @@ mod tests {
                 {"name":"São João at home", "enabled":false, "manual":true}
             ])
         );
+        Ok(())
+    }
+
+    #[test]
+    fn resets_manual_theme_decisions_on_excluded_photos() -> TestResult {
+        let c = db()?;
+        insert_photo(&c, "party", true)?;
+        c.execute_batch(
+            "UPDATE photos SET excluded=1 WHERE id='party';
+             INSERT INTO theme_scores SELECT 'party',id,.99 FROM themes WHERE name='Easter';
+             INSERT INTO photo_themes VALUES ('party','easter',0),('party','Christmas',1);",
+        )?;
+        let reset = |name, previous| json!({"op":"photo_theme", "photo_id":"party", "name":name, "enabled":null, "previous":previous});
+        let before = library(&c, 0)?;
+        assert_eq!(
+            before["photos"][0]["themes"],
+            json!([
+                {"name":"Christmas", "enabled":true, "manual":true},
+                {"name":"Easter", "enabled":false, "manual":true}
+            ])
+        );
+        let invalid = json!({"op":"photo_theme", "photo_id":"party", "name":"Easter"});
+        let missing_previous =
+            json!({"op":"photo_theme", "photo_id":"party", "name":"Easter", "enabled":null});
+        for command in [
+            invalid,
+            missing_previous,
+            reset("Easter", true),
+            reset("Halloween", false),
+        ] {
+            assert!(mutate(&c, &command).is_err());
+            assert_eq!(library(&c, 0)?, before);
+        }
+        mutate(&c, &reset("Easter", false))?;
+        mutate(&c, &reset("Christmas", true))?;
+        let after = library(&c, 0)?;
+        assert_ne!(after["library_revision"], before["library_revision"]);
+        assert_eq!(after["photos"][0]["excluded"], true);
+        assert_eq!(
+            after["photos"][0]["themes"],
+            json!([{"name":"Easter", "enabled":true, "manual":false}])
+        );
+        assert!(mutate(&c, &reset("Easter", false)).is_err());
+        assert_eq!(library(&c, 0)?, after);
+
+        c.execute_batch(
+            "INSERT INTO photo_themes VALUES ('party','Easter',1);
+             UPDATE photos SET available=0 WHERE id='party';",
+        )?;
+        assert_eq!(
+            mutate(&c, &reset("Easter", true)),
+            Err(PHOTO_NOT_FOUND.into())
+        );
+        c.execute("UPDATE photos SET available=1 WHERE id='party'", [])?;
+        assert_eq!(photo(&c, "party")?["themes"][0]["manual"], true);
         Ok(())
     }
 
