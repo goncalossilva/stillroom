@@ -619,11 +619,7 @@ function photoSurface(
   link?: PhotoLink,
 ) {
   if (!link) return `<${tag} class="${classes}" style="${style}">${content}</${tag}>`;
-  const hint =
-    tag === 'div'
-      ? `<span class="frame-photo-label" aria-hidden="true">Photo details${icon('chevron')}</span>`
-      : '';
-  return `<a class="${classes} frame-photo" style="${style}" href="${html(link.href)}" aria-label="${html(link.label)}" data-photo-source="${html(link.source)}">${content}${hint}</a>`;
+  return `<a class="${classes} frame-photo" style="${style}" href="${html(link.href)}" aria-label="${html(link.label)}" data-photo-source="${html(link.source)}">${content}</a>`;
 }
 
 function frameHelp(frame: Frame, kind: string, symbol: string, label: string, description?: string) {
