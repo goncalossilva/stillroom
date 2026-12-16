@@ -248,7 +248,7 @@ async fn upload(headers: HeaderMap, body: Body) -> laravel::Result<Response> {
         let Ok(chunk) = chunk else {
             return Ok(failure(
                 StatusCode::PAYLOAD_TOO_LARGE,
-                "Could not read upload (256 MiB maximum)",
+                "Couldn’t read file (256 MiB max).",
             ));
         };
         file.write_all(&chunk).await?;
@@ -269,7 +269,7 @@ async fn upload(headers: HeaderMap, body: Body) -> laravel::Result<Response> {
     if output.status.code() == Some(2) {
         return Ok(failure(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "Use a valid JPEG, PNG or HEIC/HEIF image up to 64 megapixels.",
+            "Use JPEG, PNG, HEIC or HEIF up to 64 MP.",
         ));
     }
     if !output.status.success() {
