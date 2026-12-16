@@ -50,7 +50,8 @@ Stillroom won’t ask you to name a person without a detected face. Body-only de
 Open a starter theme or choose **Add theme** and describe what you’d see in the photo. **Edit theme** lets you change its name or description. Stillroom checks your photos automatically when the description changes.
 
 - **Suggested matches** and **Confirmed** photos both count for your frames. **More possible matches** don’t count unless you confirm them.
-- Open a photo for a closer look. To review several photos, choose **Select** beside a section heading. Tap photos, Shift-click a range, or use **Select all** (Cmd+A or Ctrl+A) for up to 800 photos at a time. Confirm or reject your selection, or choose **Cancel** to return to browsing without changes.
+- Open a photo and browse that section with **Previous** and **Next**, the arrow keys or a horizontal swipe. Reviewing a match won’t change the order while the photo is open.
+- To review several photos, choose **Select** beside a section heading. Tap photos, Shift-click a range, or use **Select all** (Cmd+A or Ctrl+A) for up to 800 photos at a time. Confirm or reject your selection, or choose **Cancel** to return to browsing without changes.
 - To undo a decision, select photos under **Confirmed** or **Rejected** and choose **Use automatic matching**. Rejected photos stay in your library.
 
 ## Calendar

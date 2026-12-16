@@ -1,13 +1,23 @@
-import { getPhotoIds } from './api.js';
-import { isRecord, pageSize, type Photo } from './contracts.js';
+import { ApiError, getPhoto, getPhotoIds } from './api.js';
+import {
+  isRecord,
+  pageSize,
+  themeSections,
+  type Photo,
+  type ThemePhoto,
+  type ThemeSection,
+} from './contracts.js';
 import { isUpdating, modal } from './dialogs.js';
 import { $, icon, required } from './dom.js';
 import { photoNeighbor, photoPage } from './grid.js';
+import { route } from './routing.js';
+
+export type ThemePhotos = (section: ThemeSection) => Promise<readonly ThemePhoto[] | undefined>;
 
 type CatalogView = { total: number; revision: number; pages: ReadonlyMap<number, readonly Photo[]> };
 type Page = { catalog: CatalogView; offset: number; photos: readonly Photo[] };
 type Tile = { id: string; index: number };
-type Position = Tile & { origin: Tile; revision: number | undefined };
+type Position = Tile & { origin: Tile; revision: number | undefined; section: ThemeSection | undefined };
 type Direction = -1 | 1;
 
 const orderChanged = 'The gallery order changed. Close this photo and reopen it from the gallery.';
@@ -17,8 +27,14 @@ export function createPhotoBrowser(
   catalogView: () => CatalogView,
   open: (photo: Photo) => void,
   loadPage: (offset: number, signal: AbortSignal) => Promise<Page | undefined>,
+  themePhotos: ThemePhotos,
 ) {
   let position: Position | undefined;
+  // Keep the most recent section snapshot for Back/Forward, even after a
+  // decision moved the open photo. Don't copy a whole gallery into history.
+  let order:
+    | { themeId: string; section: ThemeSection; revision: number; photos: readonly ThemePhoto[] }
+    | undefined;
   let fetched: Page | undefined;
   let request: AbortController | undefined;
   let view: ReturnType<typeof setupControls> | undefined;
@@ -35,24 +51,34 @@ export function createPhotoBrowser(
   });
 
   return {
-    start(id: string, index: number) {
+    start(id: string, index: number, key?: string) {
       stop();
-      position = { id, index, origin: { id, index }, revision: catalogView().revision };
+      const section = themeSections.find(section => section === key);
+      if (section) order = undefined;
+      position = {
+        id,
+        index,
+        origin: { id, index },
+        revision: catalogView().revision,
+        section,
+      };
     },
     stop,
     get origin() {
-      return position?.origin;
+      return position && { ...position.origin, section: position.section };
     },
     setEditingDate(editing: boolean) {
       if (!view || !position || !mounted(view)) return;
       view.editingDate = editing;
-      view.sync(position.index, catalogView().total, editing || Boolean(request));
+      view.sync(position.index, total(), editing || Boolean(request));
     },
     deleted(id: string) {
       // The grid may still be loading the opening tile after deleting a neighbor.
       if (position?.id === id && position.index < position.origin.index) position.origin.index--;
     },
     mount(photo: Photo, stage: HTMLElement, image: HTMLImageElement) {
+      const { main } = route();
+      if (main !== 'photos' && main !== 'themes') return stop();
       const entry: unknown = history.state;
       if (position?.id !== photo.id) {
         stop();
@@ -73,8 +99,10 @@ export function createPhotoBrowser(
           index,
           origin: { id: origin['id'], index: origin['index'] },
           revision: isIndex(revision) ? revision : undefined,
+          section: themeSections.find(section => section === entry['gallerySection']),
         };
       }
+      if ((main === 'themes') !== Boolean(position.section)) return stop();
       modal.classList.add('browsing-photos');
       request?.abort();
       request = undefined;
@@ -86,6 +114,10 @@ export function createPhotoBrowser(
       bindSwipe(stage, image, direction => void step(controls, direction));
     },
   };
+
+  function total() {
+    return position?.section ? (order?.photos.length ?? 0) : catalogView().total;
+  }
 
   function isIndex(value: unknown): value is number {
     return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
@@ -112,42 +144,70 @@ export function createPhotoBrowser(
     let next: Photo | undefined;
     let failure = '';
     try {
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const catalog = catalogView();
-        if (from.revision !== catalog.revision) {
-          let index = cachedIndex(catalog, from.id);
-          if (index == null) {
-            loading(catalog.total);
-            const ids = await getPhotoIds();
-            if (!current()) return;
-            if (catalog !== catalogView()) continue;
-            index = ids.indexOf(from.id);
-            if (ids.length !== catalog.total || index < 0) throw new Error(orderChanged);
-          }
-          from.index = index;
-          from.revision = catalog.revision;
-        }
-        if (!direction || from.index + direction < 0 || from.index + direction >= catalog.total) return;
-        if (fetched?.catalog === catalog)
-          next = photoNeighbor(fetched.photos, fetched.offset, from, direction);
-        const offset = photoPage(from.index);
-        next ??= photoNeighbor(catalog.pages.get(offset), offset, from, direction);
-        if (!next) {
-          loading(catalog.total);
-          // Overlap the current photo when paging in either direction.
-          const start = direction === 1 ? from.index : Math.max(0, from.index - pageSize + 1);
-          const page = await loadPage(start, controller.signal);
+      if (from.section) {
+        // Review can move a photo to another section. Keep browsing the list
+        // that opened the dialog rather than jumping into the new section.
+        const { themeId } = route();
+        if (!themeId) throw new Error(orderChanged);
+        if (
+          order?.themeId !== themeId ||
+          order.section !== from.section ||
+          order.revision !== from.revision ||
+          order.photos[from.index]?.id !== from.id
+        ) {
+          order = undefined;
+          const photos = await themePhotos(from.section);
           if (!current()) return;
-          fetched = page;
-          if (catalog !== catalogView()) continue;
-          next = photoNeighbor(page?.photos, start, from, direction);
+          const index = photos?.findIndex(photo => photo.id === from.id) ?? -1;
+          if (!photos || index < 0) throw new Error(orderChanged);
+          from.index = index;
+          from.revision = catalogView().revision;
+          order = { themeId, section: from.section, revision: from.revision, photos };
         }
-        break;
+        if (!direction) return;
+        const neighbor = order.photos[from.index + direction];
+        if (!neighbor) return;
+        loading(order.photos.length);
+        next = await getPhoto(neighbor.id, controller.signal);
+      } else {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const catalog = catalogView();
+          if (from.revision !== catalog.revision) {
+            let index = cachedIndex(catalog, from.id);
+            if (index == null) {
+              loading(catalog.total);
+              const ids = await getPhotoIds();
+              if (!current()) return;
+              if (catalog !== catalogView()) continue;
+              index = ids.indexOf(from.id);
+              if (ids.length !== catalog.total || index < 0) throw new Error(orderChanged);
+            }
+            from.index = index;
+            from.revision = catalog.revision;
+          }
+          if (!direction || from.index + direction < 0 || from.index + direction >= catalog.total) return;
+          if (fetched?.catalog === catalog)
+            next = photoNeighbor(fetched.photos, fetched.offset, from, direction);
+          const offset = photoPage(from.index);
+          next ??= photoNeighbor(catalog.pages.get(offset), offset, from, direction);
+          if (!next) {
+            loading(catalog.total);
+            // Overlap the current photo when paging in either direction.
+            const start = direction === 1 ? from.index : Math.max(0, from.index - pageSize + 1);
+            const page = await loadPage(start, controller.signal);
+            if (!current()) return;
+            fetched = page;
+            if (catalog !== catalogView()) continue;
+            next = photoNeighbor(page?.photos, start, from, direction);
+          }
+          break;
+        }
       }
       if (!next || next.id === from.id) throw new Error(orderChanged);
     } catch (error) {
       failure =
-        error instanceof Error && error.message === orderChanged
+        (error instanceof Error && error.message === orderChanged) ||
+        (error instanceof ApiError && error.status === 404)
           ? orderChanged
           : 'Could not load the photo. Try again.';
     } finally {
@@ -164,12 +224,13 @@ export function createPhotoBrowser(
               galleryIndex: from.index,
               galleryOrigin: from.origin,
               galleryRevision: from.revision,
+              gallerySection: from.section,
             },
             '',
           );
         }
         controls.status.textContent = failure;
-        controls.sync(from.index, catalogView().total, controls.editingDate);
+        controls.sync(from.index, total(), controls.editingDate);
       }
     }
 

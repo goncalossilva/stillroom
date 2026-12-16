@@ -1,5 +1,5 @@
 import { ApiError, getTheme, type Save } from './api.js';
-import type { Theme, ThemeDetail, ThemeSection } from './contracts.js';
+import { themeSections, type Theme, type ThemeDetail, type ThemeSection } from './contracts.js';
 import { bindForm, dialog, flash, formEnd, linkDialog, modal, run, workspace } from './dialogs.js';
 import {
   $,
@@ -39,11 +39,12 @@ export function themesSkeleton(detail?: string) {
 
 export function createThemes(save: Save) {
   const expanded = new Map<number, Set<ThemeSection>>();
-  let request = 0;
-  return { mount, openLinked };
+  let current: Promise<ThemeDetail> | undefined;
+  return { mount, openLinked, photoOrder: async (section: ThemeSection) => (await current)?.[section] };
 
   async function mount(themes: Theme[], id?: string) {
-    const token = ++request;
+    const previous = current;
+    current = undefined;
     if (!id) {
       workspace.innerHTML = `${page('Themes')}<div class="theme-library">${gallery(themes)}</div>`;
       return;
@@ -58,13 +59,16 @@ export function createThemes(save: Save) {
       workspace.innerHTML = `<div class="theme-library" data-theme="${theme.id}">${loadingSkeleton('Loading theme…', 'stack', themesSkeleton(id))}</div>`;
       root = $('.theme-library', workspace);
     }
+    const request = getTheme(theme.id);
+    current = request;
     try {
-      const detail = await getTheme(theme.id);
-      if (token !== request || !root.isConnected) return;
+      const detail = await request;
+      if (request !== current || !root.isConnected) return;
       show(root, detail);
     } catch (error) {
-      if (token !== request || !root.isConnected) return;
+      if (request !== current || !root.isConnected) return;
       if (find('.theme-review', root)) {
+        current = previous;
         flash(`Could not refresh this theme: ${asError(error).message}`, true);
         return;
       }
@@ -108,6 +112,7 @@ export function createThemes(save: Save) {
   }
 
   function show(root: HTMLElement, theme: ThemeDetail) {
+    current = Promise.resolve(theme);
     const open = expanded.get(theme.id) ?? new Set<ThemeSection>();
     expanded.set(theme.id, open);
     const previous = find('.theme-review', root);
@@ -119,7 +124,7 @@ export function createThemes(save: Save) {
     if (!theme.suggested.length && !theme.confirmed.length) {
       review.innerHTML = '<p class="help">No matches yet. You can also add this theme in photo details.</p>';
     }
-    for (const key of ['suggested', 'confirmed', 'possible', 'rejected'] as const) {
+    for (const key of themeSections) {
       if (!theme[key].length) continue;
       const disclosure = key === 'possible' || key === 'rejected';
       const section = document.createElement(disclosure ? 'details' : 'section');

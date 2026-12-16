@@ -121,12 +121,16 @@ export const getPhotos = (offset: number, knownTotal: number, signal: AbortSigna
       signal,
     },
   );
-export const getPhoto = (id: string) =>
-  request(`photos/${encodeURIComponent(id)}`, input => {
-    const photo = decodePhoto(input);
-    if (photo.id !== id) throw new Error('The server did not send the requested photo.');
-    return photo;
-  });
+export const getPhoto = (id: string, signal?: AbortSignal) =>
+  request(
+    `photos/${encodeURIComponent(id)}`,
+    input => {
+      const photo = decodePhoto(input);
+      if (photo.id !== id) throw new Error('The server did not send the requested photo.');
+      return photo;
+    },
+    signal ? { signal } : undefined,
+  );
 export const getTheme = (id: number) =>
   request(`themes/${id}`, input => {
     const detail = decodeTheme(input);

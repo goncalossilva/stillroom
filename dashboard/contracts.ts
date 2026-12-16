@@ -1,6 +1,7 @@
 // Decode only fields used by the dashboard. Extra fields are fine, but a missing
 // field isn't the same as a deliberate null (for example, in a review or an update).
 export const pageSize = 48;
+export const themeSections = ['suggested', 'confirmed', 'possible', 'rejected'] as const;
 
 export type State = ReturnType<typeof decodeState>;
 export type Update = ReturnType<typeof decodeUpdate>;
@@ -8,7 +9,7 @@ export type Settings = State['settings'];
 export type Theme = State['themes'][number];
 export type ThemeDetail = ReturnType<typeof decodeTheme>;
 export type ThemePhoto = ReturnType<typeof themePhoto>;
-export type ThemeSection = 'confirmed' | 'suggested' | 'possible' | 'rejected';
+export type ThemeSection = (typeof themeSections)[number];
 export type Rule = ReturnType<typeof rule>;
 export type DateKind = 'once' | 'annual' | 'easter' | 'carnival';
 export type Unit = 'days' | 'hours';

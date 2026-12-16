@@ -108,10 +108,17 @@ function openDashboard(initial: State) {
       data = { ...data, frames, frame_revision };
     },
   });
-  const photos = createPhotos({ state, save, render, readState });
+  const themes = createThemes(save);
+  const photos = createPhotos({
+    state,
+    save,
+    render,
+    readState,
+    refreshThemes,
+    themePhotos: themes.photoOrder,
+  });
   const subjects = createSubjects({ render, openLinkedDialog, readState });
   const calendar = createCalendar({ state, save });
-  const themes = createThemes(save);
 
   bindPortraits();
   bindDialogs({
