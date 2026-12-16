@@ -262,6 +262,9 @@ a.region-box:focus-visible { outline: 2px solid white; box-shadow: 0 0 0 6px var
 .photo-detail .section-head { flex-wrap: wrap; margin-bottom: .6rem; }
 .photo-detail .spread { flex-wrap: wrap; gap: .25rem .55rem; }
 .photo-detail .spread .actions { margin-left: auto; }
+.photo-detail .spread:has(> .photo-date-editor) > .actions { display: none; }
+.photo-detail .photo-date-editor { justify-content: start; }
+.photo-date-editor .form-error { width: 100%; }
 .delete-preview { margin: 0; text-align: center; }
 .delete-thumb { height: min(25dvh, 180px); border-radius: 8px; }
 .delete-thumb img { object-fit: contain; }
@@ -380,6 +383,7 @@ dialog::backdrop { background: #211d196b; }
   .masthead { padding-top: .25rem; gap: 0; grid-template-rows: 40px auto; }
   .navigation { justify-content: space-between; gap: .25rem; }
   .navigation a { font-size: clamp(.72rem, 3.2vw, .78rem); }
+  .photo-date-editor > span { flex-basis: 100%; }
   .frame-switch { margin-top: .55rem; font-size: .92rem; }
   .frame-grid { row-gap: 2.2rem; }
   .frame-grid > article { gap: 1rem; }

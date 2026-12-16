@@ -14,6 +14,7 @@ import {
   type DateKind,
   type Kind,
   type Orientation,
+  type Photo,
   type Rule,
   type Settings,
   type Unit,
@@ -34,6 +35,13 @@ export type Action =
       smart_enhance: boolean;
     }
   | { op: 'photo_delete'; ids: string[] }
+  | {
+      op: 'photo_date';
+      photo_id: string;
+      date: string | null;
+      previous: string | null;
+      previous_source: Photo['date_source'];
+    }
   | { op: 'exclude'; photo_id: string; excluded: boolean }
   | { op: 'photo_theme'; photo_id: string; name: string; enabled: boolean }
   | { op: 'label' | 'confirm' | 'reject'; region_id: string; name: string }
@@ -93,10 +101,14 @@ export class ApiError extends Error {
 
 export const getState = () => request('state', decodeState);
 export const getPhotoIds = () => request('photo-ids', decodePhotoIds);
-export const getPhotos = (offset: number, knownTotal: number, signal: AbortSignal) =>
-  request(`photos?offset=${offset}&known_total=${knownTotal}`, input => decodePhotos(input, offset), {
-    signal,
-  });
+export const getPhotos = (offset: number, knownTotal: number, signal: AbortSignal, revision: number) =>
+  request(
+    `photos?offset=${offset}&known_total=${knownTotal}&known_revision=${revision}`,
+    input => decodePhotos(input, offset),
+    {
+      signal,
+    },
+  );
 export const getPhoto = (id: string) =>
   request(`photos/${encodeURIComponent(id)}`, input => {
     const photo = decodePhoto(input);
@@ -120,8 +132,22 @@ export const uploadPhoto = (file: File) =>
   request('photos', decodeUpload, {
     method: 'POST',
     body: file,
-    headers: { 'Content-Type': 'application/octet-stream', 'X-Photo-Name': encodeURIComponent(file.name) },
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      'X-Photo-Name': encodeURIComponent(file.name),
+      ...modifiedDay(file),
+    },
   });
+
+// A browser may substitute the current time if it doesn't know when the file changed.
+// Send only a past local day, never a made-up capture time or a UTC conversion.
+function modifiedDay(file: File) {
+  const date = new Date(file.lastModified);
+  const today = new Date();
+  if (!(file.lastModified > 0 && file.lastModified < today.setHours(0, 0, 0, 0))) return {};
+  const pad = (part: number) => String(part).padStart(2, '0');
+  return { 'X-Photo-Modified': `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` };
+}
 
 function post(command: Action | { op: 'discover' } | SubjectCommand): RequestInit {
   return { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(command) };

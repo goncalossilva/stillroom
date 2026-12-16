@@ -114,6 +114,7 @@ struct Page {
     #[serde(default)]
     offset: usize,
     known_total: Option<i64>,
+    known_revision: Option<i64>,
 }
 
 async fn state(Query(page): Query<Page>) -> laravel::Result<Response> {
@@ -161,7 +162,7 @@ async fn updates() -> EventStream {
 }
 
 async fn photos(Query(page): Query<Page>) -> laravel::Result<Response> {
-    library(move |c| catalog::photos(c, page.offset, page.known_total)).await
+    library(move |c| catalog::photos(c, page.offset, page.known_total, page.known_revision)).await
 }
 
 async fn photo(Params(id): Params<String>) -> laravel::Result<Response> {
@@ -242,10 +243,16 @@ async fn upload(headers: HeaderMap, body: Body) -> laravel::Result<Response> {
         .get("x-photo-name")
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default();
+    let modified = headers
+        .get("x-photo-modified")
+        .and_then(|v| v.to_str().ok())
+        .filter(|day| crate::calendar::parse_date(day, false, "file").is_ok())
+        .unwrap_or_default();
     let _guard = PHOTO_FILES.write().await;
     let output = Command::new("python3")
         .args(["-m", "worker.library"])
         .env("PHOTO_NAME", name)
+        .env("PHOTO_MODIFIED", modified)
         .stdin(file.into_std().await)
         .kill_on_drop(true)
         .output()
@@ -315,7 +322,12 @@ async fn action(axum::Json(command): axum::Json<Value>) -> laravel::Result<Respo
             }
             Json(data).into_response()
         }
-        Err(message) if message == engine::PREVIEW_CHANGED || message == catalog::RULE_CHANGED => {
+        Err(message)
+            if matches!(
+                message.as_str(),
+                engine::PREVIEW_CHANGED | catalog::RULE_CHANGED | catalog::DATE_CHANGED
+            ) =>
+        {
             failure(StatusCode::CONFLICT, &message)
         }
         Err(message) => failure(StatusCode::UNPROCESSABLE_ENTITY, &message),

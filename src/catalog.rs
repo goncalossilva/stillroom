@@ -36,6 +36,7 @@ pub(crate) fn crop_subject(row: &Row<'_>) -> rusqlite::Result<crate::device::Cro
 }
 
 pub const PHOTO_NOT_FOUND: &str = "Photo not found";
+pub const DATE_CHANGED: &str = "This photo’s date changed. Reopen the photo to review it.";
 pub const RULE_CHANGED: &str = "This special date changed. Reopen it to review the latest version.";
 const PAGE_SIZE: i64 = 48;
 const NAME_LIMIT: usize = 120;
@@ -47,6 +48,7 @@ pub fn mutate(c: &Connection, input: &Value) -> Result<(), String> {
         "settings" => save_settings(c, input),
         "frame_update" => return update_frame(c, input),
         "theme_save" => save_theme(c, input),
+        "photo_date" => set_photo_date(c, input),
         "rule_save" => save_rule(c, input),
         "rule_delete" => delete_rule(c, input),
         "label" => label(c, input),
@@ -66,7 +68,10 @@ pub fn mutate(c: &Connection, input: &Value) -> Result<(), String> {
 }
 
 const PHOTO_COLUMNS: &str =
-    "SELECT id, captured_at, width, height, excluded, filename, embedding IS NOT NULL
+    "SELECT id, coalesce(date_override,captured_at) AS captured_at, width, height, excluded,
+            filename, embedding IS NOT NULL,
+            CASE WHEN date_override IS NOT NULL THEN 'manual'
+                 WHEN captured_at IS NOT NULL THEN coalesce(date_source,'legacy') END AS date_source
      FROM photos WHERE available";
 
 pub fn photo(c: &Connection, id: &str) -> Result<Value, String> {
@@ -78,13 +83,19 @@ pub fn photo(c: &Connection, id: &str) -> Result<Value, String> {
     .ok_or_else(|| PHOTO_NOT_FOUND.into())
 }
 
-pub fn photos(c: &Connection, offset: usize, known_total: Option<i64>) -> Result<Value, String> {
+pub fn photos(
+    c: &Connection,
+    offset: usize,
+    known_total: Option<i64>,
+    known_revision: Option<i64>,
+) -> Result<Value, String> {
     let offset = i64::try_from(offset).map_err(|_| "Photo offset is too large")?;
-    let (photo_total, pending) = c
+    let (photo_total, pending, revision) = c
         .query_row(
-            "SELECT count(*), count(*) - count(embedding) FROM photos WHERE available",
+            "SELECT count(*), count(*) - count(embedding), (SELECT library_revision FROM config WHERE id=1)
+             FROM photos WHERE available",
             [],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?)),
         )
         .map_err(db_error)?;
     let photos = rows(
@@ -93,11 +104,11 @@ pub fn photos(c: &Connection, offset: usize, known_total: Option<i64>) -> Result
         params![PAGE_SIZE, offset],
         |row| read_photo(c, row),
     )?;
-    let mut page =
-        json!({"photos": photos, "photo_total": photo_total, "analysis_pending": pending});
-    // Normal scroll requests reuse the date index from the state snapshot. If the
-    // size changed, return a replacement from the same transaction as this page.
-    if known_total.is_some_and(|known| known != photo_total) {
+    let mut page = json!({"photos": photos, "photo_total": photo_total, "analysis_pending": pending, "library_revision": revision});
+    // A correction can shift page boundaries even without changing the photo count.
+    if known_total.is_some_and(|known| known != photo_total)
+        || known_revision.is_some_and(|known| known != revision)
+    {
         page["photo_days"] = Value::Array(photo_days(c)?);
     }
     Ok(page)
@@ -107,7 +118,7 @@ fn photo_days(c: &Connection) -> Result<Vec<Value>, String> {
     // Match the gallery's captured_at order using the day at the camera, not UTC.
     rows(
         c,
-        "SELECT substr(captured_at, 1, 10) AS day, count(*) FROM photos WHERE available
+        "SELECT substr(coalesce(date_override,captured_at), 1, 10) AS day, count(*) FROM photos WHERE available
          GROUP BY day ORDER BY day DESC",
         [],
         |row| Ok(json!({"date":row.get::<_, Option<String>>(0)?, "count":row.get::<_, i64>(1)?})),
@@ -115,7 +126,7 @@ fn photo_days(c: &Connection) -> Result<Vec<Value>, String> {
 }
 
 pub fn library(c: &Connection, offset: usize) -> Result<Value, String> {
-    let mut catalog = photos(c, offset, None)?;
+    let mut catalog = photos(c, offset, None, None)?;
     catalog["photo_days"] = Value::Array(photo_days(c)?);
     let names = rows(
         c,
@@ -154,18 +165,18 @@ pub fn library(c: &Connection, offset: usize) -> Result<Value, String> {
         [],
         read_rule,
     )?;
-    let (settings, library_revision, frame_revision) = c
+    let (settings, frame_revision) = c
         .query_row(
-            "SELECT timezone, cadence, times, library_revision, frame_revision, cadence_unit FROM config WHERE id = 1",
+            "SELECT timezone, cadence, times, frame_revision, cadence_unit FROM config WHERE id = 1",
             [],
             |row| {
                 let settings = json!({
                     "timezone": row.get::<_, String>(0)?,
                     "cadence": row.get::<_, i64>(1)?,
-                    "cadence_unit": row.get::<_, String>(5)?,
+                    "cadence_unit": row.get::<_, String>(4)?,
                     "times": read_json(row, 2)?,
                 });
-                Ok((settings, row.get::<_, i64>(3)?, row.get::<_, i64>(4)?))
+                Ok((settings, row.get::<_, i64>(3)?))
             },
         )
         .map_err(db_error)?;
@@ -174,9 +185,44 @@ pub fn library(c: &Connection, offset: usize) -> Result<Value, String> {
     catalog["themes"] = Value::Array(themes);
     catalog["rules"] = Value::Array(rules);
     catalog["settings"] = settings;
-    catalog["library_revision"] = json!(library_revision);
     catalog["frame_revision"] = json!(frame_revision);
     Ok(catalog)
+}
+
+fn set_photo_date(c: &Connection, input: &Value) -> Result<(), String> {
+    let id = text(input, "photo_id", ID_LIMIT)?;
+    let day = match input.get("date") {
+        Some(Value::String(day)) => {
+            crate::calendar::parse_date(day, false, "photo")?;
+            Some(day)
+        }
+        Some(Value::Null) => None,
+        _ => return Err("Choose a photo date".into()),
+    };
+    // Check both fields: confirming an estimate can leave the displayed day unchanged.
+    let previous = c
+        .query_row(&format!("{PHOTO_COLUMNS} AND id=?"), [id], |row| {
+            Ok((
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(7)?,
+            ))
+        })
+        .optional()
+        .map_err(db_error)?;
+    let Some((date, source)) = previous else {
+        return Err(DATE_CHANGED.into());
+    };
+    if input.get("previous") != Some(&json!(date))
+        || input.get("previous_source") != Some(&json!(source))
+    {
+        return Err(DATE_CHANGED.into());
+    }
+    c.execute(
+        "UPDATE photos SET date_override=? WHERE id=?",
+        params![day, id],
+    )
+    .map_err(db_error)?;
+    Ok(())
 }
 
 fn save_settings(c: &Connection, input: &Value) -> Result<(), String> {
@@ -532,6 +578,7 @@ fn read_photo(c: &Connection, row: &Row<'_>) -> rusqlite::Result<Value> {
     Ok(json!({
         "id": id,
         "captured_at": row.get::<_, Option<String>>(1)?,
+        "date_source": row.get::<_, Option<String>>(7)?,
         "width": row.get::<_, i64>(2)?,
         "height": row.get::<_, i64>(3)?,
         "excluded": row.get::<_, bool>(4)?,
@@ -1481,11 +1528,42 @@ mod tests {
             {"date":null, "count":1},
         ]);
         assert_eq!(library(&c, 0)?["photo_days"], days);
-        let next = photos(&c, 48, Some(50))?;
+        let next = photos(&c, 48, Some(50), Some(0))?;
         assert_eq!(next["photos"][0]["id"], "photo-48");
         assert_eq!(next["photos"][1]["id"], "photo-49");
         assert!(next.get("photo_days").is_none());
-        assert_eq!(photos(&c, 48, Some(49))?["photo_days"], days);
+        assert_eq!(photos(&c, 48, Some(49), None)?["photo_days"], days);
+        let correction = json!({"op":"photo_date","photo_id":"photo-49","previous":null,
+            "previous_source":null,"date":"2024-02-29"});
+        mutate(&c, &correction)?;
+        let revised = photos(&c, 48, Some(50), Some(0))?;
+        assert_eq!(revised["photo_days"][2]["date"], "2024-02-29");
+        assert_eq!(revised["photos"][1]["date_source"], "manual");
+        assert_eq!(mutate(&c, &correction), Err(DATE_CHANGED.into()));
+        Ok(())
+    }
+
+    #[test]
+    fn correcting_an_estimate_keeps_the_imported_timestamp_for_reset() -> TestResult {
+        let c = db()?;
+        insert_photo(&c, "a", true)?;
+        c.execute(
+            "UPDATE photos SET captured_at='2024-01-02T03:04:05', date_source='filename'",
+            [],
+        )?;
+        let original = photo(&c, "a")?;
+        let mut edit = json!({"op":"photo_date","photo_id":"a","date":"2025-02-29",
+            "previous":original["captured_at"],"previous_source":"filename"});
+        assert!(mutate(&c, &edit).is_err());
+        edit["date"] = json!("2001-02-03");
+        mutate(&c, &edit)?;
+        assert_eq!(photo(&c, "a")?["captured_at"], "2001-02-03");
+        mutate(
+            &c,
+            &json!({"op":"photo_date","photo_id":"a","date":null,
+            "previous":"2001-02-03","previous_source":"manual"}),
+        )?;
+        assert_eq!(photo(&c, "a")?, original);
         Ok(())
     }
 

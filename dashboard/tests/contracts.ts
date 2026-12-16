@@ -19,6 +19,7 @@ const photo = {
   id,
   filename: 'astronaut.jpg',
   captured_at: null,
+  date_source: null,
   excluded: false,
   analyzed: false,
   width: 512,
@@ -140,10 +141,12 @@ check(
   photoStatus(mixedPhoto).description === '1 named person, 1 named cat, 1 theme',
   'Mixed photo counts lost',
 );
-check(decodePhotos({ photo_total: 49, photos: [photo] }, 48).photos[0]?.id === id, 'Missing last page');
-invalid(() => decodePhotos({ photo_total: 49, photos: [] }, 48));
+const page = { photo_total: 49, library_revision: 3 };
+check(decodePhotos({ ...page, photos: [photo] }, 48).photos[0]?.id === id, 'Missing last page');
+invalid(() => decodePhotos({ ...page, photos: [] }, 48));
+invalid(() => decodePhoto({ ...photo, date_source: 'uploaded' }));
 const secondId = '2'.padStart(64, '0');
-const overlap = decodePhotos({ photo_total: 49, photos: [photo, { ...photo, id: secondId }] }, 47).photos;
+const overlap = decodePhotos({ ...page, photos: [photo, { ...photo, id: secondId }] }, 47).photos;
 check(photoNeighbor(overlap, 47, { id, index: 47 }, 1)?.id === secondId, 'Lost the next page');
 check(photoNeighbor(overlap, 47, { id: secondId, index: 48 }, -1)?.id === id, 'Lost the previous page');
 check(!photoNeighbor(overlap, 47, { id: secondId, index: 47 }, 1), 'Followed a stale gallery offset');
@@ -266,11 +269,12 @@ try {
   await failure(Response.json({ error: 'This group changed.' }, { status: 409 }), () =>
     editSubject({ op: 'review', pairs: [] }),
   );
-  const file = new File(['image'], 'São João.jpg');
+  const file = new File(['image'], 'São João.jpg', { lastModified: new Date(2007, 5, 23, 0, 30).valueOf() });
   globalThis.fetch = (url, options) => {
     check(url === '/api/photos' && options?.body === file, 'Upload must be binary');
     const headers = new Headers(options?.headers);
     check(headers.get('X-Photo-Name') === encodeURIComponent(file.name), 'Lost upload name');
+    check(headers.get('X-Photo-Modified') === '2007-06-23', 'Modified day shifted out of local time');
     return Promise.resolve(Response.json({ status: 'duplicate', id }));
   };
   check((await uploadPhoto(file)).status === 'duplicate', 'Duplicate upload counted as new');

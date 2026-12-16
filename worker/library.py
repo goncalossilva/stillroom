@@ -11,15 +11,12 @@ import struct
 import sys
 import warnings
 from contextlib import closing
-from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, BinaryIO, Literal, TypedDict
+from typing import BinaryIO, Literal, TypedDict
 from urllib.parse import unquote
 
+from .dates import PhotoDate, embedded_date, upload_date
 from .models import atomic_output
-
-if TYPE_CHECKING:
-    from PIL.Image import Exif
 
 MAX_PIXELS = 64_000_000
 MAX_BYTES = 256 * 1024 * 1024
@@ -38,7 +35,13 @@ def main() -> int:
     try:
         data = Path(os.environ.get("DATA_DIR", "/data")).resolve(strict=True)
         with closing(connect(data)) as db:
-            result = import_upload(db, data, sys.stdin.buffer, os.environ.get("PHOTO_NAME", ""))
+            result = import_upload(
+                db,
+                data,
+                sys.stdin.buffer,
+                os.environ.get("PHOTO_NAME", ""),
+                os.environ.get("PHOTO_MODIFIED", ""),
+            )
         print(json.dumps(result), flush=True)
         return 0
     except BadImage:
@@ -50,7 +53,7 @@ def main() -> int:
 
 
 def import_upload(
-    db: sqlite3.Connection, data: Path, f: BinaryIO, encoded_name: str = ""
+    db: sqlite3.Connection, data: Path, f: BinaryIO, encoded_name: str = "", modified: str = ""
 ) -> UploadResult:
     info = os.fstat(f.fileno())
     if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_BYTES:
@@ -61,24 +64,48 @@ def import_upload(
         hash_.update(chunk)
     digest = hash_.hexdigest()
     thumb, source = artifact_paths(data, digest)
-    known = db.execute("SELECT available,thumb,source FROM photos WHERE id=?", (digest,)).fetchone()
-    if known == (1, str(thumb), str(source)) and all(intact(p) for p in (thumb, source)):
+    known = db.execute(
+        "SELECT thumb,source,filename,captured_at,date_source FROM photos WHERE id=? AND available",
+        (digest,),
+    ).fetchone()
+    duplicate = (
+        known is not None
+        and known[:2] == (str(thumb), str(source))
+        and all(intact(p) for p in (thumb, source))
+    )
+    name = filename(encoded_name)
+    old_name = known[2] if known else None
+    saved = PhotoDate(known[3], known[4]) if known and known[3] else PhotoDate()
+    f.seek(0)
+    if duplicate:
+        # A legacy row or filename backfill hasn't had its original metadata checked
+        # by this importer. Other duplicates need only compare new file details.
+        embedded = saved
+        if saved.source in (None, "filename", "filename_day"):
+            _, _, embedded = derive(f, thumb, source, metadata_only=True)
+        taken = upload_date(saved, embedded, old_name, name, modified)
+        if taken != saved:
+            with db:
+                db.execute(
+                    "UPDATE photos SET captured_at=?,date_source=? WHERE id=? AND available",
+                    (*taken, digest),
+                )
         return {"status": "duplicate", "id": digest}
 
-    f.seek(0)
-    width, height, taken_at = derive(f, thumb, source)
-    # The web process serializes uploads and deletes. Existing reviews, vectors and metadata
-    # survive derivative repairs; a deleted photo retains only what the delete left in the row.
+    width, height, embedded = derive(f, thumb, source)
+    taken = upload_date(saved, embedded, old_name, name, modified)
+    # The web process serializes uploads and deletes. Existing reviews, vectors and manual
+    # dates survive derivative repairs; a deleted photo retains only what deletion left.
     with db:
         db.execute(
-            """INSERT INTO photos(id,filename,width,height,captured_at,thumb,source)
-               VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+            """INSERT INTO photos(id,filename,width,height,captured_at,date_source,thumb,source)
+               VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
                  available=1,thumb=excluded.thumb,source=excluded.source,
                  width=COALESCE(NULLIF(photos.width,0),excluded.width),
                  height=COALESCE(NULLIF(photos.height,0),excluded.height),
-                 captured_at=COALESCE(photos.captured_at,excluded.captured_at),
+                 captured_at=excluded.captured_at,date_source=excluded.date_source,
                  filename=COALESCE(photos.filename,excluded.filename)""",
-            (digest, filename(encoded_name), width, height, taken_at, str(thumb), str(source)),
+            (digest, name, width, height, *taken, str(thumb), str(source)),
         )
     return {"status": "added", "id": digest}
 
@@ -113,7 +140,9 @@ def filename(encoded: str) -> str | None:
     return clean if clean not in ("", ".", "..") else None
 
 
-def derive(f: BinaryIO, thumb: Path, source: Path) -> tuple[int, int, str | None]:
+def derive(
+    f: BinaryIO, thumb: Path, source: Path, *, metadata_only: bool = False
+) -> tuple[int, int, PhotoDate]:
     import pillow_heif
     from PIL import Image, ImageOps
 
@@ -127,10 +156,11 @@ def derive(f: BinaryIO, thumb: Path, source: Path) -> tuple[int, int, str | None
             width, height = original.size
             if width * height > MAX_PIXELS:
                 raise BadImage("image exceeds 64 megapixels")
-            exif = original.getexif()
-            if exif.get(274) in (5, 6, 7, 8):
+            taken_at = embedded_date(original)
+            if original.getexif().get(274) in (5, 6, 7, 8):
                 width, height = height, width
-            taken_at = captured(exif)
+            if metadata_only:
+                return width, height, taken_at
             original.draft("RGB", (2560, 2560))
             upright = ImageOps.exif_transpose(original)
             upright.thumbnail((2560, 2560), Image.Resampling.LANCZOS)
@@ -174,22 +204,6 @@ def derive(f: BinaryIO, thumb: Path, source: Path) -> tuple[int, int, str | None
         rgb.thumbnail((512, 512), Image.Resampling.LANCZOS)
         rgb.save(thumb_out, "JPEG", quality=84)
     return width, height, taken_at
-
-
-def captured(exif: Exif) -> str | None:
-    # Absence is unknown: never substitute the import time or filesystem mtime.
-    tags = exif.get_ifd(0x8769)
-    raw = tags.get(36867) or exif.get(36867) or exif.get(306)
-    offset = tags.get(36881) or exif.get(36881)
-    if not isinstance(raw, str):
-        return None
-    try:
-        stamp = datetime.strptime(raw.strip(), "%Y:%m:%d %H:%M:%S").isoformat()
-        return datetime.fromisoformat(
-            stamp + (offset if isinstance(offset, str) else "")
-        ).isoformat()
-    except ValueError:
-        return None
 
 
 if __name__ == "__main__":

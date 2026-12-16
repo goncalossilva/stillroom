@@ -13,12 +13,14 @@ import numpy as np
 from PIL import Image, ImageOps
 
 from worker import models
+from worker.dates import PhotoDate, filename_date
 from worker.index import (
     analyze_photos,
     candidate,
     cleanup_cat_boxes,
     cluster_subjects,
     find_cat_heads,
+    recover_dates,
     recover_faces,
     replace_regions,
     run,
@@ -366,6 +368,56 @@ class ConcurrentEditsTest(unittest.TestCase):
             [("b", None, ""), ("c", self.vector.tobytes(), self.analysis.version)],
         )
         self.assertEqual(self.db.execute("SELECT photo_id FROM regions").fetchall(), [("c",)])
+
+    def test_upgrade_recovers_dates_once_without_reanalysis_or_overwriting_metadata(self) -> None:
+        with self.db:
+            self.db.execute("DELETE FROM themes")
+            self.db.execute("UPDATE photos SET filename='IMG_20150102_123456.jpg'")
+            self.db.execute("UPDATE photos SET date_override='2001-02-03' WHERE id='a'")
+            self.db.execute("UPDATE photos SET captured_at='1998-06-07' WHERE id='b'")
+            self.db.execute("UPDATE photos SET filename='IMG_9324.jpg' WHERE id='c'")
+        worker_tables(self.db)
+        with self.db:
+            self.db.execute(
+                "UPDATE photos SET model=?,embedding=?",
+                (self.analysis.version, self.vector.tobytes()),
+            )
+        with patch("worker.index.Analyzer", return_value=self.analysis), patch("builtins.print"):
+            run(self.data)
+            with patch("worker.index.filename_date", side_effect=AssertionError("repeated")):
+                run(self.data)
+        self.analysis.image_vector.assert_not_called()
+        self.analysis.regions.assert_not_called()
+        self.assertEqual(
+            self.db.execute(
+                "SELECT id,captured_at,date_source,date_override FROM photos ORDER BY id"
+            ).fetchall(),
+            [
+                ("a", "2015-01-02T12:34:56", "filename", "2001-02-03"),
+                ("b", "1998-06-07", None, None),
+                ("c", None, None, None),
+            ],
+        )
+
+    def test_date_recovery_yields_to_a_concurrent_reupload_or_delete(self) -> None:
+        with self.db:
+            self.db.execute("UPDATE photos SET filename='PXL_20200102_001234567.NIGHT.jpg'")
+        worker_tables(self.db)
+
+        def parse(name: str) -> PhotoDate:
+            if scan.call_count == 1:
+                with self.writer:
+                    self.writer.execute("UPDATE photos SET available=0,filename=NULL WHERE id='a'")
+                    self.writer.execute("""UPDATE photos SET captured_at='1999-01-02',
+                        date_source='camera' WHERE id='b'""")
+            return filename_date(name)
+
+        with patch("worker.index.filename_date", side_effect=parse) as scan:
+            recover_dates(self.db)
+        self.assertEqual(
+            self.db.execute("SELECT id,captured_at,date_source FROM photos ORDER BY id").fetchall(),
+            [("a", None, None), ("b", "1999-01-02", "camera"), ("c", "2020-01-02", "filename_day")],
+        )
 
     def test_cat_recovery_resumes_without_replacing_people_or_repeating_misses(self) -> None:
         with self.db:

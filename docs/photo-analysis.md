@@ -2,6 +2,14 @@
 
 **Suggested names and themes count for your frames.** A suggestion is never evidence for another suggestion. Only names you confirm can help Stillroom recognize someone in another photo.
 
+## Where photo dates come from
+
+Stillroom reads the capture date from EXIF, XMP or IPTC metadata. It keeps the day at the camera, even if you open the photo in another time zone. If the file contains only a day, Stillroom doesn’t invent a time.
+
+When the capture date is missing, Stillroom looks for a camera timestamp in the filename, then a digitization date, a date-only filename, an embedded modification date or a prior modification day supplied by your browser. These are **estimates**. It doesn’t use the upload date. Older imports keep their recorded dates, which can include EXIF modification times.
+
+A correction in **Photos → Edit date** takes precedence. Uploading the exact original again can improve the underlying date without creating another photo or replacing your correction.
+
 ## What the boxes mean
 
 Each box marks one *appearance* of a person or cat in a photo. Finding a subject and recognizing it in another photo are separate tasks.
@@ -46,7 +54,7 @@ Stillroom fills the screen without stretching the image. It slides the crop to k
 
 ## What stays on the server
 
-The worker analyzes photos locally on the CPU, without network access. Stillroom saves an upright JPEG and a thumbnail stripped of the original metadata. The catalog stores the filename, capture time when available, boxes, reviews and numeric descriptions of scenes, faces and cats for comparison. Keep [backups](../DEPLOYMENT.md#back-up-and-restore) private and save your originals separately.
+The worker analyzes photos locally on the CPU, without network access. Stillroom saves an upright JPEG and a thumbnail stripped of the original metadata. The catalog stores the filename, photo date and its source when available, any date correction, boxes, reviews and numeric descriptions of scenes, faces and cats for comparison. Keep [backups](../DEPLOYMENT.md#back-up-and-restore) private and save your originals separately.
 
 - **Exclude from frames** stops rotation, frame downloads and automatic subject matching for that photo. You can still edit it and restore it to rotation with your reviews intact.
 - **Delete photo** removes the photo’s images, labels and analysis. Stillroom warns if a file couldn’t be removed. [Delivery records](frame-delivery.md#from-preview-to-current) remain, including the photo’s content ID and the reason it was picked, which can mention a name or date. Deletion doesn’t erase copies on frames or in backups.

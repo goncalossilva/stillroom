@@ -9,7 +9,7 @@ use super::{Result, StoreResult, connect, message, protocol, transact};
 pub fn photo_ids(path: &Path) -> Result<Vec<String>> {
     connect(path)
         .and_then(|c| {
-            c.prepare("SELECT id FROM photos WHERE available ORDER BY captured_at DESC, id")?
+            c.prepare("SELECT id FROM photos WHERE available ORDER BY coalesce(date_override,captured_at) DESC, id")?
                 .query_map([], |row| row.get(0))?
                 .collect()
         })

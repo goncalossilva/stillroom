@@ -1785,6 +1785,57 @@ mod tests {
     }
 
     #[test]
+    fn occasion_uses_manual_dates_before_camera_dates_or_filename_estimates() -> TestResult {
+        let mut db = Connection::open_in_memory()?;
+        crate::engine::init_catalog(&mut db)?;
+        photo(&db, "a", Some("2025-01-03"), &[], Some("Ana"))?;
+        photo(
+            &db,
+            "b",
+            Some("2012-06-24T23:59:00-03:00"),
+            &[],
+            Some("Ana"),
+        )?;
+        db.execute_batch(
+            "INSERT INTO rules (title,kind,start,frame_ids,names,themes,priority)
+              VALUES ('Birthday','annual','06-24','[]','[\"Ana\"]','[]',1);
+             UPDATE photos SET date_source='filename_day' WHERE id='b';",
+        )?;
+        frame(&db, "hall")?;
+        let preview = || -> Result<Pick> {
+            Planner::new(&db)?.ensure_plans(Timestamp::MIN)?;
+            Ok(saved_pick(&db, "hall")?)
+        };
+        assert_eq!(preview()?.photo_id.as_deref(), Some("a"));
+        for source in ["camera", "filename"] {
+            db.execute("UPDATE photos SET date_source=? WHERE id='b'", [source])?;
+            let pick = preview()?;
+            assert_eq!(pick.photo_id.as_deref(), Some("b"));
+            let reason = &pick.reason;
+            assert!(reason.contains("June 24, 2012, close to June 24"));
+            assert_eq!(reason.contains("filename"), source == "filename");
+            assert_eq!(reason.contains("Taken"), source == "camera");
+        }
+        let correct = |day: &str| -> Result<Pick> {
+            let prior = catalog::photo(&db, "b")?;
+            mutate(
+                &db,
+                &json!({"op":"photo_date","photo_id":"b","date":day,
+                    "previous":prior["captured_at"],"previous_source":prior["date_source"]}),
+            )?;
+            preview()
+        };
+        assert_eq!(correct("2026-02-01")?.photo_id.as_deref(), Some("a"));
+        let manual = correct("2026-06-24")?;
+        assert_eq!(manual.photo_id.as_deref(), Some("b"));
+        assert!(manual.reason.contains("Taken June 24, 2026"));
+        assert!(!manual.reason.contains("filename"));
+        let group = catalog::subjects::detail(&db, "r-b")?;
+        assert_eq!(group["members"][0]["captured_at"], "2026-06-24");
+        Ok(())
+    }
+
+    #[test]
     fn birthday_prefers_a_different_scene_and_capture_year_near_the_event_date() -> TestResult {
         let db = catalog()?;
         frame(&db, "hall")?;

@@ -27,10 +27,10 @@ export function decodeState(input: unknown) {
   const data = record(input);
   const settings = record(data['settings']);
   const cadence_unit = unit(settings['cadence_unit']);
-  const { photos, photo_total, photo_days } = decodePhotos(data, 0);
+  const { photos, photo_total, photo_days, library_revision } = decodePhotos(data, 0);
   if (!photo_days) throw new Error('The server did not send a photo date index.');
   return {
-    library_revision: count(data['library_revision']),
+    library_revision,
     frame_revision: count(data['frame_revision']),
     analysis_pending: count(data['analysis_pending']),
     settings: {
@@ -86,6 +86,7 @@ export function decodePhotos(input: unknown, offset: number) {
   return {
     photos,
     photo_total: total,
+    library_revision: count(data['library_revision']),
     photo_days: data['photo_days'] === undefined ? undefined : photoDays(data['photo_days'], total),
   };
 }
@@ -112,12 +113,29 @@ function photoDays(input: unknown, total: number): PhotoDay[] {
   return days;
 }
 
+function dateSource(input: unknown) {
+  switch (input) {
+    case 'camera':
+    case 'manual':
+    case 'legacy':
+    case 'filename':
+    case 'filename_day':
+    case 'digitized':
+    case 'modified':
+    case 'file':
+      return input;
+    default:
+      throw new Error('Invalid photo date source.');
+  }
+}
+
 export function decodePhoto(input: unknown) {
   const photo = record(input);
   return {
     id: text(photo['id']),
     filename: nullable(photo['filename'], text),
     captured_at: nullable(photo['captured_at'], text),
+    date_source: nullable(photo['date_source'], dateSource),
     excluded: bool(photo['excluded']),
     analyzed: bool(photo['analyzed']),
     regions: list(photo['regions'], item => {

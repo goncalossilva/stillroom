@@ -57,6 +57,7 @@ const dimensions: readonly [keyof Crop, string][] = [
 
 type Catalog = {
   total: number;
+  revision: number;
   days: readonly PhotoDay[];
   pages: Map<number, readonly Photo[]>;
   pending: Map<number, AbortController>;
@@ -94,7 +95,14 @@ export function createPhotos({
   state: () => State;
   save: Save;
 }) {
-  let photoCatalog: Catalog = { total: 0, days: [], pages: new Map(), pending: new Map(), failed: new Set() };
+  let photoCatalog: Catalog = {
+    total: 0,
+    revision: state().library_revision,
+    days: [],
+    pages: new Map(),
+    pending: new Map(),
+    failed: new Set(),
+  };
   let photoGrid: PhotoGrid | undefined;
   let lastPosition: GridPosition | undefined;
   let groupByDate = true;
@@ -104,13 +112,14 @@ export function createPhotos({
     // Storage can be disabled. Keep the preference for this visit instead.
   }
   let activePhoto: Photo | undefined;
+  let dateEditor: { photoId: string; form: HTMLFormElement } | undefined;
   let editorReturn:
     | { top: number; selector: string; backgroundOpen: boolean; boxesHidden: boolean; themesOpen: boolean }
     | undefined;
   let photoSelection: Selection | undefined;
   let photoUpload: UploadBatch | undefined;
   let deletingPhotos = false;
-  const browser = createPhotoBrowser(() => photoCatalog, openPhoto);
+  const browser = createPhotoBrowser(() => photoCatalog, openPhoto, loadPhotoPage);
   const fileInput = required('#photo-files', HTMLInputElement);
   const regionLabels = new ResizeObserver(entries => {
     for (const { target } of entries) {
@@ -170,6 +179,7 @@ export function createPhotos({
       regionLabels.disconnect();
       browser.stop();
       activePhoto = undefined;
+      dateEditor = undefined;
       editorReturn = undefined;
     },
     restoreFocus,
@@ -182,9 +192,10 @@ export function createPhotos({
     total: number,
     days: readonly PhotoDay[],
     pages = new Map<number, readonly Photo[]>(),
+    revision = state().library_revision,
   ): void {
     for (const controller of photoCatalog.pending.values()) controller.abort();
-    photoCatalog = { total, days, pages, pending: new Map(), failed: new Set() };
+    photoCatalog = { total, revision, days, pages, pending: new Map(), failed: new Set() };
   }
 
   function uploadButton(): string {
@@ -240,9 +251,7 @@ export function createPhotos({
   function restoreFocus(): boolean {
     const origin = browser.origin;
     if (!photoGrid || !origin) return false;
-    const tile = find(`.photo-tile[data-id="${CSS.escape(origin.id)}"]`, workspace);
-    if (tile) tile.focus({ preventScroll: true });
-    else photoGrid.focus(origin.index);
+    photoGrid.focus(origin.index, false, origin.id);
     return true;
   }
 
@@ -432,13 +441,14 @@ export function createPhotos({
     const previousThemes = samePhoto ? modal.querySelector<HTMLDetailsElement>('.photo-themes') : null;
     const themesOpen =
       returning?.themesOpen ?? previousThemes?.open ?? photo.themes.some(theme => theme.enabled);
+    if (dateEditor?.photoId !== photo.id || focusAction === 'photo-date-edit') dateEditor = undefined;
     activePhoto = photo;
     const { themes } = state();
-    const title = photoTitle(photo, 'Photo details');
     dialog(
-      title,
+      photo.filename || 'Photo details',
       `<div class="stack photo-detail" data-photo="${html(photo.id)}">
-    <div class="spread"><p class="help">${[photo.filename && photo.captured_at && html(captureDate(photo)), photo.excluded && 'Excluded', photo.analyzed === false && 'Analysis pending'].filter(Boolean).join(' · ')}</p>
+    <div class="spread"><div class="spread photo-date-summary"><p class="help">${photoSummary(photo)}</p>
+      ${button('Edit date', 'photo-date-edit', { plain: true })}</div>
       <div class="actions">${button(photo.excluded ? 'Restore to rotation' : 'Exclude from frames', 'photo-exclude', { id: photo.id, plain: true })}
         ${button('Delete photo', 'photo-delete-one', { id: photo.id, plain: true, danger: true })}</div></div>
     <div class="region-stage"><div class="region-board"><img src="${thumbUrl(photo.id)}" alt="Photo being annotated"></div></div>
@@ -473,6 +483,7 @@ export function createPhotos({
     const board = $('.region-board', stage);
     const image = required('img', HTMLImageElement, board);
     browser.mount(photo, stage, image);
+    setupPhotoDate(photo);
     drawExistingRegions(board, photo.id, background, backgroundId);
     drawExistingRegions(board, photo.id, regions);
     regionLabels.disconnect();
@@ -513,6 +524,64 @@ export function createPhotos({
           },
         );
       });
+    }
+  }
+
+  function setupPhotoDate(photo: Photo): void {
+    const summary = $('.photo-date-summary', modal);
+    // Keep an in-progress native input and its original comparison values across label and theme saves.
+    if (dateEditor) show(dateEditor.form);
+    $('[data-action="photo-date-edit"]', summary).addEventListener('click', () => {
+      const form = document.createElement('form');
+      form.className = 'spread photo-date-editor';
+      form.innerHTML = `<span><input type="date" name="date" aria-label="Photo date" required min="0001-01-01" max="9999-12-31" value="${html(captureDay(photo))}"></span>
+        <button type="submit" class="button primary compact">Save</button>
+        ${button('Cancel', 'photo-date-cancel', { plain: true })}
+        ${photo.date_source === 'manual' ? button('Reset to original', 'photo-date-reset', { plain: true }) : ''}
+        ${formErrorMarkup()}`;
+      show(form);
+      field(form, 'date').focus();
+      bindForm(form, () => saveDate(value(form, 'date')));
+      $('[data-action="photo-date-cancel"]', form).addEventListener('click', () => {
+        dateEditor = undefined;
+        browser.setEditingDate(false);
+        form.remove();
+        const current = $('.photo-date-summary', modal);
+        current.hidden = false;
+        $('[data-action="photo-date-edit"]', current).focus();
+      });
+      const reset = find('[data-action="photo-date-reset"]', form);
+      if (reset instanceof HTMLButtonElement) {
+        reset.addEventListener('click', () => {
+          formError(form);
+          void run(
+            reset,
+            () => saveDate(null),
+            error => formError(form, error.message),
+          );
+        });
+      }
+    });
+
+    function show(form: HTMLFormElement): void {
+      dateEditor = { photoId: photo.id, form };
+      browser.setEditingDate(true);
+      summary.hidden = true;
+      summary.after(form);
+    }
+
+    function saveDate(date: string | null): Promise<void> {
+      return save(
+        {
+          op: 'photo_date',
+          photo_id: photo.id,
+          date,
+          previous: photo.captured_at,
+          previous_source: photo.date_source,
+        },
+        date === null ? 'Photo date reset.' : 'Photo date saved.',
+        { photoId: photo.id, focusAction: 'photo-date-edit' },
+      );
     }
   }
 
@@ -591,24 +660,12 @@ export function createPhotos({
     const controller = new AbortController();
     catalog.pending.set(offset, controller);
     try {
-      const {
-        photos,
-        photo_total: total,
-        photo_days: days,
-      } = await getPhotos(offset, catalog.total, controller.signal);
-      if (controller.signal.aborted) return;
-      if (catalog.total !== total) {
-        // Offset pages and date groups from different library sizes cannot be combined.
-        if (!days) throw new Error('Missing updated photo date index');
-        catalog.pending.delete(offset);
-        resetPhotoCatalog(total, days, new Map([[offset, photos]]));
-        updatePhotoDetail();
-      } else {
-        catalog.pages.set(offset, photos);
-        if (catalog.pages.size > 8) {
-          const first = catalog.pages.keys().next();
-          if (!first.done) catalog.pages.delete(first.value);
-        }
+      const page = await loadPhotoPage(offset, controller.signal);
+      if (!page || controller.signal.aborted) return;
+      catalog.pages.set(offset, page.photos);
+      if (catalog.pages.size > 8) {
+        const first = catalog.pages.keys().next();
+        if (!first.done) catalog.pages.delete(first.value);
       }
     } catch {
       if (controller.signal.aborted) return;
@@ -619,6 +676,28 @@ export function createPhotos({
         schedule();
       }
     }
+  }
+
+  async function loadPhotoPage(offset: number, signal: AbortSignal) {
+    const catalog = photoCatalog;
+    const {
+      photos,
+      photo_total: total,
+      photo_days: days,
+      library_revision: revision,
+    } = await getPhotos(offset, catalog.total, signal, catalog.revision);
+    if (signal.aborted || catalog !== photoCatalog) return;
+    // Even an edit within one day can shift every offset between two photos.
+    if (catalog.revision !== revision || catalog.total !== total) {
+      if (!days) throw new Error('Missing updated photo date index');
+      const pages = new Map<number, readonly Photo[]>();
+      // A browser request overlaps the current photo and need not be grid-aligned.
+      if (offset === photoPage(offset)) pages.set(offset, photos);
+      resetPhotoCatalog(total, days, pages, revision);
+      updatePhotoDetail();
+      schedule();
+    }
+    return { catalog: photoCatalog, offset, photos };
   }
 
   function isPhotoDropTarget(target: EventTarget | null): boolean {
@@ -650,12 +729,11 @@ export function createPhotos({
       }
       syncPhotoUpload();
     }
-    if (batch.added || batch.failed.length) {
-      try {
-        await updateWorkspace(reloadPhotoWorkspace, { wait: true });
-      } catch (error) {
-        batch.reloadError = `Could not reload the library: ${asError(error).message} Reload the page to try again.`;
-      }
+    // Even an exact duplicate can improve a photo’s date and move it in the gallery.
+    try {
+      await updateWorkspace(reloadPhotoWorkspace, { wait: true });
+    } catch (error) {
+      batch.reloadError = `Could not reload the library: ${asError(error).message} Reload the page to try again.`;
     }
     batch.busy = false;
     syncPhotoUpload();
@@ -735,7 +813,7 @@ export function createPhotos({
     const photo = 'id' in target ? target : undefined;
     const label = photo ? 'Delete photo' : `Delete ${photoCount(ids.length)}`;
     const preview = photo
-      ? `<figure class="delete-preview">${media(photo.id, 'delete-thumb')}<figcaption class="help">${html(photoTitle(photo, ''))}</figcaption></figure>`
+      ? `<figure class="delete-preview">${media(photo.id, 'delete-thumb')}<figcaption class="help">${html(photo.filename || (photo.captured_at && captureDate(photo)))}</figcaption></figure>`
       : '';
     const cancel = photo ? button('Cancel', 'photo-open', { id: photo.id }) : button('Cancel', 'modal-close');
     dialog(
@@ -937,13 +1015,28 @@ export function createPhotos({
   }
 }
 
-function photoTitle(photo: Photo, fallback: string): string {
-  return photo.filename || (photo.captured_at ? captureDate(photo) : fallback);
+function photoSummary(photo: Photo): string {
+  const day = captureDay(photo);
+  const estimated = ['filename', 'filename_day', 'digitized', 'modified', 'file'].includes(
+    photo.date_source ?? '',
+  );
+  return [
+    day ? `<time datetime="${html(day)}">${html(captureDate(photo))}</time>` : 'Unknown date',
+    day && estimated && 'Estimated',
+    photo.excluded && 'Excluded',
+    !photo.analyzed && 'Analysis pending',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+function captureDay(photo: Photo): string | undefined {
+  // A camera's local calendar day must not change in the dashboard's time zone.
+  return photo.captured_at?.slice(0, 10);
 }
 
 function captureDate(photo: Photo): string {
-  // EXIF dates describe the day at the camera, not at the dashboard.
-  return formatDate(photo.captured_at?.slice(0, 10));
+  return formatDate(captureDay(photo));
 }
 
 function photoError(error: Error): void {

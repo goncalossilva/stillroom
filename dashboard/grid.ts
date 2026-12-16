@@ -16,7 +16,11 @@ type GridOptions = {
   toggleSelection: (input: HTMLInputElement, extend: boolean, checked: boolean) => void;
 };
 
-export type GridPosition = { index: number; fraction: number };
+export type GridPosition = {
+  index: number;
+  fraction: number;
+  day?: { date: string | null; offset: number };
+};
 
 type PaintedRow = {
   node: HTMLDivElement;
@@ -53,8 +57,8 @@ export function photoPage(index: number): number {
   return Math.floor(index / pageSize) * pageSize;
 }
 
-// Both photos must belong to one page snapshot. A deletion and an upload
-// can shift page boundaries without changing the size of the library.
+// Both photos must belong to one page snapshot. A date correction can shift
+// page boundaries without changing the number of photos or even their days.
 export function photoNeighbor(
   photos: readonly Photo[] | undefined,
   offset: number,
@@ -73,7 +77,7 @@ export class PhotoGrid {
   private anchor: { scrollY: number; position: GridPosition } | undefined;
   private layout: PhotoLayout | undefined;
   private frame: number | undefined;
-  private pendingFocus: number | undefined;
+  private pendingFocus: { index: number; id: string | undefined } | undefined;
 
   constructor(
     private readonly element: HTMLElement,
@@ -124,7 +128,7 @@ export class PhotoGrid {
     return this.layout.position(offset, atBottom);
   }
 
-  focus(index: number, scroll = false): void {
+  focus(index: number, scroll = false, id?: string): void {
     const layout = this.layout;
     if (!layout) {
       find('[data-action="photo-upload"]')?.focus();
@@ -140,7 +144,7 @@ export class PhotoGrid {
       else if (bottom > window.innerHeight)
         window.scrollBy(0, Math.min(top - inset, bottom - window.innerHeight));
     }
-    this.pendingFocus = target;
+    this.pendingFocus = { index: target, id };
     this.paint();
   }
 
@@ -155,9 +159,9 @@ export class PhotoGrid {
     const activeElement = document.activeElement;
     const focused =
       activeElement instanceof HTMLElement && element.contains(activeElement)
-        ? activeElement.dataset['photoIndex']
+        ? activeElement.dataset
         : undefined;
-    const focusedIndex = focused == null ? undefined : Number(focused);
+    const focusedIndex = focused?.['photoIndex'] == null ? undefined : Number(focused['photoIndex']);
     let layout = this.layout;
     const changed =
       !layout ||
@@ -190,10 +194,12 @@ export class PhotoGrid {
       return;
     }
     const { total, rowCount } = layout;
-    const pending = this.pendingFocus ?? (changed ? focusedIndex : undefined);
+    const pending = this.pendingFocus?.index ?? (changed ? focusedIndex : undefined);
     const focus = pending == null ? undefined : Math.min(pending, total - 1);
+    const focusId = this.pendingFocus ? this.pendingFocus.id : (focused?.['id'] ?? focused?.['photoSelect']);
     const inset = this.inset();
     if (position) {
+      position = layout.rebase(position);
       this.active = Math.min(position.index, total - 1);
       const offset = layout.offset(position);
       window.scrollBy(0, element.getBoundingClientRect().top + offset - inset);
@@ -224,13 +230,17 @@ export class PhotoGrid {
     const controls = [...element.querySelectorAll('[data-photo-index]:not(:disabled)')].filter(
       node => node instanceof HTMLElement,
     );
+    // Prefer the same visible photo after a reorder, but don't scroll to a distant corrected date.
     const entry =
+      (focusId && controls.find(node => (node.dataset['id'] ?? node.dataset['photoSelect']) === focusId)) ||
       controls.find(node => Number(node.dataset['photoIndex']) === this.active) ||
-      (focus == null ? controls.find(node => Number(node.dataset['photoIndex']) >= firstIndex) : undefined);
+      (focus == null || catalog.pages.has(photoPage(focus))
+        ? controls.find(node => Number(node.dataset['photoIndex']) >= firstIndex)
+        : undefined);
     for (const control of controls) control.tabIndex = control === entry ? 0 : -1;
     element.tabIndex = entry ? -1 : 0;
     if (focus != null || (focusedIndex != null && !element.contains(document.activeElement))) {
-      this.pendingFocus = entry ? undefined : this.active;
+      this.pendingFocus = entry ? undefined : { index: this.active, id: focusId };
       (entry || element).focus({ preventScroll: true });
     }
   }
@@ -437,7 +447,24 @@ export class PhotoLayout {
   position(offset: number, atBottom = false): GridPosition {
     if (atBottom) return { index: this.total - 1, fraction: 1 };
     const row = this.row(this.rowAt(offset));
-    return { index: row.start, fraction: Math.min(1, (offset - row.top) / row.height) };
+    const position: GridPosition = {
+      index: row.start,
+      fraction: Math.min(1, (offset - row.top) / row.height),
+    };
+    if (this.dateHeight) {
+      const section = this.sectionAt(row.start, 'start');
+      position.day = { date: section.date, offset: row.start - section.start };
+    }
+    return position;
+  }
+
+  rebase(position: GridPosition): GridPosition {
+    // Keep a visible day in place if a correction moved a photo across it.
+    const { day } = position;
+    if (!day || !this.dateHeight) return position;
+    const section = this.sections.find(item => item.date === day.date);
+    if (!section) return position;
+    return { ...position, index: Math.min(section.start + day.offset, section.end - 1) };
   }
 
   offset({ index, fraction }: GridPosition): number {

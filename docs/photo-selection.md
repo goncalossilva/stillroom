@@ -26,6 +26,8 @@ Three distinctions matter:
 
 When a special date requires one particular name, Stillroom doesn’t penalize that name for repeating. It can still vary companions, and it puts more weight on changes of scene and year.
 
+[Photo dates](photo-analysis.md#where-photo-dates-come-from) can help vary the year and favor pictures taken near a named occasion. Stillroom uses your corrections, recorded capture dates, dates retained from older imports and estimates from camera-style filename timestamps. Weaker estimates affect only the gallery. Photo dates never set wake times or decide which photos qualify.
+
 ## How far back does it look?
 
 A scheduled **offer** counts as soon as Stillroom gives a frame the photo URL, even if the frame hasn’t downloaded it. A reported failure or a wake with no photo doesn’t count. A retry reuses the offer if the frame sends the same `pull_id` or `cron_time`. Without either match, Stillroom treats the request as a new wake.

@@ -19,6 +19,8 @@ The Rust queue invokes `python -m worker.index` in the network-isolated worker. 
 
 The web service validates uploads and writes normalized JPEGs. The worker analyzes those copies at startup and after relevant changes, without any access to a folder of originals. It reuses completed analysis: a theme edit rescores that theme without encoding unchanged photos again.
 
+The importer reads [date evidence](dates.py) before stripping metadata. On upgrade, the worker checks saved filenames of undated photos once. It never uses the modification time of a server-side copy. A manual correction is stored separately from any imported date.
+
 On upgrade, the worker automatically checks previously analyzed photos with no cat boxes once. For photos with multiple automatic cat boxes, it applies the same geometry rule as on new uploads without rerunning the detector. **Reviews on a removed duplicate, including confirmed names, are discarded, not transferred.** The surviving box keeps its own crop, vector and reviews. Unnamed survivors go through normal matching. Hand-drawn boxes are untouched. Both passes resume after interruptions. Duplicate cleanup waits until excluded photos are included again.
 
 ## Development checks

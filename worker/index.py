@@ -18,6 +18,7 @@ import numpy as np
 from PIL import Image
 
 from .cat_head import CatHeadFinder
+from .dates import filename_date
 from .inference import (
     BODY_MODEL,
     CAT_MODEL,
@@ -65,6 +66,7 @@ def run(data: Path, *, model_dir: Path = MODEL_DIR) -> None:
         worker_tables(db)
         if not db.execute("SELECT 1 FROM photos WHERE available LIMIT 1").fetchone():
             return
+        recover_dates(db)
         cleanup_cat_boxes(db)
         analysis = Analyzer(model_dir)
         recover_cats(db, analysis)
@@ -85,7 +87,12 @@ def worker_tables(db: sqlite3.Connection) -> None:
           prompt TEXT NOT NULL, model TEXT NOT NULL, embedding BLOB NOT NULL)
     """)
     # Snapshot existing photos before analyzing new uploads. Empty queues record completion.
-    # Excluded photos stay in the snapshot until they are included again.
+    snapshot_photos(
+        db,
+        "worker_date_recovery",
+        "SELECT id FROM photos WHERE available AND captured_at IS NULL AND filename IS NOT NULL",
+    )
+    # Excluded photos stay in the cat snapshots until they are included again.
     snapshot_photos(
         db, "worker_cat_recovery", f"SELECT p.id FROM photos p WHERE {CAT_RECOVERY_CANDIDATE}"
     )
@@ -107,6 +114,25 @@ def snapshot_photos(
         db.execute(f"""CREATE TABLE {table}(
             photo_id TEXT PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE)""")
         db.execute(f"INSERT INTO {table} {query}", params)
+
+
+def recover_dates(db: sqlite3.Connection) -> None:
+    # Originals aren't retained. Use only the saved name, never a derivative's mtime.
+    while batch := db.execute("""SELECT q.photo_id,p.filename FROM worker_date_recovery q
+            JOIN photos p ON p.id=q.photo_id ORDER BY q.photo_id LIMIT 256""").fetchall():
+        updates = [
+            (*stamp, pid, name) for pid, name in batch if (stamp := filename_date(name)).value
+        ]
+        with db:
+            # A concurrent reupload or deletion wins. Commit misses with the batch too.
+            db.executemany(
+                """UPDATE photos SET captured_at=?,date_source=?
+                   WHERE id=? AND available AND captured_at IS NULL AND filename=?""",
+                updates,
+            )
+            db.executemany(
+                "DELETE FROM worker_date_recovery WHERE photo_id=?", ((pid,) for pid, _ in batch)
+            )
 
 
 def cleanup_cat_boxes(db: sqlite3.Connection) -> None:

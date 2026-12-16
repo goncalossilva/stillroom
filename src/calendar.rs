@@ -133,7 +133,7 @@ pub(crate) fn parse_times(times: &[impl AsRef<str>]) -> Result<Vec<Time>, &'stat
         .collect()
 }
 
-fn parse_date(value: &str, annual: bool, field: &str) -> Result<Date, String> {
+pub(crate) fn parse_date(value: &str, annual: bool, field: &str) -> Result<Date, String> {
     let full = if annual && value.len() == 5 {
         format!("2000-{value}") // Validate against a leap year so 02-29 can recur.
     } else {

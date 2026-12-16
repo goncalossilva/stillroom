@@ -1,26 +1,31 @@
-import { getPhotos } from './api.js';
+import { getPhotoIds } from './api.js';
 import { isRecord, pageSize, type Photo } from './contracts.js';
 import { isUpdating, modal } from './dialogs.js';
 import { $, icon, required } from './dom.js';
 import { photoNeighbor, photoPage } from './grid.js';
 
-type CatalogView = { total: number; pages: ReadonlyMap<number, readonly Photo[]> };
+type CatalogView = { total: number; revision: number; pages: ReadonlyMap<number, readonly Photo[]> };
+type Page = { catalog: CatalogView; offset: number; photos: readonly Photo[] };
 type Tile = { id: string; index: number };
-type Position = Tile & { origin: Tile };
+type Position = Tile & { origin: Tile; revision: number | undefined };
 type Direction = -1 | 1;
 
 const orderChanged = 'The gallery order changed. Close this photo and reopen it from the gallery.';
 const interactive = 'a, button, input, select, textarea, summary, [contenteditable]';
 
-export function createPhotoBrowser(catalogView: () => CatalogView, open: (photo: Photo) => void) {
+export function createPhotoBrowser(
+  catalogView: () => CatalogView,
+  open: (photo: Photo) => void,
+  loadPage: (offset: number, signal: AbortSignal) => Promise<Page | undefined>,
+) {
   let position: Position | undefined;
-  let fetched: { catalog: CatalogView; offset: number; photos: readonly Photo[] } | undefined;
+  let fetched: Page | undefined;
   let request: AbortController | undefined;
   let view: ReturnType<typeof setupControls> | undefined;
 
   modal.addEventListener('keydown', event => {
     if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    if (!view || !mounted(view)) return;
+    if (!view || view.editingDate || !mounted(view)) return;
     const direction = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : undefined;
     if (direction == null) return;
     const target = event.target;
@@ -32,11 +37,16 @@ export function createPhotoBrowser(catalogView: () => CatalogView, open: (photo:
   return {
     start(id: string, index: number) {
       stop();
-      position = { id, index, origin: { id, index } };
+      position = { id, index, origin: { id, index }, revision: catalogView().revision };
     },
     stop,
     get origin() {
       return position?.origin;
+    },
+    setEditingDate(editing: boolean) {
+      if (!view || !position || !mounted(view)) return;
+      view.editingDate = editing;
+      view.sync(position.index, catalogView().total, editing || Boolean(request));
     },
     deleted(id: string) {
       // The grid may still be loading the opening tile after deleting a neighbor.
@@ -57,15 +67,20 @@ export function createPhotoBrowser(catalogView: () => CatalogView, open: (photo:
           typeof origin['id'] !== 'string'
         )
           return;
-        position = { id: photo.id, index, origin: { id: origin['id'], index: origin['index'] } };
+        const revision = entry['galleryRevision'];
+        position = {
+          id: photo.id,
+          index,
+          origin: { id: origin['id'], index: origin['index'] },
+          revision: isIndex(revision) ? revision : undefined,
+        };
       }
-      if (isRecord(entry) && entry['galleryIndex'] !== position.index)
-        history.replaceState({ ...entry, galleryIndex: position.index, galleryOrigin: position.origin }, '');
       modal.classList.add('browsing-photos');
       request?.abort();
       request = undefined;
-      const controls = setupControls(stage, position.index, catalogView().total);
+      const controls = setupControls(stage);
       view = controls;
+      void step(controls);
       controls.previous.addEventListener('click', () => void step(controls, -1));
       controls.next.addEventListener('click', () => void step(controls, 1));
       bindSwipe(stage, image, direction => void step(controls, direction));
@@ -73,9 +88,7 @@ export function createPhotoBrowser(catalogView: () => CatalogView, open: (photo:
   };
 
   function isIndex(value: unknown): value is number {
-    return (
-      typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value < catalogView().total
-    );
+    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
   }
 
   function stop(): void {
@@ -87,22 +100,51 @@ export function createPhotoBrowser(catalogView: () => CatalogView, open: (photo:
     modal.classList.remove('browsing-photos');
   }
 
-  async function step(controls: NonNullable<typeof view>, direction: Direction): Promise<void> {
-    if (!position || request || isUpdating() || !mounted(controls)) return;
+  // Re-establish the current position when mounting after a save or history navigation,
+  // and again if an overlapping page reveals a newer snapshot while stepping.
+  async function step(controls: NonNullable<typeof view>, direction?: Direction): Promise<void> {
+    if (!position || request || controls.editingDate || (direction && isUpdating()) || !mounted(controls))
+      return;
     const from = position;
-    const index = from.index + direction;
-    const catalog = catalogView();
-    if (index < 0 || index >= catalog.total || from.index >= catalog.total) return;
     const controller = new AbortController();
     request = controller;
     const current = () => !controller.signal.aborted && mounted(controls);
     let next: Photo | undefined;
     let failure = '';
     try {
-      const offset = photoPage(from.index);
-      if (fetched?.catalog === catalog) next = photoNeighbor(fetched.photos, fetched.offset, from, direction);
-      next ??= photoNeighbor(catalog.pages.get(offset), offset, from, direction) ?? (await load());
-      if (catalogView() !== catalog || !next || next.id === from.id) throw new Error(orderChanged);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const catalog = catalogView();
+        if (from.revision !== catalog.revision) {
+          let index = cachedIndex(catalog, from.id);
+          if (index == null) {
+            loading(catalog.total);
+            const ids = await getPhotoIds();
+            if (!current()) return;
+            if (catalog !== catalogView()) continue;
+            index = ids.indexOf(from.id);
+            if (ids.length !== catalog.total || index < 0) throw new Error(orderChanged);
+          }
+          from.index = index;
+          from.revision = catalog.revision;
+        }
+        if (!direction || from.index + direction < 0 || from.index + direction >= catalog.total) return;
+        if (fetched?.catalog === catalog)
+          next = photoNeighbor(fetched.photos, fetched.offset, from, direction);
+        const offset = photoPage(from.index);
+        next ??= photoNeighbor(catalog.pages.get(offset), offset, from, direction);
+        if (!next) {
+          loading(catalog.total);
+          // Overlap the current photo when paging in either direction.
+          const start = direction === 1 ? from.index : Math.max(0, from.index - pageSize + 1);
+          const page = await loadPage(start, controller.signal);
+          if (!current()) return;
+          fetched = page;
+          if (catalog !== catalogView()) continue;
+          next = photoNeighbor(page?.photos, start, from, direction);
+        }
+        break;
+      }
+      if (!next || next.id === from.id) throw new Error(orderChanged);
     } catch (error) {
       failure =
         error instanceof Error && error.message === orderChanged
@@ -111,30 +153,51 @@ export function createPhotoBrowser(catalogView: () => CatalogView, open: (photo:
     } finally {
       if (request === controller) request = undefined;
       if (current()) {
+        const entry: unknown = history.state;
+        if (
+          isRecord(entry) &&
+          (entry['galleryIndex'] !== from.index || entry['galleryRevision'] !== from.revision)
+        ) {
+          history.replaceState(
+            {
+              ...entry,
+              galleryIndex: from.index,
+              galleryOrigin: from.origin,
+              galleryRevision: from.revision,
+            },
+            '',
+          );
+        }
         controls.status.textContent = failure;
-        controls.sync(from.index, catalogView().total);
+        controls.sync(from.index, catalogView().total, controls.editingDate);
       }
     }
 
-    if (!next || failure || !current() || isUpdating()) return;
+    // Editing can start while an adjacent photo is still loading.
+    if (!next || !direction || failure || !current() || isUpdating() || controls.editingDate) return;
     const focus = document.activeElement;
-    position = { id: next.id, index, origin: from.origin };
+    position = { ...from, id: next.id, index: from.index + direction };
     open(next);
     // Keep Enter/Space usable for successive moves, including at the boundary.
     if (focus === controls.previous) view?.previous.focus({ preventScroll: true });
     if (focus === controls.next) view?.next.focus({ preventScroll: true });
 
-    async function load(): Promise<Photo | undefined> {
+    function loading(total: number): void {
       controls.status.textContent = 'Loading photo…';
-      controls.sync(from.index, catalog.total, true);
-      // Overlap the current photo when paging in either direction.
-      const offset = direction === 1 ? from.index : Math.max(0, from.index - pageSize + 1);
-      const result = await getPhotos(offset, catalog.total, controller.signal);
-      if (!current()) return undefined;
-      if (result.photo_total !== catalog.total) throw new Error(orderChanged);
-      fetched = { catalog, offset, photos: result.photos };
-      return photoNeighbor(result.photos, offset, from, direction);
+      controls.sync(from.index, total, true);
     }
+  }
+
+  function cachedIndex(catalog: CatalogView, id: string): number | undefined {
+    if (fetched?.catalog === catalog) {
+      const index = fetched.photos.findIndex(photo => photo.id === id);
+      if (index >= 0) return fetched.offset + index;
+    }
+    for (const [offset, photos] of catalog.pages) {
+      const index = photos.findIndex(photo => photo.id === id);
+      if (index >= 0) return offset + index;
+    }
+    return undefined;
   }
 }
 
@@ -142,7 +205,7 @@ function mounted({ nav, hash }: ReturnType<typeof setupControls>): boolean {
   return modal.open && nav.isConnected && location.hash === hash;
 }
 
-function setupControls(stage: HTMLElement, index: number, total: number) {
+function setupControls(stage: HTMLElement) {
   const nav = document.createElement('nav');
   nav.className = 'photo-browse';
   nav.setAttribute('aria-label', 'Browse photos');
@@ -161,8 +224,7 @@ function setupControls(stage: HTMLElement, index: number, total: number) {
     previous.setAttribute('aria-disabled', String(busy || index <= 0 || index >= total));
     next.setAttribute('aria-disabled', String(busy || index >= total - 1));
   }
-  sync(index, total);
-  return { nav, previous, next, status, sync, hash: location.hash };
+  return { nav, previous, next, status, sync, hash: location.hash, editingDate: false };
 }
 
 function bindSwipe(stage: HTMLElement, image: HTMLImageElement, step: (direction: Direction) => void) {

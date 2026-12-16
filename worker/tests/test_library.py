@@ -24,10 +24,17 @@ class LibraryTest(unittest.TestCase):
         self.addCleanup(self.db.close)
         test_catalog(self.db)
 
-    def cli(self, f: BinaryIO, name: str = "") -> subprocess.CompletedProcess[str]:
+    def cli(
+        self, f: BinaryIO, name: str = "", modified: str = ""
+    ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [sys.executable, "-m", "worker.library"],
-            env={**os.environ, "DATA_DIR": str(self.data), "PHOTO_NAME": name},
+            env={
+                **os.environ,
+                "DATA_DIR": str(self.data),
+                "PHOTO_NAME": name,
+                "PHOTO_MODIFIED": modified,
+            },
             stdin=f,
             capture_output=True,
             text=True,
@@ -65,6 +72,75 @@ class LibraryTest(unittest.TestCase):
         self.assertEqual(set(self.data.rglob("*.jpg")), {thumb, source})
         self.assertNotEqual(source.read_bytes(), original)
 
+    def test_reupload_only_improves_date_evidence_and_never_uses_server_mtime(self) -> None:
+        query = "SELECT captured_at,date_source FROM photos"
+        with tempfile.TemporaryFile(dir=self.data) as f:
+            Image.new("RGB", (40, 20)).save(f, "PNG")
+            f.flush()
+            added = import_upload(self.db, self.data, f, "cat.png", "2025-02-29")
+            self.assertEqual(self.db.execute(query).fetchone(), (None, None))
+            duplicate = {"status": "duplicate", "id": added["id"]}
+            uploaded = self.cli(f, "cat.png", "2025-03-04")
+            self.assertEqual(json.loads(uploaded.stdout), duplicate)
+            self.assertEqual(self.db.execute(query).fetchone(), ("2025-03-04", "file"))
+            self.assertEqual(
+                import_upload(self.db, self.data, f, "Screenshot_20230302_012345.png"), duplicate
+            )
+            self.assertEqual(self.db.execute(query).fetchone(), ("2023-03-02", "filename_day"))
+            name = "folder%5CIMG_20200618_012345.png"
+            self.assertEqual(import_upload(self.db, self.data, f, name), duplicate)
+            self.assertEqual(self.db.execute(query).fetchone(), ("2020-06-18T01:23:45", "filename"))
+            before = self.db.total_changes
+            self.assertEqual(
+                import_upload(self.db, self.data, f, "cat.png", "2026-03-01"), duplicate
+            )
+            self.assertEqual(self.db.total_changes, before)
+            self.assertEqual(
+                self.db.execute("SELECT filename FROM photos").fetchone(), ("cat.png",)
+            )
+
+    def test_duplicate_enriches_an_old_row_without_changing_reviews_or_files(self) -> None:
+        with tempfile.TemporaryFile(dir=self.data) as f:
+            exif = Image.Exif()
+            exif[36867] = "2004:11:12 23:14:15"
+            exif[36881] = "bad"
+            Image.new("RGB", (40, 20)).save(f, "JPEG", exif=exif)
+            f.flush()
+            added = import_upload(self.db, self.data, f, "IMG_20190203_010203.jpg")
+            paths = [Path(p) for p in self.db.execute("SELECT source,thumb FROM photos").fetchone()]
+            before = [p.stat().st_ino for p in paths]
+            with self.db:
+                self.db.execute("""UPDATE photos SET captured_at='2019-02-03T01:02:03',
+                    date_source='filename',date_override='1998-02-01',excluded=1,
+                    embedding=x'02',model='done'""")
+            result = import_upload(self.db, self.data, f, "other.jpg", "2022-10-11")
+            self.assertEqual(result, {"status": "duplicate", "id": added["id"]})
+            self.assertEqual(
+                self.db.execute("""SELECT captured_at,date_source,date_override,excluded,
+                    embedding,model FROM photos""").fetchone(),
+                ("2004-11-12T23:14:15", "camera", "1998-02-01", 1, b"\x02", "done"),
+            )
+            self.assertEqual([p.stat().st_ino for p in paths], before)
+
+    def test_reupload_identifies_a_legacy_edit_date_but_preserves_an_unexplained_one(self) -> None:
+        with tempfile.TemporaryFile(dir=self.data) as f:
+            exif = Image.Exif()
+            exif[306] = "2022:06:23 23:10:17"
+            exif[36881] = "-03:00"
+            Image.new("RGB", (40, 20)).save(f, "JPEG", exif=exif)
+            f.flush()
+            import_upload(self.db, self.data, f, "cat.jpg")
+            query = "SELECT captured_at,date_source FROM photos"
+            with self.db:
+                self.db.execute("""UPDATE photos SET date_source=NULL,
+                    captured_at='2022-06-23T23:10:17-03:00'""")
+            import_upload(self.db, self.data, f, "cat.jpg")
+            self.assertEqual(self.db.execute(query).fetchone(), ("2022-06-23T23:10:17", "modified"))
+            with self.db:
+                self.db.execute("UPDATE photos SET date_source=NULL,captured_at='2001-02-03'")
+            import_upload(self.db, self.data, f, "IMG_20150102_123456.jpg", "2025-07-08")
+            self.assertEqual(self.db.execute(query).fetchone(), ("2001-02-03", None))
+
     def test_missing_derivative_and_deleted_id_can_be_uploaded_again(self) -> None:
         with tempfile.TemporaryFile(dir=self.data) as f:
             image = Image.new("RGB", (40, 20), "red")
@@ -97,7 +173,8 @@ class LibraryTest(unittest.TestCase):
                 self.db.execute("DELETE FROM regions")
                 self.db.execute(
                     """UPDATE photos SET available=0, excluded=0, embedding=NULL, model='',
-                       captured_at=NULL, width=0, height=0, filename=NULL, source='', thumb=''"""
+                       captured_at=NULL, date_source=NULL, width=0, height=0,
+                       filename=NULL, source='', thumb=''"""
                 )
             source.unlink()
             thumb.unlink()
@@ -106,9 +183,9 @@ class LibraryTest(unittest.TestCase):
             self.assertEqual(
                 self.db.execute(
                     """SELECT id,available,excluded,model,embedding,
-                              captured_at,width,height,filename FROM photos"""
+                              captured_at,date_source,width,height,filename FROM photos"""
                 ).fetchall(),
-                [(digest, 1, 0, "", None, "2022-06-23T23:10:17", 40, 20, "restored.jpg")],
+                [(digest, 1, 0, "", None, "2022-06-23T23:10:17", "camera", 40, 20, "restored.jpg")],
             )
             self.assertEqual(self.db.execute("SELECT name FROM labels").fetchall(), [])
 
