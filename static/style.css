@@ -299,17 +299,28 @@ a.region-box:focus-visible { outline: 2px solid white; box-shadow: 0 0 0 6px var
 .unmatched-themes .icon { color: var(--accent); margin-right: .65rem; }
 .theme-photos { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .8rem; }
 .theme-review > * + * { margin-top: 1.75rem; }
-.theme-review details + details { margin-top: 0; }
-.theme-review details + details > summary { border-top: 0; }
-.theme-review details[open] + details > summary { margin-top: 1.75rem; border-top: 1px solid var(--line); }
-.theme-review .section-head { margin: 0 0 .45rem; gap: .2rem .8rem; }
-.theme-review .photo-toolbar { padding-block: .2rem; }
-.theme-review .appearance { scroll-margin-block: 6rem; }
-.theme-review .actions { margin-left: auto; }
-.theme-review .help { margin: 0 0 .8rem; }
+.theme-review details { border-top: 1px solid var(--line); }
+.theme-review details:not([open]) { border-bottom: 1px solid var(--line); }
+.theme-review details:not([open]) + details { margin-top: 0; border-top: 0; }
+.theme-review .section-summary { border: 0; }
+/* Keep Select beside the heading, outside the disclosure's click target. */
+@supports selector(::details-content) {
+  .theme-review details[open] { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: .8rem; }
+  .theme-review details[open]::details-content { display: contents; }
+  .theme-review details[open] > summary { justify-content: start; gap: .5rem; }
+  .theme-review details > :is(.help, .theme-matches) { grid-column: 1 / -1; }
+}
+.theme-review .section-head { min-height: 42px; margin: 0 0 .45rem; gap: .2rem .8rem; }
 .theme-review .section-head:has(+ .help) { margin-bottom: 0; }
-.theme-review .appearance input { position: absolute; top: .55rem; left: .55rem; width: 1.5rem; height: 1.5rem; margin: 0; accent-color: var(--ink); cursor: pointer; }
-.theme-review .appearance:has(:checked) .photo-tile { outline: 2px solid var(--ink); outline-offset: 2px; }
+.theme-review .help { margin: 0 0 .8rem; }
+.theme-selection { padding: 0; border: 0; }
+.theme-selection .photo-toolbar { flex-wrap: wrap; gap: .2rem 1rem; margin-bottom: .45rem; padding-block: .2rem; }
+.theme-selection .photo-toolbar > .spread { flex: 1 1 15rem; flex-wrap: wrap; gap: .2rem 1.5rem; justify-content: start; }
+.theme-selection .theme-decisions { margin-left: auto; }
+.theme-selection input { scroll-margin-block: 6rem; }
+.theme-selection .photo-choice:has(:checked:not(:focus-visible)) { outline: 2px solid var(--ink); outline-offset: 2px; }
+.theme-selection input:disabled { cursor: not-allowed; }
+.theme-selection input:disabled + .photo-checkbox { opacity: .5; }
 
 /* Calendar and forms */
 .calendar { max-width: 860px; margin: auto; }
@@ -415,8 +426,8 @@ dialog::backdrop { background: #211d196b; }
   .navigation a { font-size: clamp(.66rem, 3.05vw, .78rem); letter-spacing: .03em; }
   .theme-covers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .theme-covers .media { aspect-ratio: 4 / 3; }
-  .theme-review .actions { --action-gap: .65rem; gap: .65rem; }
-  .theme-review .appearance input { width: 1.65rem; height: 1.65rem; }
+  .theme-selection .photo-toolbar > .spread { justify-content: space-between; }
+  .theme-selection .actions { --action-gap: .65rem; gap: .65rem; }
   .theme-covers + .unmatched-themes { margin-top: 1.8rem; }
   .photo-upload-feedback .spread > span, .photo-date-editor > span { flex-basis: 100%; }
   .frame-switch { margin-top: .55rem; font-size: .92rem; }

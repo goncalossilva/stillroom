@@ -106,12 +106,8 @@ export function createThemes(save: Save) {
   }
 
   function show(root: HTMLElement, theme: ThemeDetail) {
-    // Keep an open shortlist and unrelated selections when reviewing or editing a photo.
-    const previous = new Map<string, Set<string>>();
-    for (const section of root.querySelectorAll<HTMLElement>('[data-section]')) {
-      const key = section.dataset['section'];
-      if (key && !section.matches('details:not([open])')) previous.set(key, new Set(selected(section)));
-    }
+    // Keep open disclosures and unfinished selections across photo edits and reviews.
+    const previous = find('.theme-review', root);
     root.innerHTML = `<a class="subjects-back" href="#themes">${icon('arrow')} All themes</a>
       <div class="subject-head"><div><h1>${html(theme.name)}</h1><p class="help">${html(theme.description)}</p></div>
       ${button('Edit theme', 'theme-edit', { plain: true, href: dialogHref('edit') })}</div>
@@ -125,35 +121,75 @@ export function createThemes(save: Save) {
       const disclosure = key === 'possible' || key === 'rejected';
       const section = document.createElement(disclosure ? 'details' : 'section');
       section.dataset['section'] = key;
-      const title = `<h2>${sections[key]} (${theme[key].length})</h2>`;
+      const before = previous && find(`[data-section="${key}"]`, previous);
+      const title = `<h2 id="theme-${key}">${sections[key]} (${theme[key].length})</h2>`;
+      const select = button('Select', 'theme-select', {
+        id: key,
+        plain: true,
+        extra: `aria-describedby="theme-${key}"`,
+      });
       if (section instanceof HTMLDetailsElement) {
-        section.innerHTML = `<summary class="section-summary">${title}${icon('chevron')}</summary>`;
-        section.open = previous.has(key);
-      }
+        section.innerHTML = `<summary class="section-summary">${title}${icon('chevron')}</summary>${select}`;
+        section.open = before instanceof HTMLDetailsElement && before.open;
+      } else section.innerHTML = `<div class="section-head">${title}${select}</div>`;
       section.insertAdjacentHTML(
         'beforeend',
-        `<div class="section-head">${disclosure ? '' : title}
-        <div class="actions">${button('Select all', 'theme-all', { id: key, plain: true })}</div></div>
-        ${key === 'possible' ? '<p class="help">These won’t count for your frames unless you confirm them.</p>' : ''}
+        `${key === 'possible' ? '<p class="help">These won’t count for your frames unless you confirm them.</p>' : ''}
         ${key === 'suggested' ? '<p class="help">Suggestions already count for your frames.</p>' : ''}
-        <div class="theme-photos">${theme[key]
-          .map(
-            (id, i) => `<div class="appearance">
-            <a class="photo-tile" href="${html(photoHref(id))}" data-action="photo-open" aria-label="Open photo ${i + 1}">${media(id)}</a>
-            <input type="checkbox" value="${html(id)}" aria-label="Select photo ${i + 1}"${previous.get(key)?.has(id) ? ' checked' : ''}>
-          </div>`,
-          )
-          .join('')}</div>`,
+        <div class="theme-matches"></div>`,
       );
       review.append(section);
-      bindReview(section, theme, key);
+      // A successful save refreshes the theme while its own picker is disabled.
+      const picker = before && find('.theme-selection:enabled', before);
+      showPhotos(section, theme, key, picker ? new Set(selected(picker)) : undefined);
     }
   }
 
-  function bindReview(section: HTMLElement, theme: ThemeDetail, key: ThemeSection) {
-    const actions = $('.actions', section);
-    const all = $('[data-action="theme-all"]', actions);
-    const boxes = [...section.querySelectorAll('input')];
+  function showPhotos(section: HTMLElement, theme: ThemeDetail, key: ThemeSection, checked?: Set<string>) {
+    const select = $('[data-action="theme-select"]', section);
+    const matches = $('.theme-matches', section);
+    select.hidden = !!checked;
+    if (!checked) {
+      matches.innerHTML = `<div class="theme-photos">${theme[key]
+        .map(
+          (id, i) =>
+            `<a class="photo-tile" href="${html(photoHref(id))}" data-action="photo-open" aria-label="Open photo ${i + 1}">${media(id)}</a>`,
+        )
+        .join('')}</div>`;
+      select.onclick = () => {
+        showPhotos(section, theme, key, new Set());
+        $('[data-action="theme-all"]', matches).focus();
+      };
+      return;
+    }
+
+    matches.innerHTML = `<fieldset class="theme-selection" aria-labelledby="theme-${key}">
+      <div class="photo-toolbar spread">
+        <div class="spread"><span role="status" class="muted"></span><div class="actions">
+          ${button('Select all', 'theme-all', { id: key, plain: true })}
+          ${button('Cancel', 'theme-cancel', { id: key, plain: true })}
+        </div></div>
+        <div class="actions theme-decisions"></div>
+      </div>
+      <div class="theme-photos">${theme[key]
+        .map(
+          (id, i) => `<div class="photo-tile photo-choice">${media(id)}
+          <input type="checkbox" value="${html(id)}" aria-label="Select photo ${i + 1}"${checked.has(id) ? ' checked' : ''}>
+          <span class="photo-checkbox" aria-hidden="true">${icon('check')}</span></div>`,
+        )
+        .join('')}</div></fieldset>`;
+    const picker = required('.theme-selection', HTMLFieldSetElement, matches);
+    const cancel = () => {
+      showPhotos(section, theme, key);
+      select.focus();
+    };
+    $('[data-action="theme-cancel"]', picker).onclick = cancel;
+    picker.onkeydown = event => {
+      if (event.key === 'Escape' && !picker.disabled) cancel();
+    };
+    const actions = $('.theme-decisions', picker);
+    const all = $('[data-action="theme-all"]', picker);
+    const boxes = [...picker.querySelectorAll('input')];
     const limit = Math.min(boxes.length, selectionLimit);
     const selectLabel = boxes.length > limit ? `Select first ${limit}` : 'Select all';
     const choices: Decision[] =
@@ -173,47 +209,56 @@ export function createThemes(save: Save) {
         }),
       );
       const control = required(`[data-action="theme-${decision}"]`, HTMLButtonElement, actions);
-      control.onclick = () => {
-        const ids = selected(section);
-        if (!ids.length) return;
-        const { id, name, description } = theme;
-        void run(control, async () => {
-          try {
-            await save(
-              { op: 'theme_review', id, name, description, section: key, decision, ids },
-              'Theme updated.',
-            );
-          } catch (error) {
-            if (error instanceof ApiError && error.status === 409 && section.isConnected) {
-              const root = $('.theme-library', workspace);
-              const fresh = await getTheme(id);
-              if (section.isConnected) show(root, fresh);
-            }
-            throw error;
-          }
-        });
-      };
+      control.onclick = () => void run(control, () => saveReview(section, theme, key, decision));
     }
     const sync = () => {
-      const count = selected(section).length;
-      $('.section-head', section).classList.toggle('photo-toolbar', count > 0);
+      const count = selected(picker).length;
+      $('[role="status"]', picker).textContent = `${count} selected`;
       all.textContent = count === limit ? 'Clear' : selectLabel;
       if (limit < boxes.length) {
         for (const box of boxes) box.disabled = count >= limit && !box.checked;
       }
-      for (const decision of choices) {
-        const control = $(`[data-action="theme-${decision}"]`, actions);
-        control.hidden = !count;
-        control.textContent = `${decisions[decision]}${decision === 'reset' ? '' : ` ${count}`}`;
-      }
+      for (const control of actions.querySelectorAll('button')) control.disabled = !count;
     };
     all.onclick = () => {
-      const check = selected(section).length < limit;
+      const check = selected(picker).length < limit;
       for (const [i, box] of boxes.entries()) box.checked = check && i < limit;
       sync();
     };
-    section.onchange = sync;
+    picker.onchange = sync;
     sync();
+  }
+
+  async function saveReview(section: HTMLElement, theme: ThemeDetail, key: ThemeSection, decision: Decision) {
+    const root = $('.theme-library', workspace);
+    const picker = required('.theme-selection', HTMLFieldSetElement, section);
+    const ids = selected(picker);
+    if (!ids.length) return;
+    const { id, name, description } = theme;
+    let fresh: ThemeDetail | undefined;
+    picker.disabled = true;
+    try {
+      await save(
+        { op: 'theme_review', id, name, description, section: key, decision, ids },
+        'Theme updated.',
+      );
+      // The write can succeed even when reloading the theme fails.
+      if (picker.isConnected) showPhotos(section, theme, key);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409 && section.isConnected)
+        fresh = await getTheme(id);
+      throw error;
+    } finally {
+      picker.disabled = false;
+      if (fresh && section.isConnected) show(root, fresh);
+      if (
+        root.isConnected &&
+        (document.activeElement === document.body || document.activeElement === workspace)
+      ) {
+        const next = find(`[data-section="${key}"] button:not([hidden])`, root);
+        (next ?? $('[data-action="theme-edit"]', root)).focus({ preventScroll: true });
+      }
+    }
   }
 }
 
