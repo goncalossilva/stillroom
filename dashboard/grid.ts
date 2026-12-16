@@ -314,9 +314,9 @@ export class PhotoGrid {
       const top = this.element.getBoundingClientRect().top + row.top;
       const bottom = top + row.height - layout.gap;
       const inset = this.inset();
+      const limit = viewportBottom();
       if (top < inset) window.scrollBy(0, top - inset);
-      else if (bottom > window.innerHeight)
-        window.scrollBy(0, Math.min(top - inset, bottom - window.innerHeight));
+      else if (bottom > limit) window.scrollBy(0, Math.min(top - inset, bottom - limit));
     }
     this.pendingFocus = { index: target, id };
     this.paint();
@@ -560,7 +560,7 @@ export function bindGalleryTabStops(root: () => HTMLElement) {
     if (event.key !== 'Tab' || event.defaultPrevented) return;
     const container = root();
     const viewport = find('.dialog-body', container)?.getBoundingClientRect();
-    const bottom = viewport?.bottom ?? window.innerHeight;
+    const bottom = viewport?.bottom ?? viewportBottom();
     for (const grid of container.querySelectorAll<HTMLElement>('[data-gallery]')) {
       if (grid.contains(document.activeElement)) continue;
       const bounds = grid.getBoundingClientRect();
@@ -580,11 +580,16 @@ export function galleryInset(toolbar?: Element | null) {
   return Math.max(padding, toolbar?.getBoundingClientRect().bottom ?? 0);
 }
 
+function viewportBottom() {
+  const inset = parseFloat(getComputedStyle(document.documentElement).scrollPaddingBottom) || 0;
+  return window.innerHeight - inset;
+}
+
 export function visibleTile(
   tiles: Iterable<HTMLElement>,
   preferred: HTMLElement | null | undefined,
   top: number,
-  bottom = window.innerHeight,
+  bottom = viewportBottom(),
 ) {
   const full = (rect: DOMRect) => rect.top >= top && rect.bottom <= bottom;
   if (preferred && full(preferred.getBoundingClientRect())) return preferred;

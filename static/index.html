@@ -51,7 +51,10 @@
   </main>
 
   <input id="photo-files" type="file" accept=".jpg,.jpeg,.png,.heic,.heif,image/jpeg,image/png,image/heic,image/heif" multiple hidden>
-  <div id="notice" class="notice" role="status" hidden></div>
+  <div class="notices">
+    <div id="notice" class="notice" role="status" hidden></div>
+    <div id="photo-uploads"></div>
+  </div>
   <dialog id="modal" aria-labelledby="modal-title"></dialog>
   <template id="dialog-head">
     <div class="dialog-head">

@@ -1,13 +1,4 @@
-import {
-  action,
-  ApiError,
-  getPhoto,
-  getPhotoIds,
-  getPhotos,
-  uploadPhoto,
-  type Save,
-  type ThemeFocus,
-} from './api.js';
+import { action, ApiError, getPhoto, getPhotoIds, getPhotos, type Save, type ThemeFocus } from './api.js';
 import {
   kind,
   normalizedRegion,
@@ -54,6 +45,7 @@ import { PhotoGrid, PhotoSelection, photoPage, photoTile, selectionKey, type Gri
 import { createPhotoBrowser, type SectionPhotos } from './photo-browser.js';
 import { exampleHint, media, nameInput, portraitImage, sameName, subjectUrl, thumbUrl } from './portraits.js';
 import { pageHash, photoDialogParams, photoHref, route } from './routing.js';
+import { uploadBatch } from './uploads.js';
 
 const photoDeleteBatchSize = 800;
 const groupingKey = 'stillroom.groupByDate';
@@ -71,16 +63,6 @@ type Catalog = {
   pages: Map<number, readonly Photo[]>;
   pending: Map<number, AbortController>;
   failed: Set<number>;
-};
-
-type UploadBatch = {
-  controller: AbortController;
-  total: number;
-  added: number;
-  duplicates: number;
-  failed: { name: string; error: string }[];
-  busy: boolean;
-  reloadError?: string;
 };
 
 type OpenPhotoOptions = { focusAction?: string; themeFocus?: ThemeFocus; backgroundId?: string };
@@ -124,7 +106,7 @@ export function createPhotos({
     | { top: number; selector: string; backgroundOpen: boolean; boxesHidden: boolean; themesOpen: boolean }
     | undefined;
   let photoSelection: PhotoSelection | undefined;
-  let photoUpload: UploadBatch | undefined;
+  let uploading = false;
   let deletingPhotos = false;
   const browser = createPhotoBrowser(() => photoCatalog, openPhoto, loadPhotoPage, sectionPhotos);
   const fileInput = required('#photo-files', HTMLInputElement);
@@ -180,7 +162,7 @@ export function createPhotos({
     unmount,
     updatePhotoDetail,
     schedule,
-    busy: () => Boolean(photoUpload?.busy),
+    busy: () => uploading,
     deleting: () => deletingPhotos,
     closePhoto: () => {
       regionLabels.disconnect();
@@ -219,7 +201,7 @@ export function createPhotos({
     const position = photoGrid ? photoGrid.position() : lastPosition;
     photoGrid?.destroy();
     workspace.innerHTML = page('Photos') + renderPhotos();
-    syncPhotoUpload();
+    syncUploadControls();
     const library = $('#photo-library', workspace);
     if (photoSelection) {
       library.onkeydown = event => {
@@ -286,9 +268,6 @@ export function createPhotos({
     switch (event) {
       case 'photo-upload':
         if (canUploadPhotos()) fileInput.click();
-        return;
-      case 'photo-upload-cancel':
-        photoUpload?.controller.abort();
         return;
       case 'photo-group':
         groupByDate = !groupByDate;
@@ -674,18 +653,12 @@ export function createPhotos({
       ${button('Select', 'photo-select', { plain: true })}
     </div>
   </div>`;
-    const uploadFeedback = `<div class="photo-upload-feedback" hidden>
-    <p id="photo-upload-status" class="spread" role="status"></p>
-    <progress id="photo-upload-progress" aria-label="Photo upload progress" hidden></progress>
-    <button type="button" class="icon-button" data-action="photo-upload-cancel" aria-label="Cancel upload" title="Cancel upload" hidden>${icon('close')}</button>
-    <details id="photo-upload-errors" hidden><summary>View failed files</summary><ul></ul></details>
-  </div>`;
     return `<section id="photo-library" aria-label="Manage photos">
     <div class="photo-toolbar">
       <h2 class="photo-empty" hidden>No photos yet</h2>
       ${tools}<div class="photo-load-error alert" hidden>
       <p role="status">Some photos couldn’t load.</p>${button('Retry', 'photo-retry', { compact: true })}
-    </div></div>${uploadFeedback}
+    </div></div>
     <div class="photo-grid" role="grid" aria-label="All photos"></div>
   </section>`;
   }
@@ -757,85 +730,27 @@ export function createPhotos({
   }
 
   function canUploadPhotos(): boolean {
-    return route().main === 'photos' && !modal.open && !photoSelection && !photoUpload?.busy;
+    return route().main === 'photos' && !modal.open && !photoSelection && !uploading;
   }
 
   async function uploadPhotos(files: File[]): Promise<void> {
     if (!files.length || !canUploadPhotos()) return;
-    const batch: UploadBatch = {
-      controller: new AbortController(),
-      total: files.length,
-      added: 0,
-      duplicates: 0,
-      failed: [],
-      busy: true,
-    };
-    photoUpload = batch;
-    const { signal } = batch.controller;
-    for (const file of files) {
-      syncPhotoUpload();
-      try {
-        const result = await uploadPhoto(file, signal);
-        if (result.status === 'added') batch.added++;
-        else batch.duplicates++;
-      } catch (error) {
-        if (signal.aborted) break;
-        batch.failed.push({ name: file.name, error: asError(error).message });
-      }
-    }
-    syncPhotoUpload();
-    // An interrupted request may already have committed, and duplicates can improve dates.
+    uploading = true;
+    syncUploadControls();
     try {
-      await updateWorkspace(reloadPhotoWorkspace, { wait: true });
-    } catch (error) {
-      batch.reloadError = `Could not reload the library: ${asError(error).message} Reload the page to try again.`;
+      await uploadBatch(files, reloadPhotoWorkspace);
+    } finally {
+      uploading = false;
+      syncUploadControls();
     }
-    batch.busy = false;
-    syncPhotoUpload();
   }
 
-  function syncPhotoUpload(): void {
-    const feedback = find('.photo-upload-feedback', workspace);
-    if (!feedback || !photoUpload) return;
-    const { controller, busy, total, added, duplicates, failed, reloadError } = photoUpload;
-    const canceled = controller.signal.aborted;
-    const processed = added + duplicates + failed.length;
+  function syncUploadControls(): void {
     for (const control of document.querySelectorAll(
       '[data-action="photo-upload"], [data-action="photo-select"]',
     )) {
-      control.setAttribute('aria-disabled', String(busy));
+      control.setAttribute('aria-disabled', String(uploading));
     }
-    feedback.hidden = false;
-    const progress = required('#photo-upload-progress', HTMLProgressElement, feedback);
-    progress.max = total;
-    progress.value = processed;
-    progress.hidden = !busy || canceled;
-    const cancel = $('[data-action="photo-upload-cancel"]', feedback);
-    const uploading = !canceled && processed < total;
-    if (!uploading && document.activeElement === cancel)
-      $('[data-action="photo-upload"]').focus({ preventScroll: true });
-    cancel.hidden = !uploading;
-    const status = canceled ? 'Upload canceled' : busy ? `Uploading ${processed} of ${total}` : '';
-    const counts = [
-      added && `${added} added`,
-      duplicates && `${duplicates} ${duplicates === 1 ? 'duplicate' : 'duplicates'}`,
-      failed.length && `<span class="is-error">${failed.length} failed</span>`,
-    ]
-      .filter(Boolean)
-      .join(' · ');
-    $('#photo-upload-status', feedback).innerHTML = [
-      status && `<span>${status}</span>`,
-      counts && `<span class="muted">${counts}</span>`,
-      reloadError && `<span class="is-error">${html(reloadError)}</span>`,
-    ]
-      .filter(Boolean)
-      .join(' ');
-    const details = $('#photo-upload-errors', feedback);
-    details.hidden = busy || !failed.length;
-    if (!details.hidden)
-      $('ul', details).innerHTML = failed
-        .map(file => `<li>${html(file.name)} — ${html(file.error)}</li>`)
-        .join('');
   }
 
   function setPhotoSelection(selection: PhotoSelection | undefined): void {
@@ -922,7 +837,6 @@ export function createPhotos({
           }
         }
         photoSelection = undefined;
-        if (!photoUpload?.busy) photoUpload = undefined;
         let reloadError = '';
         try {
           await reloadPhotoWorkspace();

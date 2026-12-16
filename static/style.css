@@ -5,6 +5,7 @@
 
 :root {
   color-scheme: light;
+  scroll-padding-bottom: var(--upload-inset, auto);
   --ink: #33302e;
   --muted: #6a655f;
   --paper: #fdfbf7;
@@ -51,7 +52,7 @@ h2 { font-size: clamp(1.375rem, 2.4vw, 1.875rem); letter-spacing: -.025em; }
 .navigation a:hover, .navigation a[aria-current] { color: var(--ink); }
 .navigation a[aria-current]::after { content: ''; position: absolute; inset: auto 0 .45rem; height: 1px; background: currentColor; }
 #tools { justify-content: end; }
-#workspace { width: min(91%, 1360px); margin-inline: auto; padding: clamp(2rem, 4vw, 3.5rem) 0 5rem; outline: none; }
+#workspace { width: min(91%, 1360px); margin-inline: auto; padding: clamp(2rem, 4vw, 3.5rem) 0 var(--upload-inset, 5rem); outline: none; }
 .page-head, .empty { text-align: center; margin-bottom: 2rem; }
 .empty { padding-block: clamp(2rem, 7vw, 6rem); }
 .empty p { margin: .6rem auto 1.5rem; max-width: 52ch; }
@@ -91,8 +92,28 @@ h2 { font-size: clamp(1.375rem, 2.4vw, 1.875rem); letter-spacing: -.025em; }
 li, .facts div { padding: .8rem 0; border-top: 1px solid var(--line); }
 li:last-child { padding-bottom: 0; }
 .alert, .form-error, .notice { border-radius: 8px; padding: .7rem 1rem; background: #f7e9e3; color: var(--danger); }
-.notice { position: fixed; pointer-events: none; right: 1rem; bottom: 1rem; max-width: min(390px, calc(100vw - 2rem)); z-index: 3; background: var(--ink); color: var(--paper); }
+.notices { position: fixed; pointer-events: none; right: 1rem; bottom: 1rem; width: min(390px, calc(100% - 2rem)); z-index: 3; display: grid; justify-items: end; gap: .6rem; }
+.notice { max-width: 100%; background: var(--ink); color: var(--paper); }
 .notice.is-error { background: var(--danger); }
+#photo-uploads:empty { display: none; }
+#photo-uploads { display: flex; flex-direction: column-reverse; gap: .6rem; width: 100%; max-height: 55dvh; overflow-y: auto; pointer-events: auto; }
+.photo-upload-feedback { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; max-height: inherit; overflow-y: auto; padding-right: .4rem; font-variant-numeric: tabular-nums; }
+.photo-upload-feedback .icon-button { width: 44px; min-height: 44px; margin-block: -.35rem; outline-offset: -4px; }
+.photo-upload-feedback .icon-button:hover { background: #ffffff19; }
+.photo-upload-feedback :focus-visible { outline-color: var(--paper); }
+.photo-upload-feedback .upload-counts { color: var(--line); text-wrap: pretty; }
+.photo-upload-feedback .is-error { color: #ffbda7; }
+.photo-upload-feedback progress { display: block; width: 100%; margin-block: .45rem; }
+@media (forced-colors: none) {
+  .photo-upload-feedback progress { appearance: none; height: .25rem; border: 0; border-radius: .125rem; overflow: hidden; background: #ffffff40; }
+  .photo-upload-feedback progress::-webkit-progress-bar { background: transparent; }
+  .photo-upload-feedback progress::-webkit-progress-value { background: var(--paper); }
+  .photo-upload-feedback progress::-moz-progress-bar { background: var(--paper); }
+}
+.photo-upload-feedback details { grid-column: 1 / -1; margin-right: .6rem; }
+.photo-upload-feedback summary { width: fit-content; color: inherit; padding-block: .55rem; margin-bottom: -.5rem; }
+.photo-upload-feedback ul { margin-top: .55rem; max-height: min(12rem, 24dvh); overflow-y: auto; }
+.photo-upload-feedback li { display: block; padding-block: .4rem; border-color: #ffffff40; }
 
 /* Canvas and frames */
 .setup, .frame-grid > article:only-child { display: grid; grid-template-columns: 1.1fr 1fr; align-items: center; gap: 8%; max-width: 1104px; margin-inline: auto; }
@@ -207,22 +228,6 @@ li:last-child { padding-bottom: 0; }
 .photo-upload { flex: 1; padding: .5rem; text-align: center; }
 .photo-drop-hint { display: none; }
 .is-drop-target .photo-upload { background: var(--wash); border-radius: 8px; outline: 1px dashed var(--accent); }
-.photo-upload-feedback { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; margin-bottom: 1rem; text-align: start; }
-.photo-upload-feedback .spread { flex-wrap: wrap; gap: .1rem 1rem; font-variant-numeric: tabular-nums; }
-.photo-upload-feedback .muted { text-wrap: pretty; }
-.photo-upload-feedback .icon-button { grid-area: 2 / 2; width: 44px; min-height: 44px; margin-block: -.5rem; outline-offset: -4px; color: var(--muted); }
-.photo-upload-feedback details { grid-column: 1 / -1; margin-top: .3rem; }
-.photo-upload-feedback .is-error { color: var(--danger); }
-.photo-upload-feedback .spread > .is-error { flex-basis: 100%; }
-.photo-upload-feedback progress { grid-column: 1; width: 100%; }
-@media (forced-colors: none) {
-  .photo-upload-feedback progress { appearance: none; height: .25rem; border: 0; border-radius: .125rem; overflow: hidden; background: var(--line); }
-  .photo-upload-feedback progress::-webkit-progress-bar { background: transparent; }
-  .photo-upload-feedback progress::-webkit-progress-value { background: var(--accent); }
-  .photo-upload-feedback progress::-moz-progress-bar { background: var(--accent); }
-}
-.photo-upload-feedback ul { margin-top: .35rem; max-height: 12rem; overflow: auto; }
-.photo-upload-feedback li { display: block; padding-block: .4rem; }
 /* The virtual grid uses the computed row gap as the space reserved for a date heading. */
 .photo-grid { --photo-columns: 4; column-gap: 1rem; row-gap: 2.5rem; position: relative; overflow-anchor: none; user-select: none; }
 .photo-grid-row { position: absolute; inset-inline: 0; column-gap: inherit; }
@@ -437,7 +442,7 @@ dialog::backdrop { background: #211d196b; }
   .review-selection .photo-toolbar > .spread { justify-content: space-between; }
   .review-selection .actions { --action-gap: .65rem; gap: .65rem; }
   .theme-covers + .unmatched-themes { margin-top: 1.8rem; }
-  .photo-upload-feedback .spread > span, .photo-date-editor > span { flex-basis: 100%; }
+  .photo-date-editor > span { flex-basis: 100%; }
   .frame-switch { margin-top: .55rem; font-size: .92rem; }
   .frame-grid { row-gap: 2.2rem; }
   .frame-grid > article { gap: 1rem; }
@@ -445,7 +450,7 @@ dialog::backdrop { background: #211d196b; }
   .brand { font-size: 1.12rem; gap: .3rem; }
   .brand img { width: 28px; height: 28px; }
   #tools { gap: .15rem; }
-  #workspace { padding-block: 1.75rem 3rem; }
+  #workspace { padding-block: 1.75rem var(--upload-inset, 3rem); }
   .page-head { margin-bottom: 1.5rem; }
   .dialog-head, .dialog-body { padding: 1rem; }
   .dialog-head { padding-block: .55rem; }

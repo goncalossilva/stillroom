@@ -511,6 +511,7 @@ async fn asset(Params(name): Params<String>) -> Response {
         "schedule.js" => ("text/javascript", include_bytes!("../dist/schedule.js")),
         "subjects.js" => ("text/javascript", include_bytes!("../dist/subjects.js")),
         "themes.js" => ("text/javascript", include_bytes!("../dist/themes.js")),
+        "uploads.js" => ("text/javascript", include_bytes!("../dist/uploads.js")),
         "stillroom.svg" => ("image/svg+xml", include_bytes!("../static/stillroom.svg")),
         "frame-study.svg" => ("image/svg+xml", include_bytes!("../static/frame-study.svg")),
         "spacegrotesk.woff2" => (
