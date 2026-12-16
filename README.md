@@ -1,14 +1,16 @@
 # Stillroom for BLOOMIN8 Canvas
 
-Stillroom is a self-hosted photo scheduler for BLOOMIN8 Canvas. Upload photos from your browser, set a schedule, and preview the next picture for each canvas.
+Stillroom is an open source, self-hosted photo scheduler for [BLOOMIN8 Canvas](https://bloomin8.com/). Upload photos from your browser, identify subjects, set a schedule, and preview the next picture for each canvas.
 
-For a birthday, you can show only photos of that person. For a holiday, describe a theme in your own words, like “Christmas morning around the tree.” Stillroom varies the people, scenes and years across frames.
+## Use cases
 
-Review people and cats in **Subjects** and matching photos in **Themes**. Suggested names and themes count toward calendar rules unless you reject them. Analysis runs locally on your CPU, without a GPU, cloud service or Home Assistant.
+For a birthday, you can show only photos of that person. For a holiday, describe a theme in your own words, and see related pictures. Stillroom varies the people, scenes and years across frames.
+
+Review people and pets in **Subjects** and matching photos in **Themes**. Analysis runs locally on your machine, without the need for any cloud service, Home Assistant, or even a GPU.
 
 ## Quick start
 
-You’ll need a Canvas with [Schedule Pull](https://github.com/ARPOBOT-BLOOMIN8/eink_canvas_home_assistant_component/blob/main/docs/Schedule_Pull_API.md) and a Linux host running Docker Compose (ARM64 or x86-64 with AVX2, AES and PCLMULQDQ).
+You’ll need a Canvas with [Schedule Pull](https://github.com/ARPOBOT-BLOOMIN8/eink_canvas_home_assistant_component/blob/main/docs/Schedule_Pull_API.md) and a Linux host running Docker Compose.
 
 **Keep Stillroom on a trusted LAN.** There’s no login. Anyone who can reach the dashboard can view, upload and delete photos and manage your frames.
 
