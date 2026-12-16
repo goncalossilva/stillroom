@@ -475,7 +475,10 @@ export function createPhotos({
             .map(theme => {
               const assignment = photo.themes.find(item => item.name === theme.name);
               const suggested = assignment?.enabled && !assignment.manual;
-              return `<li><label class="check"><input type="checkbox" data-photo-theme="${html(theme.name)}"${assignment?.enabled ? ' checked' : ''}> ${html(theme.name)} ${suggested ? badge('Suggested') : ''}</label>${suggested ? button('Confirm', 'theme-confirm', { plain: true, id: theme.name }) : ''}</li>`;
+              const name = html(theme.name);
+              return `<li><div class="check"><label><input type="checkbox" data-photo-theme="${name}" aria-label="Include in ${name}"${assignment?.enabled ? ' checked' : ''}></label>
+                <div><a class="subject-link" href="#themes/${theme.id}">${name}</a>${suggested ? ` ${badge('Suggested')}` : ''}</div></div>
+                ${suggested ? button('Confirm', 'theme-confirm', { plain: true, id: theme.name }) : ''}</li>`;
             })
             .join('')}</ul>`
         : '<p class="help">No themes yet. Create one in Themes.</p>'
