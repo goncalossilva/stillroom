@@ -320,10 +320,21 @@ export function createPhotos({
           );
         }
         return;
-      case 'theme-confirm': {
+      case 'theme-confirm':
+      case 'theme-reject': {
         const photoId = find('.photo-detail', modal)?.dataset['photo'];
+        const confirm = event === 'theme-confirm';
         if (photoId && id != null)
-          void run(control, () => savePhotoTheme(photoId, id, true, 'Theme confirmed.'), photoError);
+          void run(
+            control,
+            () =>
+              save(
+                { op: 'photo_theme', photo_id: photoId, name: id, enabled: confirm },
+                confirm ? 'Theme confirmed.' : 'Theme rejected.',
+                { photoId },
+              ),
+            photoError,
+          );
         return;
       }
       case 'region-unlabel': {
@@ -478,7 +489,7 @@ export function createPhotos({
               const name = html(theme.name);
               return `<li><div class="check"><label><input type="checkbox" data-photo-theme="${name}" aria-label="Include in ${name}"${assignment?.enabled ? ' checked' : ''}></label>
                 <div><a class="subject-link" href="#themes/${theme.id}">${name}</a>${suggested ? ` ${badge('Suggested')}` : ''}</div></div>
-                ${suggested ? button('Confirm', 'theme-confirm', { plain: true, id: theme.name }) : ''}</li>`;
+                ${suggested ? `<div class="actions">${button('Confirm', 'theme-confirm', { compact: true, primary: true, id: theme.name })}${button('Reject', 'theme-reject', { plain: true, id: theme.name })}</div>` : ''}</li>`;
             })
             .join('')}</ul>`
         : '<p class="help">No themes yet. Create one in Themes.</p>'
@@ -525,7 +536,12 @@ export function createPhotos({
         formError($('.photo-detail', modal));
         void run(
           checkbox,
-          () => savePhotoTheme(photo.id, name, checkbox.checked, 'Photo themes updated.'),
+          () =>
+            save(
+              { op: 'photo_theme', photo_id: photo.id, name, enabled: checkbox.checked },
+              'Photo themes updated.',
+              { photoId: photo.id, themeFocus: name },
+            ),
           error => {
             checkbox.checked = !checkbox.checked;
             photoError(error);
@@ -957,13 +973,6 @@ export function createPhotos({
     <p class="help">${suggestion ? `Suggested: ${html(suggestion)}` : 'No label yet'}</p></div>
     <div class="actions">${suggestion ? button('Confirm', 'suggestion-confirm', { id, compact: true, primary: true }) + button('Reject', 'suggestion-reject', { id, plain: true }) : ''}
     ${button('Label', 'region-label', edit)}</div></li>`;
-  }
-
-  function savePhotoTheme(photoId: string, name: string, enabled: boolean, success: string): Promise<void> {
-    return save({ op: 'photo_theme', photo_id: photoId, name, enabled }, success, {
-      photoId,
-      themeFocus: name,
-    });
   }
 
   function regionEditor(photo: Photo, region?: Region, trigger?: HTMLElement): void {
