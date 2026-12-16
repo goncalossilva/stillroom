@@ -43,6 +43,7 @@ pub fn dashboard_routes(api: &mut Router) {
     api.get("/themes/{id}", theme);
     api.get("/subjects", subjects);
     api.get("/subjects/{id}", subject);
+    api.get("/unnamed-subjects", unnamed_subjects);
     api.get("/subject-matches", subject_matches);
     api.post("/subjects", edit_subject)
         .middleware(dashboard_origin)
@@ -180,6 +181,10 @@ async fn subjects() -> laravel::Result<Response> {
 
 async fn subject(Params(id): Params<String>) -> laravel::Result<Response> {
     library(move |c| catalog::subjects::detail(c, &id)).await
+}
+
+async fn unnamed_subjects() -> laravel::Result<Response> {
+    library(catalog::subjects::unnamed).await
 }
 
 async fn subject_matches() -> laravel::Result<Response> {

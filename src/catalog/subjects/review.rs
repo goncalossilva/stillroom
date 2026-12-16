@@ -21,6 +21,26 @@ const CONFLICTS: &str = "
     SELECT review_pair FROM reviewed JOIN subject_separations ON region_id=id
         GROUP BY review_pair,decision HAVING min(subject)<>max(subject) AND min(side)<>max(side)";
 
+pub fn unnamed(c: &Connection) -> Result<Value, String> {
+    // Fetch all the crops for selection in one snapshot, without loading every
+    // group's likely matches. Keep the gallery order and put the cover first.
+    let sql = format!(
+        "{MEMBERS}
+        SELECT id,photo_id,x,y,w,h,recognizable,excluded,subject,kind,captured_at,body_only
+        FROM members WHERE label IS NULL AND suggestion IS NULL
+        WINDOW g AS (PARTITION BY subject)
+        ORDER BY count(*) OVER g DESC, max(recognizable+w*h) OVER g DESC, subject,
+                 recognizable+w*h DESC, captured_at DESC, photo_id, id"
+    );
+    let mut groups = Vec::new();
+    for (key, kind, member) in rows(c, &sql, [], |row| {
+        Ok((row.get(8)?, row.get(9)?, appearance(row)?))
+    })? {
+        add_member(&mut groups, key, kind, member);
+    }
+    Ok(json!(groups))
+}
+
 pub fn recommendations(c: &Connection) -> Result<Value, String> {
     // Use the gallery's whole-group cache check and side order. Fetch only the
     // appearances in complete pairs, without doing the detail match search.
@@ -46,16 +66,7 @@ pub fn recommendations(c: &Connection) -> Result<Value, String> {
     for (rank, key, kind, member) in rows(c, &sql, [], |row| {
         Ok((row.get(8)?, row.get(9)?, row.get(10)?, appearance(row)?))
     })? {
-        let groups = pairs.entry(rank).or_default();
-        if let Some(group) = groups.last_mut().filter(|g| g.key == key) {
-            group.members.push(member);
-        } else {
-            groups.push(ReviewGroup {
-                key,
-                kind,
-                members: vec![member],
-            });
-        }
+        add_member(pairs.entry(rank).or_default(), key, kind, member);
     }
     Ok(json!(pairs.into_values().collect::<Vec<_>>()))
 }
@@ -65,6 +76,18 @@ struct ReviewGroup {
     key: String,
     kind: String,
     members: Vec<Value>,
+}
+
+fn add_member(groups: &mut Vec<ReviewGroup>, key: String, kind: String, member: Value) {
+    if let Some(group) = groups.last_mut().filter(|g| g.key == key) {
+        group.members.push(member);
+    } else {
+        groups.push(ReviewGroup {
+            key,
+            kind,
+            members: vec![member],
+        });
+    }
 }
 
 pub(super) fn edit(c: &Connection, input: &Value) -> StoreResult<()> {

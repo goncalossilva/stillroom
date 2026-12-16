@@ -1136,6 +1136,10 @@ mod tests {
         assert_eq!(groups[0]["photos"], 2);
         assert_eq!(groups[0]["suggestions"], 3);
         assert_eq!(groups[1]["photos"], 3);
+        let choices = subjects::unnamed(&c)?;
+        assert_eq!(choices.as_array().map(Vec::len), Some(1));
+        assert_eq!(choices[0]["key"], groups[1]["key"]);
+        assert_eq!(choices[0]["members"], subjects::detail(&c, "a")?["members"]);
         assert_eq!(library(&c, 0)?["names"], json!(["Rosa"]));
         let unnamed = &groups[1]["key"];
         let rosa = &groups[0]["key"];
@@ -1193,6 +1197,33 @@ mod tests {
             )?,
             3
         );
+        Ok(())
+    }
+
+    #[test]
+    fn subject_selection_keeps_the_gallery_order_and_all_appearances() -> TestResult {
+        let c = db()?;
+        for id in ["a", "b", "c"] {
+            insert_photo(&c, id, true)?;
+        }
+        c.execute_batch(
+            "INSERT INTO regions(id,photo_id,kind,x,y,w,h,embedding,cluster_id) VALUES
+             ('a','a','person',0,0,.2,.3,x'01','auto:1'),
+             ('b','a','person',0,0,.3,.3,x'01','auto:1'),
+             ('c','b','person',0,0,.8,.8,x'01',NULL),
+             ('d','c','cat',0,0,.4,.4,NULL,NULL);",
+        )?;
+        let gallery = subjects::list(&c)?;
+        let choices = subjects::unnamed(&c)?;
+        // A group can contain more than one detection in a single photo.
+        assert_eq!(gallery[0]["photos"], 1);
+        assert_eq!(gallery[0]["count"], 2);
+        assert_eq!(choices[0]["members"][1]["id"], "a");
+        for (i, id) in ["b", "c", "d"].iter().enumerate() {
+            assert_eq!(gallery[i]["cover"]["id"], *id);
+            assert_eq!(choices[i]["key"], gallery[i]["key"]);
+            assert_eq!(choices[i]["members"][0], gallery[i]["cover"]);
+        }
         Ok(())
     }
 

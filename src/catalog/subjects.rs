@@ -10,7 +10,7 @@ use crate::engine::StoreResult;
 mod matches;
 mod naming;
 mod review;
-pub use review::recommendations;
+pub use review::{recommendations, unnamed};
 
 // Confirmed labels define a named subject. The planner also uses current
 // suggestions, but they never become examples for matching other photos.
@@ -29,13 +29,13 @@ pub fn list(c: &Connection) -> Result<Value, String> {
     let sql = format!("{MEMBERS}
         SELECT id,photo_id,x,y,w,h,recognizable,excluded,subject,kind,label,
                count(DISTINCT photo_id) FILTER (WHERE suggestion IS NULL) AS photos,
-               count(*) FILTER (WHERE suggestion IS NULL), count(suggestion),
+               count(*) FILTER (WHERE suggestion IS NULL) AS appearances, count(suggestion),
                count(DISTINCT photo_id) FILTER (WHERE label IS NOT NULL AND recognizable AND NOT excluded),
                max(CASE WHEN suggestion IS NULL THEN recognizable + w*h ELSE -1 END) AS quality,
                {MATCH_PAIR}, captured_at, body_only
         FROM members LEFT JOIN subject_matches ON region_id=id
         GROUP BY subject HAVING count(*) > count(suggestion)
-        ORDER BY label IS NULL, photos DESC, label COLLATE NOCASE, quality DESC, subject");
+        ORDER BY label IS NULL, appearances DESC, label COLLATE NOCASE, quality DESC, subject");
     rows(c, &sql, [], |row| {
         Ok(json!({
             "cover": appearance(row)?, "key": row.get::<_, String>(8)?,
