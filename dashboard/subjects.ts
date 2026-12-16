@@ -17,6 +17,7 @@ import {
   formEnd,
   formError,
   formErrorMarkup,
+  isUpdating,
   linkDialog,
   modal,
   run,
@@ -66,6 +67,14 @@ export function createSubjects({
   const splitRoutes = new WeakMap<HTMLElement, () => void>();
   let preferCrops: boolean | undefined;
   let currentView: Promise<SubjectsView> | undefined;
+
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.defaultPrevented || modal.open || isUpdating()) return;
+    const cancel = find('.subject-selection [data-action="subject-cancel"]', workspace);
+    if (!cancel) return;
+    event.preventDefault();
+    cancel.click();
+  });
 
   return { loadSubjects, fetchSubjects, showSubjects, openLinkedSubject, syncSplitRoute, photoOrder };
 
@@ -403,8 +412,11 @@ export function createSubjects({
       <div class="actions">${button('Cancel', 'subject-cancel', { plain: true })}
         ${button('Assign name', 'subject-assign', { primary: true, compact: true })}</div></div>
       <div class="subject-grid">${unnamed.map((g, i) => subjectChoice(g, i, covers.get(g.key))).join('')}</div>`;
+    const anchor = namingAnchor(list);
     select.hidden = true;
     list.replaceWith(picker);
+    const toolbar = $('.photo-toolbar', picker);
+    const choicesGrid = $('.subject-grid', picker);
     const boxes = picker.querySelectorAll('input');
     const options = unnamed.flatMap((group, i) => {
       const box = boxes[i];
@@ -437,9 +449,11 @@ export function createSubjects({
     }
     picker.onchange = sync;
     cancel.onclick = () => {
+      if (modal.open || isUpdating()) return;
+      const position = namingAnchor(choicesGrid, toolbar);
       picker.replaceWith(list);
       select.hidden = false;
-      select.focus();
+      (restoreNamingAnchor(list, position) ?? select).focus({ preventScroll: true });
     };
     assign.onclick = () => {
       assign.focus({ preventScroll: true });
@@ -457,9 +471,9 @@ export function createSubjects({
       );
     };
     const trigger = sync();
+    const tile = restoreNamingAnchor(choicesGrid, anchor, toolbar);
     if (previous.length) return trigger;
-    section.scrollIntoView({ block: 'start' });
-    return find('input:enabled', picker) ?? cancel;
+    return (tile ? find('input:enabled', tile) : find('input:enabled', picker)) ?? cancel;
   }
 
   function assignName(
@@ -537,11 +551,13 @@ export function createSubjects({
       }
       const [current, unnamed] = await Promise.all([fetchSubjects(), getUnnamedSubjects()]);
       if (!root.isConnected || !modal.open || !form.isConnected) return;
+      const picker = $('.subject-selection', root);
+      const anchor = namingAnchor($('.subject-grid', picker), $('.photo-toolbar', picker));
       showSubjects(root, current);
+      const section = find('.unnamed', root);
       const trigger =
-        unnamed.length && find('.unnamed', root)
-          ? selectSubjects(root, current.groups, unnamed, choices)
-          : undefined;
+        unnamed.length && section ? selectSubjects(root, current.groups, unnamed, choices) : undefined;
+      if (section) restoreNamingAnchor($('.subject-grid', section), anchor, find('.photo-toolbar', section));
       closeDialogReturningTo(trigger ?? workspace);
       flash('Appearances changed. Nothing was saved. Check your selection.', true);
     });
@@ -981,7 +997,7 @@ function subjectGallery(groups: Group[], picking = false, matches: string[] = []
         ${count ? `<span class="help">${count}</span>` : ''}${group.suggestions && !picking ? `<span class="review-count">${group.suggestions} to review</span>` : ''}`;
           return picking
             ? `<a class="subject" href="${html(dialogHref({ merge: group.cover.id }))}" data-merge="${html(group.cover.id)}"${label}>${portrait}</a>`
-            : `<a class="subject" href="${subjectUrl(group.cover.id)}"${label}>${portrait}</a>`;
+            : `<a class="subject" href="${subjectUrl(group.cover.id)}"${items === unnamed ? ` data-subject-group="${html(group.key)}"` : ''}${label}>${portrait}</a>`;
         })
         .join('')}</div>`;
       if (picking || items !== unnamed) return `<section><h2>${title}</h2>${grid}</section>`;
@@ -991,7 +1007,44 @@ function subjectGallery(groups: Group[], picking = false, matches: string[] = []
     .join('');
 }
 
-function subjectChoice({ kind, members }: ReviewGroup, index: number, coverId?: string) {
+function namingAnchor(grid: HTMLElement, toolbar?: HTMLElement) {
+  const top = namingInset(toolbar);
+  if (grid.getBoundingClientRect().top >= top) return;
+  const tiles = [...grid.querySelectorAll<HTMLElement>('[data-subject-group]')];
+  const focused = tiles.find(tile => tile.contains(document.activeElement));
+  const visible = (tile: HTMLElement, full: boolean) => {
+    const rect = tile.getBoundingClientRect();
+    return full
+      ? rect.top >= top && rect.bottom <= window.innerHeight
+      : rect.bottom > top && rect.top < window.innerHeight;
+  };
+  // Use the focused portrait when it's visible, or keep the first visible row
+  // in place when focus is on the sticky toolbar or outside the grid.
+  const tile =
+    (focused && visible(focused, true) ? focused : undefined) ??
+    tiles.find(tile => visible(tile, true)) ??
+    tiles.find(tile => visible(tile, false));
+  const key = tile?.dataset['subjectGroup'];
+  return tile && key != null ? { key, top: tile.getBoundingClientRect().top } : undefined;
+}
+
+function restoreNamingAnchor(
+  grid: HTMLElement,
+  anchor: ReturnType<typeof namingAnchor>,
+  toolbar?: HTMLElement | null,
+) {
+  if (!anchor) return;
+  const tile = find(`[data-subject-group="${CSS.escape(anchor.key)}"]`, grid);
+  if (tile) window.scrollBy(0, tile.getBoundingClientRect().top - Math.max(anchor.top, namingInset(toolbar)));
+  return tile;
+}
+
+function namingInset(toolbar?: HTMLElement | null) {
+  const padding = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+  return Math.max(padding, toolbar?.getBoundingClientRect().bottom ?? 0);
+}
+
+function subjectChoice({ key, kind, members }: ReviewGroup, index: number, coverId?: string) {
   // Keep the gallery portrait when several members have equally good crops.
   const cover = members.find(r => r.id === coverId) ?? members[0];
   if (!cover) throw new Error('Empty subject group.');
@@ -1006,7 +1059,7 @@ function subjectChoice({ kind, members }: ReviewGroup, index: number, coverId?: 
     members.length === 1
       ? reviewPortrait(cover)
       : portraitImage(cover, `<span class="photo-caption">${reason || `×${members.length}`}</span>`);
-  return `<div class="photo-tile photo-choice">${portrait}
+  return `<div class="photo-tile photo-choice" data-subject-group="${html(key)}">${portrait}
     <input type="checkbox" aria-label="${label}${reason ? `, ${reason}` : ''}"${reason ? ' disabled' : ''}>
     <span class="photo-checkbox" aria-hidden="true">${icon('check')}</span></div>`;
 }
