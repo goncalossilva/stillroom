@@ -79,6 +79,13 @@ class RealFaceRecoveryTest(unittest.TestCase):
         self.assertGreater(large.box[2], 0.5)
         self.assert_matches_reference(large)
 
+        kept, added = self.analysis.retry_faces(photo, [small])
+        self.assertIs(kept, small)
+        self.assertEqual(added.box, large.box)
+        self.assert_matches_reference(added)
+        drawing = Region("person", large.box, "manual")
+        self.assertEqual(self.analysis.retry_faces(photo, [small, drawing]), [small, drawing])
+
     def test_whole_photo_turns_find_both_faces_inside_one_old_body(self) -> None:
         # The upright passes see neither face at the smaller size and weak
         # copies at the larger size. One shared body crop can't recover a pair.
@@ -167,14 +174,12 @@ class RealFaceRecoveryTest(unittest.TestCase):
         self.assert_matches_reference(turned)
         self.assertGreater(turned.box[0], 0.5)
 
-        kept, added = self.analysis.retry_tilted_faces(photo, [saved])
+        kept, added = self.analysis.retry_faces(photo, [saved])
         self.assertIs(kept, saved)
         self.assert_matches_reference(added)
         self.assertEqual(added.box, turned.box)
         drawing = Region("person", (0.5, 0.0, 0.5, 1.0), "manual")
-        self.assertEqual(
-            self.analysis.retry_tilted_faces(photo, [saved, drawing]), [saved, drawing]
-        )
+        self.assertEqual(self.analysis.retry_faces(photo, [saved, drawing]), [saved, drawing])
 
     def test_upscaling_does_not_make_a_tiny_face_usable(self) -> None:
         missing = replace(self.reference, model=FACE_ONLY_MODEL, embedding=None)

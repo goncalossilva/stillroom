@@ -2,7 +2,7 @@
 
 import math
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
 from itertools import combinations
@@ -366,13 +366,9 @@ class Analyzer:
                 people.append(Region("person", box, BODY_MODEL))
         return self.recover_faces(image, people)
 
-    def retry_tilted_faces(self, image: Image.Image, known: list[Region]) -> list[Region]:
-        """Retry saved misses in order and append newly confirmed sideways faces."""
-        # Weak sideways candidates weren't stored. Recreate just those two
-        # views, using the saved faces and drawings to prevent duplicates.
-        faces = list(known)
-        bgr = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
-        self._add_turned_faces(image, bgr, faces, weak_only=True)
+    def retry_faces(self, image: Image.Image, known: list[Region]) -> list[Region]:
+        """Retry missing alignments in place and append faces missed in any view."""
+        faces = self._faces(image, known)
         skip = {i for i, face in enumerate(known) if face.model != FACE_ONLY_MODEL}
         return self.recover_faces(image, faces, skip=skip)
 
@@ -610,12 +606,14 @@ class Analyzer:
         tensor = _imagenet_input(np.asarray(crop.resize((224, 224), Image.Resampling.BILINEAR)))
         return normalized(_float_tensor(self.pet.run(["embedding"], {"input": tensor})[0]))
 
-    def _faces(self, image: Image.Image) -> list[Region]:
+    def _faces(self, image: Image.Image, known: Sequence[Region] = ()) -> list[Region]:
         bgr = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
-        faces = self._face_pass(bgr, 1280, [])
+        # Saved faces and drawings suppress duplicates just like an earlier pass.
+        faces = list(known)
+        faces.extend(self._face_pass(bgr, 1280, faces))
         if max(bgr.shape[:2]) > SECOND_FACE_EDGE:
             faces.extend(self._face_pass(bgr, SECOND_FACE_EDGE, faces))
-        self._add_turned_faces(image, bgr, faces)
+        self._add_turned_faces(image, bgr, faces, len(known))
         return faces
 
     def _face_pass(self, bgr: MatLike, edge: int, known: list[Region]) -> list[Region]:
@@ -634,7 +632,7 @@ class Analyzer:
         return result
 
     def _add_turned_faces(
-        self, image: Image.Image, bgr: MatLike, faces: list[Region], *, weak_only: bool = False
+        self, image: Image.Image, bgr: MatLike, faces: list[Region], saved: int
     ) -> None:
         # A body crop can span several people, or there may be no crop to retry.
         # YuNet can also see faces upside down, so compare both turns by score.
@@ -646,12 +644,10 @@ class Analyzer:
                 if not overlaps and not any(_already_detected(box, r) for r in weak):
                     weak.append(Region("person", box, FACE_ONLY_MODEL))
                 continue
-            if weak_only:
-                continue
             if not overlaps:
                 faces.append(Region("person", box, PERSON_MODEL, self._face_vector(bgr, face)))
-            elif len(overlaps) == 1:
-                # Improve a weak upright hit without replacing an aligned face.
+            elif len(overlaps) == 1 and overlaps[0] >= saved:
+                # Improve only a weak upright hit from this scan, never a saved box.
                 i = overlaps[0]
                 if faces[i].embedding is None and _same_face(box, faces[i].box):
                     faces[i] = Region("person", box, PERSON_MODEL, self._face_vector(bgr, face))

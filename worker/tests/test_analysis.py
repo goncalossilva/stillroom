@@ -692,15 +692,21 @@ class ConcurrentEditsTest(unittest.TestCase):
             ],
         )
 
-    def test_tilt_recovery_fills_gaps_once_without_replacing_reviews(self) -> None:
+    def test_upgrade_rescans_faces_once_without_replacing_reviews(self) -> None:
         worker_tables(self.db)
         with self.db:
-            # The previous people refresh has finished. B has no saved people.
-            self.db.execute("DROP TABLE worker_face_tilts")
+            # A finished the old tilt pass; B is still queued and has no regions.
+            self.db.execute("DROP TABLE worker_face_rescan")
+            self.db.execute("""CREATE TABLE worker_face_tilts(
+                photo_id TEXT PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE)""")
+            self.db.execute("INSERT INTO worker_face_tilts VALUES('b')")
             self.db.execute("UPDATE photos SET model='ready',excluded=id='c'")
+            self.db.execute("""INSERT INTO photos(id,width,height,source,thumb,model)
+                SELECT 'd',width,height,source,thumb,model FROM photos WHERE id='a'""")
+            self.db.execute("INSERT INTO worker_people_refresh VALUES('d','[]')")
             self.db.execute(
                 """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,manual_model) VALUES
-                   ('face','a','person',.1,.2,.3,.3,?,NULL),
+                   ('face','a','person',.1,.2,.04,.04,?,NULL),
                    ('drawn','a','person',.5,.1,.4,.4,'manual',?)""",
                 (FACE_ONLY_MODEL, PERSON_MODEL),
             )
@@ -708,24 +714,38 @@ class ConcurrentEditsTest(unittest.TestCase):
             self.db.execute("INSERT INTO rejections VALUES('face','Sam')")
             self.db.execute("INSERT INTO subject_separations VALUES('face','apart',1)")
         vector = np.eye(1, 128, dtype=VECTOR_DTYPE)[0]
-        found = Region("person", (0.12, 0.21, 0.3, 0.3), PERSON_MODEL, vector)
+        found = Region("person", (0.101, 0.201, 0.04, 0.04), PERSON_MODEL, vector)
+        large = Region("person", (0.3, 0.55, 0.2, 0.2), FACE_ONLY_MODEL)
+        added = Region("person", (0.25, 0.1, 0.06, 0.06), FACE_ONLY_MODEL)
 
         def retry(_image: Image.Image, known: list[Region]) -> list[Region]:
             if known:
-                return [found if r.model == FACE_ONLY_MODEL else r for r in known]
+                # Reject the large addition: it would make Rose background.
+                return [found if r.model == FACE_ONLY_MODEL else r for r in known] + [large, added]
             with self.writer:
-                self.writer.execute("UPDATE photos SET excluded=1 WHERE id='b'")
-            return [found]
+                self.writer.execute(
+                    "UPDATE photos SET source=? WHERE id='b'", (str(self.data / "c.jpg"),)
+                )
+            return [large]
 
-        self.analysis.retry_tilted_faces.side_effect = retry
+        self.analysis.retry_faces.side_effect = retry
         self.analysis.recognize_drawing.return_value = (vector, False)
         worker_tables(self.db)
-        extend_regions(self.db, self.analysis)
         self.assertEqual(
-            self.db.execute("SELECT id,model,x,embedding FROM regions ORDER BY id").fetchall(),
+            self.db.execute("SELECT photo_id FROM worker_face_rescan ORDER BY photo_id").fetchall(),
+            [("a",), ("b",), ("c",)],
+        )
+        extend_regions(self.db, self.analysis)
+        self.assertEqual(self.analysis.retry_faces.call_count, 2)
+        additions = """SELECT photo_id,x,y,w,h FROM regions
+                       WHERE id GLOB 'worker:*' ORDER BY photo_id"""
+        self.assertEqual(self.db.execute(additions).fetchall(), [("a", *added.box)])
+        self.assertEqual(
+            self.db.execute("""SELECT id,model,x,y,w,h,embedding,background
+                FROM classified_regions WHERE id IN ('drawn','face') ORDER BY id""").fetchall(),
             [
-                ("drawn", "manual", 0.5, vector.tobytes()),
-                ("face", PERSON_MODEL, 0.1, vector.tobytes()),
+                ("drawn", "manual", 0.5, 0.1, 0.4, 0.4, vector.tobytes(), 0),
+                ("face", PERSON_MODEL, 0.1, 0.2, 0.04, 0.04, vector.tobytes(), 0),
             ],
         )
         self.assertEqual(
@@ -736,17 +756,16 @@ class ConcurrentEditsTest(unittest.TestCase):
             self.db.execute("SELECT * FROM subject_separations").fetchall(), [("face", "apart", 1)]
         )
         with self.writer:
-            self.writer.execute("UPDATE photos SET excluded=0")
-        self.analysis.retry_tilted_faces.side_effect = [[found], []]  # B and C only.
+            self.writer.execute("UPDATE photos SET excluded=0 WHERE id='c'")
+        self.analysis.retry_faces.side_effect = [[large], []]  # B retries; C misses.
         for _ in range(2):
             worker_tables(self.db)
             extend_regions(self.db, self.analysis)
-        self.analysis.people.assert_not_called()
+        self.analysis.people.assert_called_once()
         self.analysis.recognize_drawing.assert_called_once()
-        self.assertEqual(self.analysis.retry_tilted_faces.call_count, 4)
+        self.assertEqual(self.analysis.retry_faces.call_count, 4)
         self.assertEqual(
-            self.db.execute("SELECT photo_id,x FROM regions WHERE photo_id!='a'").fetchall(),
-            [("b", found.box[0])],
+            self.db.execute(additions).fetchall(), [("a", *added.box), ("b", *large.box)]
         )
 
     def test_new_drawings_supply_confirmed_evidence_once_and_yield_to_edits(self) -> None:

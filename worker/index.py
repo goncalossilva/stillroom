@@ -89,14 +89,15 @@ def worker_tables(db: sqlite3.Connection) -> None:
            FROM photos p WHERE p.available AND p.model!=''""",
         extra_column="drawings TEXT NOT NULL",
     )
-    # The full refresh already uses the new angles. Otherwise even a photo
-    # with no saved people may have had a weak sideways hit.
+    # The full refresh already uses the current detector. Rescanning all
+    # views also covers any unfinished quarter-turn retries.
     snapshot_photos(
         db,
-        "worker_face_tilts",
+        "worker_face_rescan",
         """SELECT id FROM photos WHERE available AND model!=''
            AND id NOT IN (SELECT photo_id FROM worker_people_refresh)""",
     )
+    db.execute("DROP TABLE IF EXISTS worker_face_tilts")
     db.execute("DROP TABLE IF EXISTS worker_face_recovery")
     snapshot_photos(
         db, "worker_cat_recovery", f"SELECT p.id FROM photos p WHERE {CAT_RECOVERY_CANDIDATE}"
@@ -263,18 +264,18 @@ def analyze_photos(db: sqlite3.Connection, analysis: Analyzer) -> int:
                     replace_regions(db, digest, regions)
                     # A deleted photo with delivery history keeps its ID on reupload.
                     db.execute("DELETE FROM worker_people_refresh WHERE photo_id=?", (digest,))
-                    db.execute("DELETE FROM worker_face_tilts WHERE photo_id=?", (digest,))
+                    db.execute("DELETE FROM worker_face_rescan WHERE photo_id=?", (digest,))
                 db.execute("DELETE FROM theme_scores WHERE photo_id=?", (digest,))
             done += 1
 
 
 def extend_regions(db: sqlite3.Connection, analysis: Analyzer) -> None:
     # Share the source read and ownership check with any pending new drawings.
-    pending = """SELECT p.id,p.source,q.drawings,t.photo_id IS NOT NULL FROM photos p
+    pending = """SELECT p.id,p.source,q.drawings,f.photo_id IS NOT NULL FROM photos p
                  LEFT JOIN worker_people_refresh q ON q.photo_id=p.id
-                 LEFT JOIN worker_face_tilts t ON t.photo_id=p.id
+                 LEFT JOIN worker_face_rescan f ON f.photo_id=p.id
                  WHERE p.available AND NOT p.excluded AND p.model!='' AND (
-                   q.photo_id IS NOT NULL OR t.photo_id IS NOT NULL OR EXISTS (
+                   q.photo_id IS NOT NULL OR f.photo_id IS NOT NULL OR EXISTS (
                        SELECT 1 FROM regions r JOIN labels l ON l.region_id=r.id
                        WHERE r.photo_id=p.id AND r.model='manual' AND r.manual_model IS NULL))"""
     refreshing = False
@@ -282,7 +283,7 @@ def extend_regions(db: sqlite3.Connection, analysis: Analyzer) -> None:
     while batch := db.execute(f"{pending} AND p.id>? ORDER BY p.id LIMIT 32", (last,)).fetchall():
         last = batch[-1][0]
         for row in batch:
-            pid, source, drawings, retry_tilts = row
+            pid, source, drawings, rescan = row
             saved = saved_regions(db, pid)
             try:
                 jpeg = Path(source).read_bytes()
@@ -305,12 +306,10 @@ def extend_regions(db: sqlite3.Connection, analysis: Analyzer) -> None:
                         and (s.region.model != "manual" or s.id in old_drawings)
                     }
                     matches = matching_reviews(analysis, image, people, saved, previous)
-                elif retry_tilts:
-                    people, evidence = retry_face_tilts(analysis, image, saved)
+                elif rescan:
+                    people, evidence = rescan_faces(analysis, image, saved)
                 remaining = [s for s in saved if s.id not in previous]
-                updates = drawing_updates(
-                    analysis, image, remaining, people, retry_tilts=retry_tilts
-                )
+                updates = drawing_updates(analysis, image, remaining, people, rescan=rescan)
             with write_snapshot(db):
                 if db.execute(f"{pending} AND p.id=?", (pid,)).fetchone() != row:
                     continue
@@ -329,10 +328,10 @@ def extend_regions(db: sqlite3.Connection, analysis: Analyzer) -> None:
                         refreshing = True
                     replace_people(db, pid, people, previous, matches)
                     db.execute("DELETE FROM worker_people_refresh WHERE photo_id=?", (pid,))
-                elif retry_tilts:
+                elif rescan:
                     db.executemany("UPDATE regions SET model=?,embedding=? WHERE id=?", evidence)
                     save_detections(db, pid, people, saved)
-                    db.execute("DELETE FROM worker_face_tilts WHERE photo_id=?", (pid,))
+                    db.execute("DELETE FROM worker_face_rescan WHERE photo_id=?", (pid,))
 
 
 class SavedRegion(NamedTuple):
@@ -374,11 +373,11 @@ def saved_regions(db: sqlite3.Connection, pid: str) -> list[SavedRegion]:
     ]
 
 
-def retry_face_tilts(
+def rescan_faces(
     analysis: Analyzer, image: Image.Image, saved: list[SavedRegion]
 ) -> tuple[list[Region], list[tuple[str, bytes, str]]]:
     known = [s for s in saved if s.region.kind == "person" and s.region.model != BODY_MODEL]
-    faces = analysis.retry_tilted_faces(image, [s.region for s in known])
+    faces = analysis.retry_faces(image, [s.region for s in known])
     # Keep the original boxes, IDs and reviews. Only fill missing vectors.
     evidence = [
         (PERSON_MODEL, face.embedding.tobytes(), item.id)
@@ -394,7 +393,7 @@ def drawing_updates(
     saved: list[SavedRegion],
     detected: list[Region],
     *,
-    retry_tilts: bool,
+    rescan: bool,
 ) -> list[tuple[str, bytes | None, bool, str]]:
     context = [s.region for s in saved] + detected
     updates = []
@@ -403,7 +402,7 @@ def drawing_updates(
         if r.model != "manual" or not item.label:
             continue
         if item.manual_model is not None and not (
-            retry_tilts and r.kind == "person" and item.evidence is None and not item.conflict
+            rescan and r.kind == "person" and item.evidence is None and not item.conflict
         ):
             continue
         others = [other for other in context if other.kind == r.kind and other is not r]
