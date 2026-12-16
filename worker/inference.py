@@ -32,7 +32,7 @@ FACE_ONLY_MODEL = "yunet23:v4"
 CAT_MODEL = "yolox22-pet-small-9dd4c91:v1"
 BODY_MODEL = "yolox22-person:v3"
 FACE_SCORE = 0.9
-DETECTION_SCORE = 0.8
+DETECTION_SCORE = 0.795
 FACE_NMS = 0.30
 SECOND_FACE_EDGE = 640
 CAT_SCORE = 0.412
@@ -96,9 +96,9 @@ def _head_area(box: Box, body: Box) -> bool:
     return 0 <= x <= 1 and -0.1 <= y <= 0.45
 
 
-def _covered_by_drawing(face: Box, drawing: Box) -> bool:
+def _covered_by(face: Box, region: Box) -> bool:
     # A neighboring face can have its center just inside a corner of the box.
-    w, h = _intersection_size(face, drawing)
+    w, h = _intersection_size(face, region)
     return w * h >= 0.75 * face[2] * face[3]
 
 
@@ -162,7 +162,7 @@ def match_drawings(
         if (
             len(claims) != 1
             or not _same_face(face.box, drawing.box)
-            or not _covered_by_drawing(face.box, drawing.box)
+            or not _covered_by(face.box, drawing.box)
             or any(
                 other is not face
                 and other is not drawing
@@ -475,16 +475,24 @@ class Analyzer:
                     elif not _same_face(box, person.box):
                         continue
                     # Veto competing detections before filtering by embedding quality.
-                    if matched or (observed is not None and not _same_face(observed, box)):
-                        return None, True
-                    if not _owns_face(person, box, others):
+                    if matched or not _owns_face(person, box, others):
                         return None, True
                     matched = True
-                    # Use the detector box as the reference across turns. Only
-                    # bodies and drawings need a crop hit to establish one.
+                    # Only bodies and drawings need a crop hit to establish a reference.
                     if scan_all and observed is None:
                         observed = box
-                    if drawn and not _covered_by_drawing(box, person.box):
+                    elif observed is not None and not _same_face(observed, box):
+                        # A view can box just a fragment of the upright face. A
+                        # second usable face is still a rival, even if it overlaps.
+                        if (
+                            upright is not None
+                            and _face_iou(observed, box) > FACE_NMS
+                            and _covered_by(box, observed)
+                            and not _usable_recovered_face(face, rw, rh)
+                        ):
+                            continue
+                        return None, True
+                    if drawn and not _covered_by(box, person.box):
                         continue  # Still a possible rival, never matching evidence.
                     if upright is None and _usable_recovered_face(face, rw, rh):
                         hits.append(_FaceHit(box, face, mirrored))

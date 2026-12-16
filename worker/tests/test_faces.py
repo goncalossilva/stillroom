@@ -31,6 +31,21 @@ class FaceRecoveryTest(unittest.TestCase):
         drawing = replace(broad, model="manual")
         self.assertEqual(match_faces([left, right], [drawing, right]), {1: 1})
 
+    def test_a_smaller_face_with_usable_landmarks_still_disputes_a_drawing(self) -> None:
+        analysis = Analyzer(Path("missing-models"))
+        photo = Image.new("RGB", (160, 160))
+        drawing = Region("person", (0.0, 0.0, 1.0, 1.0), "manual")
+        # Different views pick up overlapping heads, one in front of the other.
+        rear = np.array(
+            [[30, 30, 100, 100, 55, 60, 105, 60, 80, 80, 60, 105, 100, 105, 0.95]], np.float32
+        )
+        front = np.array(
+            [[70, 70, 65, 65, 85, 90, 120, 90, 103, 105, 90, 120, 115, 120, 0.86]], np.float32
+        )
+        views = iter([(False, rear), (True, front)])
+        with patch.object(analysis, "_face_views", return_value=views):
+            self.assertEqual(analysis.recognize_drawing(photo, drawing, []), (None, True))
+
     def test_tiny_miss_keeps_its_box_and_gets_the_face_only_tag(self) -> None:
         analysis = Analyzer(Path("missing-models"))
         box = (0.25, 0.25, 0.02, 0.02)
