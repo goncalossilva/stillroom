@@ -1,21 +1,12 @@
 import { action, ApiError, getPhoto, getState, type Save } from './api.js';
 import { createCalendar } from './calendar.js';
 import { parseUpdate, type State, type Update } from './contracts.js';
-import {
-  bindDialogs,
-  flash,
-  isUpdating,
-  modal,
-  pushDialog,
-  run,
-  updateWorkspace,
-  workspace,
-} from './dialogs.js';
+import { bindDialogs, flash, isUpdating, modal, run, updateWorkspace, workspace } from './dialogs.js';
 import { $, asError, button, find, itemById, page, replacementControl } from './dom.js';
 import { createFrames, switchFrameView, updateWakeAlerts } from './frames.js';
 import { createPhotos } from './photos.js';
 import { bindPortraits } from './portraits.js';
-import { dialogParams, frameDialogHash, pageHash, route } from './routing.js';
+import { dialogHref, dialogParams, frameDialogHash, pageHash, route } from './routing.js';
 import { createSubjects, subjectsSkeleton } from './subjects.js';
 
 $('.skip-link').addEventListener('click', event => {
@@ -133,6 +124,14 @@ function openDashboard(initial: State) {
   const framesLink = $('.navigation [href="#frames"]');
   let mounted: string | undefined;
   document.addEventListener('click', dispatch);
+  // Keep Space activation on button-style links and gallery tiles.
+  document.addEventListener('keydown', event => {
+    if (event.key !== ' ' || event.defaultPrevented || modified(event)) return;
+    if (event.target instanceof HTMLAnchorElement && event.target.matches('[data-action], [data-merge]')) {
+      event.preventDefault();
+      if (!event.repeat) event.target.click();
+    }
+  });
   window.addEventListener('hashchange', navigate);
   const focus = document.activeElement === retry;
   applyState(initial);
@@ -166,7 +165,7 @@ function openDashboard(initial: State) {
     }
     $('#tools').innerHTML =
       main === 'frames' && data.frames.length
-        ? button('Add frame', 'discover', { icon: 'plus', plain: true })
+        ? button('Add frame', 'discover', { href: dialogHref('add-frame'), icon: 'plus', plain: true })
         : main === 'photos'
           ? photos.uploadButton()
           : '';
@@ -209,24 +208,21 @@ function openDashboard(initial: State) {
       (replacementControl(focused) ?? workspace).focus({ preventScroll: true });
   }
 
+  function modified(event: MouseEvent | KeyboardEvent) {
+    return event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;
+  }
+
   function dispatch(event: MouseEvent) {
     if (!(event.target instanceof Element)) return;
-    const link = event.target.closest('a.frame-photo[href]');
+    // Only handle plain clicks on dialogs in this view. Leave other navigation to the browser.
+    const link = event.target.closest('a[href^="#"]');
     if (link instanceof HTMLAnchorElement) {
-      if (
-        event.defaultPrevented ||
-        event.button ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.shiftKey ||
-        event.altKey
-      )
-        return;
+      if (event.defaultPrevented || event.button || modified(event)) return;
+      if (!link.hash.includes('?') || pageHash(link.hash) !== pageHash()) return;
       event.preventDefault();
       link.focus({ preventScroll: true });
-      frames.rememberPhotoOrigin(link);
-      pushDialog(link.hash);
-      openLinkedDialog({ replace: true });
+      if (link.matches('.frame-photo')) frames.pushPhotoDialog(link);
+      openLinkedDialog({ trigger: link });
       return;
     }
     const control = event.target.closest('[data-action]');
@@ -276,19 +272,28 @@ function openDashboard(initial: State) {
     openLinkedDialog({ replace: sameFrame, restoreFrame });
   }
 
-  function openLinkedDialog({ replace = false, restoreFrame = false } = {}) {
-    if (!location.hash.includes('?') || (modal.open && !replace)) return;
-    const params = dialogParams();
+  function openLinkedDialog({
+    replace = false,
+    restoreFrame = false,
+    trigger,
+  }: {
+    replace?: boolean;
+    restoreFrame?: boolean;
+    trigger?: HTMLAnchorElement;
+  } = {}) {
+    const hash = trigger?.hash ?? location.hash;
+    if (!hash.includes('?') || (modal.open && !replace && !trigger)) return;
+    const params = dialogParams(hash);
     const { main } = route();
     const photoId = params.get('photo');
     if (main !== 'calendar' && photoId && /^[a-f0-9]{64}$/.test(photoId)) {
-      void photos.openPhotoById(photoId, undefined, params.get('region'));
+      void photos.openPhotoById(photoId, params.get('region'), trigger);
       return;
     }
-    if (main === 'frames' && frames.openLinked(params, restoreFrame)) return;
+    if (main === 'frames' && frames.openLinked(params, restoreFrame, trigger)) return;
     if (main === 'calendar' && calendar.openLinked(params)) return;
     if (main === 'subjects' && subjects.openLinkedSubject(params)) return;
-    history.replaceState(null, '', pageHash());
+    if (!trigger) history.replaceState(null, '', pageHash());
     flash('This link is no longer available.');
   }
 

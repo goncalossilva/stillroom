@@ -63,6 +63,7 @@ export function values(form: HTMLFormElement, name: string) {
 }
 
 type ButtonOptions = {
+  href?: string;
   icon?: string;
   primary?: boolean;
   compact?: boolean;
@@ -75,7 +76,7 @@ type ButtonOptions = {
 export function button(
   label: string,
   event: string,
-  { icon: glyph, primary, compact, plain, danger, id, extra = '' }: ButtonOptions = {},
+  { href, icon: glyph, primary, compact, plain, danger, id, extra = '' }: ButtonOptions = {},
 ) {
   const cls = [
     plain ? 'text-button' : 'button',
@@ -85,7 +86,11 @@ export function button(
   ]
     .filter(Boolean)
     .join(' ');
-  return `<button type="button" class="${cls}" data-action="${event}"${id == null ? '' : ` data-id="${html(id)}"`} ${extra}>${glyph ? icon(glyph) : ''}${html(label)}</button>`;
+  const attrs = `class="${cls}" data-action="${event}"${id == null ? '' : ` data-id="${html(id)}"`} ${extra}`;
+  const content = `${glyph ? icon(glyph) : ''}${html(label)}`;
+  return href == null
+    ? `<button type="button" ${attrs}>${content}</button>`
+    : `<a href="${html(href)}" ${attrs}>${content}</a>`;
 }
 
 export function link(label: string, href: string, glyph?: string) {
@@ -132,7 +137,10 @@ export function replacementControl(trigger: Element | null | undefined) {
   if (trigger instanceof HTMLAnchorElement) {
     const { href, dataset } = trigger;
     const source = dataset['photoSource'];
-    if (!source) return [...$('#workspace').querySelectorAll('a')].find(link => link.href === href);
+    if (!source)
+      return [...document.querySelectorAll<HTMLAnchorElement>('#tools a, main a')].find(
+        link => link.href === href,
+      );
     const photo = find(`.frame-photo[href][data-photo-source="${CSS.escape(source)}"]`, $('#workspace'));
     if (photo) return photo;
     trigger = trigger.closest('article')?.querySelector('.frame-title');

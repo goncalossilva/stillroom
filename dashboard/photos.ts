@@ -44,7 +44,7 @@ import {
 import { PhotoGrid, photoPage, type GridPosition } from './grid.js';
 import { createPhotoBrowser } from './photo-browser.js';
 import { exampleHint, media, nameInput, portraitImage, sameName, subjectUrl, thumbUrl } from './portraits.js';
-import { pageHash, photoDialogParams, route } from './routing.js';
+import { pageHash, photoDialogParams, photoHref, route } from './routing.js';
 
 const photoDeleteBatchSize = 800;
 const groupingKey = 'stillroom.groupByDate';
@@ -134,11 +134,6 @@ export function createPhotos({
     if (!(checkbox instanceof HTMLInputElement) || !photoSelection) return;
     checkbox.focus({ preventScroll: true });
     togglePhotoSelection(checkbox, event.shiftKey, checkbox.checked);
-  });
-  modal.addEventListener('click', event => {
-    if (modal.open && event.target instanceof Element && event.target.closest('.subject-link')) {
-      modal.close();
-    }
   });
   document.addEventListener('dragover', event => {
     const library = find('#photo-library', workspace);
@@ -295,11 +290,9 @@ export function createPhotos({
         find('.photo-grid', workspace)?.focus({ preventScroll: true });
         schedule();
         return;
-      case 'photo-open': {
-        const index = control.dataset['photoIndex'];
-        void openPhotoById(id, index == null ? undefined : Number(index));
+      case 'photo-open':
+        void openPhotoById(id);
         return;
-      }
       case 'photo-exclude':
         if (photo) {
           void run(
@@ -318,14 +311,6 @@ export function createPhotos({
         const photoId = find('.photo-detail', modal)?.dataset['photo'];
         if (photoId && id != null)
           void run(control, () => savePhotoTheme(photoId, id, true, 'Theme confirmed.'), photoError);
-        return;
-      }
-      case 'region-draw':
-        if (photo) regionEditor(photo, undefined, control);
-        return;
-      case 'region-label': {
-        const found = regionData(id);
-        if (found) regionEditor(found.photo, found.region, control);
         return;
       }
       case 'region-unlabel': {
@@ -370,8 +355,8 @@ export function createPhotos({
 
   async function openPhotoById(
     id: string | null | undefined,
-    index?: number,
     regionId?: string | null,
+    trigger?: HTMLAnchorElement,
   ): Promise<void> {
     if (id == null) return;
     linkDialog(photoDialogParams(id, regionId));
@@ -379,7 +364,9 @@ export function createPhotos({
       show(activePhoto);
       return;
     }
-    if (index != null) {
+    const tileIndex = trigger?.dataset['photoIndex'];
+    if (tileIndex != null) {
+      const index = Number(tileIndex);
       const offset = photoPage(index);
       const tile = photoCatalog.pages.get(offset)?.[index - offset];
       if (tile?.id === id) {
@@ -411,7 +398,7 @@ export function createPhotos({
         }
         body.innerHTML = `<div class="stack"><p class="alert" role="alert">${html(asError(error).message)}</p><div>${button('Try again', 'retry-photo-details')}</div></div>`;
         $('button', body).addEventListener('click', () => {
-          void openPhotoById(id, index, regionId);
+          void openPhotoById(id, regionId, trigger);
         });
       }
     }
@@ -420,7 +407,7 @@ export function createPhotos({
       if (regionId) {
         const region = itemById(photo.regions, regionId);
         if (region || regionId === 'new') {
-          regionEditor(photo, region ?? undefined);
+          regionEditor(photo, region ?? undefined, trigger);
           return;
         }
         flash('This region is no longer available.');
@@ -464,8 +451,8 @@ export function createPhotos({
     </details>`
         : ''
     }
-    <section><div class="section-head"><h3>People & cats</h3>${button('Draw a region', 'region-draw', { id: photo.id, plain: true, icon: 'plus' })}</div>
-    ${regions.length ? `<ol class="item-list">${regions.map((region, i) => renderRegion(region, i, photo.excluded)).join('')}</ol>` : '<p class="help">No people or cats to label.</p>'}</section>
+    <section><div class="section-head"><h3>People & cats</h3>${button('Draw a region', 'region-draw', { href: photoHref(photo.id, 'new'), plain: true, icon: 'plus' })}</div>
+    ${regions.length ? `<ol class="item-list">${regions.map((region, i) => renderRegion(photo, region, i)).join('')}</ol>` : '<p class="help">No people or cats to label.</p>'}</section>
     <details class="photo-themes"${themesOpen ? ' open' : ''}>
     <summary class="section-summary"><h3>Themes</h3>${icon('chevron')}</summary>
     ${
@@ -486,8 +473,8 @@ export function createPhotos({
     const board = $('.region-board', stage);
     const image = required('img', HTMLImageElement, board);
     browser.mount(photo, stage, image);
-    drawExistingRegions(board, background, backgroundId);
-    drawExistingRegions(board, regions);
+    drawExistingRegions(board, photo.id, background, backgroundId);
+    drawExistingRegions(board, photo.id, regions);
     regionLabels.disconnect();
     // Both the image and the label can resize as the thumbnail and fonts load.
     for (const name of board.querySelectorAll('.region-name')) {
@@ -500,7 +487,9 @@ export function createPhotos({
       stage.hidden = true;
       find('.region-visibility', modal)?.remove();
       $('.image-unavailable', modal).hidden = false;
-      required('[data-action="region-draw"]', HTMLButtonElement, modal).disabled = true;
+      const draw = $('[data-action="region-draw"]', modal);
+      draw.removeAttribute('href');
+      draw.setAttribute('aria-disabled', 'true');
     };
     image.addEventListener('error', broken, { once: true });
     if (image.complete && !image.naturalWidth) broken();
@@ -584,7 +573,7 @@ export function createPhotos({
       <input type="checkbox" ${control} data-photo-select="${id}" aria-label="Select ${description}"${photoSelection.ids.has(photo.id) ? ' checked' : ''}${photoSelection.positions.has(photo.id) ? '' : ' disabled'}>
       <span class="photo-checkbox" aria-hidden="true">${icon('check')}</span></div>`;
     }
-    return `<button type="button" class="photo-tile" ${control} data-action="photo-open" data-id="${id}" aria-label="Open ${description}">${content}</button>`;
+    return `<a class="photo-tile" href="${html(photoHref(photo.id))}" ${control} data-action="photo-open" data-id="${id}" aria-label="Open ${description}">${content}</a>`;
   }
 
   function requestPhotoPages(needed: ReadonlySet<number>): void {
@@ -852,19 +841,21 @@ export function createPhotos({
     return region?.labelable ? { photo: activePhoto, region } : undefined;
   }
 
-  function renderRegion(region: Region, index: number, excluded: boolean): string {
+  function renderRegion(photo: Photo, region: Region, index: number): string {
     const { id, kind, label, suggested_name: suggestion } = region;
+    const { excluded } = photo;
+    const edit = { id, href: photoHref(photo.id, id), plain: true };
     if (label) {
       const examples = state().examples.find(e => e.kind === kind && sameName(e.name, label))?.count || 0;
       const hint = recognitionHint(region, excluded) || exampleHint(kind, examples);
       return `<li><div><h3>${index + 1}. <a class="subject-link" href="${subjectUrl(id)}">${html(label)}</a></h3>
         ${hint ? `<p class="help">${hint}</p>` : ''}</div>
-        ${button('Edit', 'region-label', { id, plain: true, extra: `aria-label="Edit label for ${html(label)}"` })}</li>`;
+        ${button('Edit', 'region-label', { ...edit, extra: `aria-label="Edit label for ${html(label)}"` })}</li>`;
     }
     return `<li><div><h3>${index + 1}. ${kindLabel(kind)}</h3>
     <p class="help">${suggestion ? `Suggested: ${html(suggestion)}` : 'No label yet'}</p></div>
     <div class="actions">${suggestion ? button('Confirm', 'suggestion-confirm', { id, compact: true, primary: true }) + button('Reject', 'suggestion-reject', { id, plain: true }) : ''}
-    ${button('Label', 'region-label', { id, plain: true })}</div></li>`;
+    ${button('Label', 'region-label', edit)}</div></li>`;
   }
 
   function savePhotoTheme(photoId: string, name: string, enabled: boolean, success: string): Promise<void> {
@@ -883,7 +874,7 @@ export function createPhotos({
       editorReturn = {
         top: modal.scrollTop,
         selector: region
-          ? `${trigger.matches('.region-box') ? '.region-box' : 'li button'}[data-action="region-label"][data-id="${CSS.escape(region.id)}"]`
+          ? `${trigger.matches('.region-box') ? '.region-box' : 'li a'}[data-action="region-label"][data-id="${CSS.escape(region.id)}"]`
           : '[data-action="region-draw"]',
         backgroundOpen: !!find('.background-regions[open]', modal),
         boxesHidden: !!find('.region-board.boxes-hidden', modal),
@@ -984,7 +975,7 @@ function setupRegionVisibility(board: HTMLElement, image: HTMLImageElement, visi
   toggle.className = 'icon-button region-visibility';
   $('.dialog-head form', modal).prepend(toggle);
   const background = find('.background-regions', modal);
-  const hasSubjects = Boolean(find('button.region-box', board));
+  const hasSubjects = Boolean(find('a.region-box', board));
   function showBoxes(show: boolean): void {
     toggle.title = show ? 'Hide boxes' : 'Show boxes';
     toggle.setAttribute('aria-label', toggle.title);
@@ -1008,12 +999,17 @@ function setupRegionVisibility(board: HTMLElement, image: HTMLImageElement, visi
   showBoxes(visible);
 }
 
-function drawExistingRegions(board: HTMLElement, regions: Region[], backgroundId?: string): void {
+function drawExistingRegions(
+  board: HTMLElement,
+  photoId: string,
+  regions: Region[],
+  backgroundId?: string,
+): void {
   regions.forEach((region, i) => {
-    const box = document.createElement(region.labelable ? 'button' : 'span');
+    const box = document.createElement(region.labelable ? 'a' : 'span');
     box.className = 'region-box';
-    if (box instanceof HTMLButtonElement) {
-      box.type = 'button';
+    if (box instanceof HTMLAnchorElement) {
+      box.href = photoHref(photoId, region.id);
       box.dataset['action'] = 'region-label';
       box.dataset['id'] = region.id;
       box.title = region.label

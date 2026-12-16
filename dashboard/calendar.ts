@@ -2,6 +2,7 @@ import type { Save } from './api.js';
 import { dateKind, type DateKind, type Rule, type State, type Theme } from './contracts.js';
 import { bindForm, dialog, formEnd, formErrorMarkup, linkDialog, modal, workspace } from './dialogs.js';
 import { $, button, empty, formatDate, html, icon, itemById, page, required, value, values } from './dom.js';
+import { dialogHref } from './routing.js';
 import { cadenceLabel, readSchedule, scheduleFields, scheduleLabel, setupSchedule } from './schedule.js';
 
 const dateKinds: Record<DateKind, string> = {
@@ -41,27 +42,10 @@ export function createCalendar({ state, save }: { state: () => State; save: Save
 
   function dispatch(control: HTMLButtonElement): void {
     const { action, id } = control.dataset;
-    switch (action) {
-      case 'theme-add':
-        themeEditor();
-        return;
-      case 'theme-edit': {
-        const theme = itemById(state().themes, id);
-        if (theme) themeEditor(theme);
-        return;
-      }
-      case 'rule-add':
-        ruleEditor();
-        return;
-      case 'rule-edit':
-      case 'rule-delete': {
-        const rule = itemById(state().rules, id);
-        if (!rule) return;
-        if (action === 'rule-edit') ruleEditor(rule);
-        else confirmDelete(rule);
-        return;
-      }
-    }
+    const rule = itemById(state().rules, id);
+    if (!rule) return;
+    if (action === 'rule-edit') ruleEditor(rule);
+    else if (action === 'rule-delete') confirmDelete(rule);
   }
 
   function openLinked(params: URLSearchParams): boolean {
@@ -70,8 +54,10 @@ export function createCalendar({ state, save }: { state: () => State; save: Save
       const theme = itemById(state().themes, id);
       if (!theme && id !== 'new') return false;
       const themes = required('.themes', HTMLDetailsElement, workspace);
-      themes.open = true;
-      $('summary', themes).focus();
+      if (!themes.open) {
+        themes.open = true;
+        $('summary', themes).focus();
+      }
       themeEditor(theme);
       return true;
     }
@@ -251,13 +237,13 @@ function renderCalendar(snapshot: State): string {
     <section id="special-dates" aria-labelledby="rule-list-title">${renderRules(snapshot)}</section>
     <section aria-labelledby="themes-title"><details class="themes">
       <summary class="section-summary"><h2 id="themes-title">Themes</h2>${icon('chevron')}</summary>
-      ${button('Add theme', 'theme-add', { icon: 'plus', plain: true })}
+      ${button('Add theme', 'theme-add', { href: dialogHref({ theme: 'new' }), icon: 'plus', plain: true })}
       <div id="theme-list">${renderThemes(themes)}</div>
     </details></section></div>`;
 }
 
 function renderRules({ frames, rules }: State): string {
-  return `<div class="section-head"><h2 id="rule-list-title">Special dates</h2>${button('Add date', 'rule-add', { icon: 'plus', plain: true })}</div>${rules.length ? '' : '<p class="help">Choose different photos or times for a birthday or holiday.</p>'}
+  return `<div class="section-head"><h2 id="rule-list-title">Special dates</h2>${button('Add date', 'rule-add', { href: dialogHref({ date: 'new' }), icon: 'plus', plain: true })}</div>${rules.length ? '' : '<p class="help">Choose different photos or times for a birthday or holiday.</p>'}
     ${rules.map(rule => renderRule(rule, frames)).join('')}`;
 }
 
@@ -278,7 +264,7 @@ function renderRule(rule: Rule, frames: State['frames']): string {
     .join(' · ');
   return `<article class="rule-card"><div><h3>${html(rule.title)}</h3><p class="help">${html(date)} · ${html(target)}</p>
     <p class="help">${html([filter, schedule].filter(Boolean).join(' · '))}</p></div>
-    <button class="icon-button" data-action="rule-edit" data-id="${html(rule.id)}" aria-label="Edit ${html(rule.title)}">${icon('chevron')}</button></article>`;
+    <a class="icon-button" href="${html(dialogHref({ date: rule.id }))}" data-action="rule-edit" data-id="${html(rule.id)}" aria-label="Edit ${html(rule.title)}">${icon('chevron')}</a></article>`;
 }
 
 function renderThemes(themes: readonly Theme[]): string {
@@ -287,7 +273,7 @@ function renderThemes(themes: readonly Theme[]): string {
     .map(
       theme => `<li>
     <div><h3>${html(theme.name)}</h3><p class="help">${html(theme.description || 'No description')}</p></div>
-    <button type="button" class="icon-button" data-action="theme-edit" data-id="${html(theme.id)}" aria-label="Edit ${html(theme.name)}">${icon('chevron')}</button>
+    <a class="icon-button" href="${html(dialogHref({ theme: theme.id }))}" data-action="theme-edit" data-id="${html(theme.id)}" aria-label="Edit ${html(theme.name)}">${icon('chevron')}</a>
   </li>`,
     )
     .join('')}</ul>`;

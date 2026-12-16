@@ -38,7 +38,7 @@ import {
   value,
 } from './dom.js';
 import { exampleHint, media, nameInput, portraitImage, sameName, subjectUrl } from './portraits.js';
-import { pageHash, route } from './routing.js';
+import { dialogHref, pageHash, photoHref, route } from './routing.js';
 
 type GroupPair = [Group, Group];
 type PairOp = PairChoice['op'];
@@ -143,10 +143,10 @@ export function createSubjects({
       pairs.length
         ? `<section class="recommended-merge" aria-labelledby="recommended-merge-title">
       <div class="recommended-pair" aria-live="polite" aria-atomic="true"></div>
-      <div class="actions">${button('Merge', 'recommended-merge', { ...compact, primary: true })}
-        ${button('Separate', 'recommended-separate', compact)}
+      <div class="actions"><a class="button compact primary" data-action="recommended-merge">Merge</a>
+        <a class="button compact" data-action="recommended-separate">Separate</a>
         ${button('Skip', 'recommended-skip', compact)}</div>
-      ${pairs.length > 1 ? button(`Review all ${pairs.length} pairs`, 'recommended-all', { plain: true }) : ''}
+      ${pairs.length > 1 ? button(`Review all ${pairs.length} pairs`, 'recommended-all', { href: dialogHref('review'), plain: true }) : ''}
     </section>`
         : ''
     }${subjectGallery(groups)}`;
@@ -172,17 +172,15 @@ export function createSubjects({
     const showPair = () => {
       const pair = currentPair();
       card.dataset['pair'] = pairKey(pair);
+      for (const op of ['merge', 'separate']) {
+        const link = required(`[data-action="recommended-${op}"]`, HTMLAnchorElement, card);
+        link.href = dialogHref({ [op]: pair[0].cover.id, with: pair[1].cover.id });
+      }
       preview.innerHTML = `<div><p class="caption">Suggested merge${pairs.length > 1 ? ` · ${index + 1} of ${pairs.length}` : ''}</p>
         <h2 id="recommended-merge-title">${matchQuestion(pair[0])}</h2></div>
         <div class="recommended-portraits">${pair.map(group => `<div>${portraitImage(group.cover)}<p class="help">${appearances(group.count)}</p></div>`).join('')}</div>`;
     };
     showPair();
-    const all = find('[data-action="recommended-all"]', card);
-    if (all)
-      all.onclick = () => {
-        all.focus({ preventScroll: true });
-        void reviewPairs();
-      };
     subjectDialogs.set(root, params => {
       if (params.has('review')) {
         void reviewPairs();
@@ -195,8 +193,10 @@ export function createSubjects({
       );
       const pair = pairs[selected];
       if (!pair || !card.isConnected) return false;
-      index = selected;
-      showPair();
+      if (index !== selected) {
+        index = selected;
+        showPair();
+      }
       void reviewRecommendation(card, pair, op);
       return true;
     });
@@ -211,14 +211,6 @@ export function createSubjects({
       card.remove();
       workspace.focus({ preventScroll: true });
     };
-    const operations: PairOp[] = ['merge', 'separate'];
-    for (const op of operations) {
-      const control = $(`[data-action="recommended-${op}"]`, card);
-      control.onclick = () => {
-        control.focus({ preventScroll: true });
-        void reviewRecommendation(card, currentPair(), op);
-      };
-    }
   }
 
   async function reviewPairs() {
@@ -553,11 +545,15 @@ export function createSubjects({
           : '';
     const plain = { plain: true };
     const primary = { compact: true, primary: true };
+    const nameAction = button(group.name ? 'Rename' : 'Name subject', 'subject-name', {
+      ...(group.name ? plain : primary),
+      href: dialogHref('name'),
+    });
     root.innerHTML = `<a class="subjects-back" href="#subjects">${icon('arrow')} All subjects</a>
       <div class="subject-head"><div><h1>${html(subjectTitle(group))}</h1><p class="help">${photoCount(group.photos)}${hint ? ` · ${hint}` : ''}</p></div>
-        <div class="actions">${group.name ? button('Rename', 'subject-name', plain) : button('Name subject', 'subject-name', primary)}
-          ${others.length ? button('Merge', 'subject-merge', plain) : ''}
-          ${members.length > 1 ? button('Split', 'subject-split', plain) : ''}</div>
+        <div class="actions">${nameAction}
+          ${others.length ? button('Merge', 'subject-merge', { ...plain, href: dialogHref('merge') }) : ''}
+          ${members.length > 1 ? button('Split', 'subject-split', { ...plain, href: dialogHref('split') }) : ''}</div>
       </div>
       ${
         suggestions.length
@@ -569,19 +565,15 @@ export function createSubjects({
       <section class="members"><div class="section-head"><h2>${group.name ? 'Confirmed' : 'Appearances'}</h2>
         ${button(crops ? 'Show photos' : 'Show crops', 'subject-toggle', plain)}</div>${appearanceGrid(members, crops)}</section>`;
 
-    const name = () => nameSubject(group, others, detail);
-    const merge = (target?: string | null) => mergeSubject(group, others, detail, target);
     const drawMembers = (selected?: ReadonlySet<string>) => {
       $('.members .appearance-grid', root).outerHTML = appearanceGrid(members, crops, selected);
     };
     const toggle = required('[data-action="subject-toggle"]', HTMLButtonElement, root);
     const split = members.length > 1 ? splitSubject(root, detail, toggle, drawMembers) : undefined;
-    $('[data-action="subject-name"]', root).onclick = name;
-    if (others.length) $('[data-action="subject-merge"]', root).onclick = () => merge();
     subjectDialogs.set(root, params => {
-      if (params.has('name')) name();
+      if (params.has('name')) nameSubject(group, others, detail);
       else if (params.has('split') && split) split();
-      else if (params.has('merge') && others.length) merge(params.get('merge'));
+      else if (params.has('merge') && others.length) mergeSubject(group, others, detail, params.get('merge'));
       else return false;
       return true;
     });
@@ -688,11 +680,6 @@ export function createSubjects({
       <span class="merge-source-title" title="${html(title)}">${html(title)}</span>`;
     const picker = $('.merge-picker', modal);
     if (linkedTarget) formError(picker, 'This match is no longer available.');
-    picker.onclick = event => {
-      if (!(event.target instanceof Element)) return;
-      const control = event.target.closest('[data-merge]');
-      if (control instanceof HTMLButtonElement) mergeSubject(group, others, detail, control.dataset['merge']);
-    };
   }
 
   async function confirmMerge(source: HTMLElement, group: Group, target: Group, detail: SubjectDetail) {
@@ -772,7 +759,7 @@ export function createSubjects({
     };
     const open = () => {
       if (splitHash) return;
-      splitHash = `${pageHash()}?split`;
+      splitHash = dialogHref('split');
       if (!location.hash.includes('?')) history.pushState({ split: true }, '', splitHash);
       else if (location.hash !== splitHash) history.replaceState(history.state, '', splitHash);
       root.classList.add('split-selection');
@@ -786,7 +773,6 @@ export function createSubjects({
       heading.focus();
     };
     splitRoutes.set(root, leave);
-    trigger.onclick = open;
     cancel.onclick = dismiss;
     root.onkeydown = event => {
       if (!splitHash || modal.open || event.key !== 'Escape') return;
@@ -977,7 +963,7 @@ function subjectGallery(groups: Group[], picking = false, matches: string[] = []
             : `${portraitImage(group.cover)}<span>${html(group.name || kindLabel(group.kind))}</span>
         <span class="help">${photoCount(group.photos)}</span>${group.suggestions && !picking ? `<span class="review-count">${group.suggestions} to review</span>` : ''}`;
           return picking
-            ? `<button type="button" class="subject" data-merge="${html(group.cover.id)}"${label}>${portrait}</button>`
+            ? `<a class="subject" href="${html(dialogHref({ merge: group.cover.id }))}" data-merge="${html(group.cover.id)}"${label}>${portrait}</a>`
             : `<a class="subject" href="${subjectUrl(group.cover.id)}"${label}>${portrait}</a>`;
         })
         .join('')}</div>`;
@@ -1020,7 +1006,7 @@ function appearanceGrid(items: Appearance[], crops: boolean, selection?: 'matche
         : '';
       return split
         ? `<div class="appearance photo-tile photo-choice">${photo}${checkbox}<span class="photo-checkbox" aria-hidden="true">${icon('check')}</span></div>`
-        : `<div class="appearance"><button class="photo-tile" type="button" data-action="photo-open" data-id="${html(item.photo_id)}" data-region="${html(item.id)}" aria-label="Open photo for appearance ${index + 1}">${photo}</button>
+        : `<div class="appearance"><a class="photo-tile" href="${html(photoHref(item.photo_id))}" data-action="photo-open" data-id="${html(item.photo_id)}" data-region="${html(item.id)}" aria-label="Open photo for appearance ${index + 1}">${photo}</a>
         ${checkbox}</div>`;
     })
     .join('')}</div>`;

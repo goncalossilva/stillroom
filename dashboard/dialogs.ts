@@ -1,6 +1,13 @@
 import { $, asError, button, find, html, replacementControl, required } from './dom.js';
 import { isRecord } from './contracts.js';
-import { dialogParams, frameDialogHash, pageHash } from './routing.js';
+import {
+  dialogHref,
+  dialogParams,
+  frameDialogHash,
+  pageHash,
+  photoHref,
+  type DialogTarget,
+} from './routing.js';
 
 export const workspace = $('#workspace');
 export const modal = required('#modal', HTMLDialogElement);
@@ -12,12 +19,8 @@ let updating: Promise<void> | undefined;
 
 // One entry per details view, even when moving between its editors. Opening
 // a photo from a frame dialog adds an entry so Back can revisit the frame.
-export function linkDialog(params: string | Record<string, string | number>) {
-  const query =
-    typeof params === 'string'
-      ? params
-      : new URLSearchParams(Object.entries(params).map(([key, val]) => [key, String(val)]));
-  dialogHash = `${pageHash()}?${query}`;
+export function linkDialog(params: DialogTarget) {
+  dialogHash = dialogHref(params);
   if (location.hash === dialogHash) return;
   if (location.hash.includes('?')) history.replaceState(history.state, '', dialogHash);
   else pushDialog(dialogHash);
@@ -127,7 +130,7 @@ export function formErrorMarkup() {
 }
 
 export function formEnd(label: string, photoId?: string) {
-  return `${formErrorMarkup()}<div class="form-footer">${photoId == null ? button('Cancel', 'modal-close') : button('Back to photo', 'photo-open', { id: photoId })}<button type="submit" class="button primary">${html(label)}</button></div>`;
+  return `${formErrorMarkup()}<div class="form-footer">${photoId == null ? button('Cancel', 'modal-close') : button('Back to photo', 'photo-open', { href: photoHref(photoId) })}<button type="submit" class="button primary">${html(label)}</button></div>`;
 }
 
 export function formError(form: HTMLElement, error?: string) {

@@ -1,6 +1,6 @@
 # Using Stillroom
 
-[Connect your first frame](../README.md#your-first-frame), then use the four dashboard views below. To share a view, copy the browser address. Links open saved data, not unsaved edits or deletion prompts.
+[Connect your first frame](../README.md#your-first-frame), then use the four dashboard views below. Cmd-click (Ctrl-click on Windows or Linux) a photo, subject, frame name or calendar entry to open it in a new tab. To share a view, copy the browser address. Links open saved data, not unsaved edits or deletion prompts.
 
 ## Frames
 

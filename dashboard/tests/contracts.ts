@@ -8,7 +8,7 @@ import {
   parseUpdate,
 } from '../contracts.js';
 import { PhotoLayout, photoNeighbor } from '../grid.js';
-import { frameDialogHash, photoDialogParams } from '../routing.js';
+import { dialogHref, dialogParams, frameDialogHash, photoDialogParams, photoHref } from '../routing.js';
 
 // A small household in the shape returned by engine::state_page. Older confirmed
 // deliveries lack a crop; the next scheduled pick always has one if there's a photo.
@@ -113,6 +113,17 @@ check(
 check(
   !photoDialogParams(id, null, '#photos?frame=1').frame && !frameDialogHash('#frames/preview'),
   'Gallery photos have no frame dialog parent',
+);
+const editor = photoHref(id, 'worker:a+b&c', '#frames/preview?frame=1');
+check(
+  frameDialogHash(editor) === '#frames/preview?frame=1' &&
+    dialogParams(editor).get('region') === 'worker:a+b&c',
+  'Opening a region in another tab lost the frame or region',
+);
+check(
+  photoHref(id, undefined, '#subjects/worker%3Aa?merge') === `#subjects/worker%3Aa?photo=${id}` &&
+    dialogHref('split', '#subjects/worker%3Aa?name') === '#subjects/worker%3Aa?split',
+  'A new link inherited the previous subject dialog',
 );
 check(workspace.photos[0]?.regions[0]?.id === 'a', 'Missing region');
 check(decodePhotos({ photo_total: 49, photos: [photo] }, 48).photos[0]?.id === id, 'Missing last page');

@@ -8,6 +8,7 @@ import {
   isUpdating,
   linkDialog,
   modal,
+  pushDialog,
   updateWorkspace,
   workspace,
 } from './dialogs.js';
@@ -27,7 +28,7 @@ import {
 } from './dom.js';
 import { refreshFramePictures } from './ink.js';
 import { imageMedia, media, picture, thumbUrl } from './portraits.js';
-import { frameDialogHash, pageHash, route } from './routing.js';
+import { dialogHref, frameDialogHash } from './routing.js';
 import { scheduleLabel } from './schedule.js';
 
 const orientations: readonly Orientation[] = ['landscape', 'portrait'];
@@ -60,7 +61,7 @@ export function createFrames({
   document.addEventListener('error', hideFailedMedia, true);
   document.addEventListener('visibilitychange', updateWakeAlerts);
 
-  return { mount, dispatch, openLinked, rememberPhotoOrigin };
+  return { mount, dispatch, openLinked, pushPhotoDialog };
 
   function mount(preview: boolean): void {
     workspace.innerHTML = renderFrames(state(), preview);
@@ -71,44 +72,24 @@ export function createFrames({
     const id = control.dataset['id'];
     const event = control.dataset['action'];
     switch (event) {
-      case 'frame-switch':
-        location.hash = route().preview ? '#frames' : '#frames/preview';
-        return;
-      case 'frame-add':
-        frameEditor();
-        return;
       case 'frame-select':
         frameEditor(undefined, { host: id, name: control.dataset['name'] });
         return;
       case 'discover':
         void discoverFrames();
         return;
-      case 'frame-edit':
-      case 'frame-open':
       case 'frame-sync':
       case 'frame-show': {
-        const frame = id == null ? undefined : itemById(state().frames, id);
+        const frame = itemById(state().frames, id);
         if (!frame) return;
-        switch (event) {
-          case 'frame-edit':
-            frameEditor(frame);
-            break;
-          case 'frame-open':
-            openFrame(frame, state().settings.timezone);
-            break;
-          case 'frame-sync':
-            void syncFrame(control, frame);
-            break;
-          case 'frame-show':
-            void showFrameNow(control, frame);
-            break;
-        }
+        if (event === 'frame-sync') void syncFrame(control, frame);
+        else void showFrameNow(control, frame);
         return;
       }
     }
   }
 
-  function rememberPhotoOrigin(link: HTMLAnchorElement) {
+  function pushPhotoDialog(link: HTMLAnchorElement) {
     const frameHash = frameDialogHash();
     const source = link.dataset['photoSource'];
     if (!frameHash || !source || !modal.contains(link)) return;
@@ -121,11 +102,12 @@ export function createFrames({
     // Save on the parent entry before pushing the photo, even if another entry has the same URL.
     const entry: unknown = history.state;
     history.replaceState({ ...(isRecord(entry) ? entry : {}), framePhotoOrigin }, '');
+    pushDialog(link.hash);
   }
 
-  function openLinked(params: URLSearchParams, restore = false): boolean {
+  function openLinked(params: URLSearchParams, restore = false, trigger?: HTMLAnchorElement): boolean {
     if (params.has('add-frame')) {
-      void discoverFrames(false);
+      void discoverFrames(trigger != null);
       return true;
     }
     if (params.has('add-by-ip')) {
@@ -210,7 +192,7 @@ export function createFrames({
 
   async function discoverFrames(search = true) {
     linkDialog('add-frame');
-    const manual = button('Add by IP', 'frame-add', { icon: 'plus' });
+    const manual = button('Add by IP', 'frame-add', { href: dialogHref('add-by-ip'), icon: 'plus' });
     // Following a shared link must not start a network search.
     if (!search) {
       dialog('Add frame', `<div class="actions">${button('Search for frames', 'discover')}${manual}</div>`);
@@ -343,7 +325,7 @@ export function createFrames({
 
 export function switchFrameView(gallery: HTMLElement, preview: boolean): void {
   if (gallery.classList.contains('previewing') === preview) return;
-  const control = $('.frame-switch', gallery);
+  const control = required('.frame-switch', HTMLAnchorElement, gallery);
   if (
     document.activeElement?.matches(
       '.frame-help button, .frame-pair .frame-photo, [data-action="frame-show"]',
@@ -352,6 +334,13 @@ export function switchFrameView(gallery: HTMLElement, preview: boolean): void {
     control.focus({ preventScroll: true });
   }
   gallery.classList.toggle('previewing', preview);
+  control.href = preview ? '#frames' : '#frames/preview';
+  // The cards stay mounted, but opening their settings in a new tab must keep the active view.
+  for (const link of document.querySelectorAll<HTMLAnchorElement>(
+    '#tools a[data-action="discover"], .frame-title',
+  )) {
+    link.href = dialogHref(link.hash.split('?')[1] ?? '');
+  }
   const [toPreview, toCurrent] = control.children;
   toPreview?.setAttribute('aria-hidden', String(preview));
   toCurrent?.setAttribute('aria-hidden', String(!preview));
@@ -386,7 +375,7 @@ function renderFrames(state: State, preview: boolean) {
       <div class="frame-screen portrait"><div class="mat"><img src="/static/frame-study.svg" alt="" width="480" height="640"></div></div>
       <div><p class="caption">BLOOMIN8 Canvas</p><h1>Add your first frame</h1>
         <p>Wake your Canvas and connect it to the same network as Stillroom. Keep it awake while you pair it.</p>
-        <div class="actions">${button('Add frame', 'discover', { icon: 'plus', primary: true })}</div>
+        <div class="actions">${button('Add frame', 'discover', { href: dialogHref('add-frame'), icon: 'plus', primary: true })}</div>
         <a href="#photos">Photos <span>${photoCount(state.photo_total)}</span>${icon('arrow')}</a>
         <a href="#calendar">Calendar <span>${html(schedule)}</span>${icon('arrow')}</a>
       </div></section>`;
@@ -406,10 +395,10 @@ function renderFrames(state: State, preview: boolean) {
     <header class="page-head">
       <p class="caption" aria-live="polite"><span>Current photos · ${timezone}</span><span>Next photos · ${timezone}</span></p>
       <h1>Frames</h1>
-      <button type="button" class="frame-switch" data-action="frame-switch">
+      <a class="frame-switch" data-action="frame-switch" href="${preview ? '#frames' : '#frames/preview'}">
         <span aria-hidden="${preview}">${framePrints(views.map(({ next }) => next))}<span class="switch-label">Preview${icon('arrow')}</span></span>
         <span aria-hidden="${!preview}"><span class="switch-label">${icon('arrow')}Current</span>${framePrints(views.map(({ current }) => current))}</span>
-      </button>
+      </a>
     </header>
     <div class="frame-grid">${cards.join('')}</div></section>`;
 }
@@ -503,7 +492,7 @@ function panelAspect({ width, height, orientation }: Panel) {
 }
 
 function frameTitle(frame: Frame) {
-  return `<h2><button class="frame-title" data-action="frame-open" data-id="${html(frame.id)}" aria-label="Open ${html(frame.name)} frame">${html(frame.name)}${icon('chevron')}</button></h2>`;
+  return `<h2><a class="frame-title" href="${html(dialogHref({ frame: frame.link_id }))}" data-action="frame-open" data-id="${html(frame.id)}" aria-label="Open ${html(frame.name)} frame">${html(frame.name)}${icon('chevron')}</a></h2>`;
 }
 
 function frameWake(frame: Frame, timezone: string, full = false) {
@@ -521,7 +510,7 @@ function openFrame(frame: Frame, timezone: string) {
   dialog(
     frame.name,
     `<div class="stack">
-    <div><div class="spread frame-modal-tools"><p class="caption">${html(frame.orientation || 'Canvas')}${frame.smart_enhance ? ' · Smart Enhance' : ''}</p><div class="actions">${button('Sync now', 'frame-sync', { id: frame.id, plain: true })}${button('Edit frame', 'frame-edit', { id: frame.id, plain: true })}</div></div>
+    <div><div class="spread frame-modal-tools"><p class="caption">${html(frame.orientation || 'Canvas')}${frame.smart_enhance ? ' · Smart Enhance' : ''}</p><div class="actions">${button('Sync now', 'frame-sync', { id: frame.id, plain: true })}${button('Edit frame', 'frame-edit', { href: dialogHref({ 'edit-frame': frame.link_id }), plain: true })}</div></div>
     <p class="frame-action-status help" data-frame-sync-status role="status"></p></div>
     <div class="stack" data-frame-facts>${frameFacts(frame, timezone)}</div></div>`,
   );
@@ -604,11 +593,9 @@ function photoLink(
 ): PhotoLink | undefined {
   if (photo == null) return;
   // Both gallery views stay mounted. Only modal links inherit the current view.
-  const query = new URLSearchParams({
-    ...(typeof parent === 'string' ? {} : { frame: String(parent.link_id) }),
-    photo,
-  });
-  return { href: `${typeof parent === 'string' ? parent : pageHash()}?${query}`, label, source };
+  const href =
+    typeof parent === 'string' ? dialogHref({ photo }, parent) : dialogHref({ frame: parent.link_id, photo });
+  return { href, label, source };
 }
 
 function photoSurface(
