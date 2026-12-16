@@ -49,6 +49,12 @@ export function dialog(title: string, content: string, wide = false) {
   heading.focus({ preventScroll: true });
 }
 
+// A review can replace or disable the control that opened it.
+export function closeDialogReturningTo(trigger: HTMLElement) {
+  dialogTrigger = trigger;
+  modal.close();
+}
+
 // If an edit removed the page behind the dialog, replace that history entry too.
 export function closeDialogTo(hash: string) {
   const parent = pageHash();

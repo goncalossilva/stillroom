@@ -1,4 +1,4 @@
-import { ApiError, editSubject, getMatches, getSubject, getSubjects } from './api.js';
+import { ApiError, editSubject, getMatches, getSubject, getSubjects, getUnnamedSubjects } from './api.js';
 import type { Assignment, PairChoice, SubjectCommand } from './api.js';
 import {
   isRecord,
@@ -6,10 +6,12 @@ import {
   type Group,
   type Kind,
   type MatchPair,
+  type ReviewGroup,
   type SubjectDetail,
 } from './contracts.js';
 import {
   bindForm,
+  closeDialogReturningTo,
   dialog,
   flash,
   formEnd,
@@ -40,6 +42,7 @@ import {
 import { exampleHint, media, nameInput, portraitImage, sameName, subjectUrl } from './portraits.js';
 import { dialogHref, pageHash, photoHref, route } from './routing.js';
 
+const maxAssignment = 1000;
 type GroupPair = [Group, Group];
 type PairOp = PairChoice['op'];
 type NamedGroup = Group & { name: string };
@@ -61,7 +64,6 @@ export function createSubjects({
   const skippedRecommendations = new WeakMap<HTMLElement, Set<string>>();
   const subjectDialogs = new WeakMap<HTMLElement, (params: URLSearchParams) => boolean>();
   const splitRoutes = new WeakMap<HTMLElement, () => void>();
-  let singlesOpen: boolean | undefined;
   let preferCrops: boolean | undefined;
 
   return { loadSubjects, fetchSubjects, showSubjects, openLinkedSubject, syncSplitRoute };
@@ -137,7 +139,6 @@ export function createSubjects({
     const skipped = skippedRecommendations.get(root) ?? new Set<string>();
     const pairs = recommendedMerges(groups).filter(pair => !skipped.has(pairKey(pair)));
     const current = find('.recommended-merge', root)?.dataset['pair'];
-    const expanded = root.querySelector('details')?.open ?? singlesOpen;
     const compact = { compact: true };
     root.innerHTML = `${
       pairs.length
@@ -150,15 +151,16 @@ export function createSubjects({
     </section>`
         : ''
     }${subjectGallery(groups)}`;
-    const singles = root.querySelector('details');
-    if (singles) {
-      if (expanded !== undefined) singles.open = expanded;
-      singles.ontoggle = () => {
-        singlesOpen = singles.open;
-      };
+    const select = find('[data-action="subject-select"]', root);
+    if (select instanceof HTMLButtonElement) {
+      select.onclick = () =>
+        void run(select, async () => {
+          const unnamed = await getUnnamedSubjects();
+          if (!select.isConnected || modal.open) return;
+          if (!unnamed.length) return render();
+          selectSubjects(root, groups, unnamed).focus({ preventScroll: true });
+        });
     }
-    const select = find('[data-action="singles-select"]', root);
-    if (select) select.onclick = () => selectSingles(root, groups);
     const first = pairs[0];
     if (!first) return;
 
@@ -374,59 +376,59 @@ export function createSubjects({
     }
   }
 
-  function selectSingles(root: HTMLElement, groups: Group[], previous: Group[] = []) {
-    const section = $('.singles', root);
-    const select = $('[data-action="singles-select"]', section);
-    const list = required('details', HTMLDetailsElement, section);
+  function selectSubjects(
+    root: HTMLElement,
+    groups: Group[],
+    unnamed: ReviewGroup[],
+    previous: ReviewGroup[] = [],
+  ) {
+    const section = $('.unnamed', root);
+    const select = $('[data-action="subject-select"]', section);
+    const list = $('.subject-grid', section);
     const names = groups.filter(hasName).sort((a, b) => a.name.localeCompare(b.name));
-    const singles = groups.filter(g => !g.name && g.count === 1);
-    list.open = true;
-    list.hidden = true;
+    const covers = new Map(groups.map(g => [g.key, g.cover.id]));
     const picker = document.createElement('div');
-    picker.className = 'single-selection';
+    picker.className = 'subject-selection';
     picker.innerHTML = `<div class="photo-toolbar spread"><span role="status" class="muted"></span>
-      <div class="actions">${button('Cancel', 'singles-cancel', { plain: true })}
-        ${button('Assign name', 'singles-assign', { primary: true, compact: true })}</div></div>
-      <div class="subject-grid">${singles
-        .map(
-          ({ cover, kind }, i) => `<div class="photo-tile photo-choice">
-        ${reviewPortrait(cover)}<input type="checkbox" aria-label="Select ${kindLabel(kind).toLowerCase()} ${i + 1}" value="${html(cover.id)}">
-        <span class="photo-checkbox" aria-hidden="true">${icon('check')}</span></div>`,
-        )
-        .join('')}</div>`;
-    section.append(picker);
+      <div class="actions">${button('Cancel', 'subject-cancel', { plain: true })}
+        ${button('Assign name', 'subject-assign', { primary: true, compact: true })}</div></div>
+      <div class="subject-grid">${unnamed.map((g, i) => subjectChoice(g, i, covers.get(g.key))).join('')}</div>`;
+    select.hidden = true;
+    list.replaceWith(picker);
     const boxes = picker.querySelectorAll('input');
-    const options = singles.flatMap((group, i) => {
+    const options = unnamed.flatMap((group, i) => {
       const box = boxes[i];
-      return box ? [{ group, box }] : [];
+      return box && !box.disabled ? [{ group, box }] : [];
     });
-    const assign = required('[data-action="singles-assign"]', HTMLButtonElement, picker);
+    const cancel = $('[data-action="subject-cancel"]', picker);
+    const assign = required('[data-action="subject-assign"]', HTMLButtonElement, picker);
     const selected = () => options.flatMap(({ group, box }) => (box.checked ? [group] : []));
     const sync = () => {
       const choices = selected();
       const first = choices[0];
-      const photos = new Set(choices.map(g => g.cover.photo_id));
-      for (const {
-        group: { kind, cover },
-        box,
-      } of options) {
+      const photos = new Set(choices.flatMap(g => g.members.map(r => r.photo_id)));
+      for (const { group, box } of options) {
         box.disabled =
-          !!first &&
           !box.checked &&
-          (first.kind !== kind || photos.has(cover.photo_id) || choices.length >= 1000);
+          (photos.size + group.members.length > maxAssignment ||
+            (first != null && first.kind !== group.kind) ||
+            group.members.some(r => photos.has(r.photo_id)));
       }
       $('[role="status"]', picker).textContent = choices.length
-        ? `${choices.length} selected`
-        : 'Choose one subject';
+        ? `${choices.length} selected${photos.size > choices.length ? ` (${appearances(photos.size)})` : ''}`
+        : 'Pick the same person or cat';
       assign.disabled = !choices.length;
+      return assign.disabled ? cancel : assign;
     };
-    // A retry can move a body crop to a face without changing the appearance ID.
-    const reviewed = new Set(previous.map(g => JSON.stringify(g.cover)));
-    for (const { group, box } of options) box.checked = reviewed.has(JSON.stringify(group.cover));
+    // A retry must not select new or changed members behind an unchanged cover.
+    if (previous.length) {
+      const reviewed = new Set(previous.map(g => JSON.stringify(g)));
+      for (const { group, box } of options) box.checked = reviewed.has(JSON.stringify(group));
+    }
     picker.onchange = sync;
-    $('[data-action="singles-cancel"]', picker).onclick = () => {
-      picker.remove();
-      list.hidden = false;
+    cancel.onclick = () => {
+      picker.replaceWith(list);
+      select.hidden = false;
       select.focus();
     };
     assign.onclick = () => {
@@ -439,34 +441,32 @@ export function createSubjects({
         choices,
         names.filter(g => g.kind === first.kind),
         conflicts => {
-          for (const box of boxes) if (conflicts.has(box.value)) box.checked = false;
-          sync();
-          modal.close();
+          for (const { box, group } of options) if (conflicts.has(group.key)) box.checked = false;
+          closeDialogReturningTo(sync());
         },
       );
     };
-    sync();
-    if (!previous.length) {
-      picker.scrollIntoView({ block: 'start' });
-      boxes[0]?.focus({ preventScroll: true });
-    }
+    const trigger = sync();
+    if (previous.length) return trigger;
+    section.scrollIntoView({ block: 'start' });
+    return find('input:enabled', picker) ?? cancel;
   }
 
   function assignName(
     root: HTMLElement,
-    choices: Group[],
+    choices: ReviewGroup[],
     names: NamedGroup[],
     deselect: (conflicts: Set<string>) => void,
   ) {
-    const covers = choices.map(g => g.cover);
+    const members = choices.flatMap(g => g.members);
     dialog(
-      `Name ${appearances(covers.length)}`,
+      `Name ${appearances(members.length)}`,
       `<form class="stack assign-name">
       ${nameInput(
         '',
         names.map(g => g.name),
       )}
-      <div class="merge-review">${covers.map(reviewPortrait).join('')}</div>
+      <div class="merge-review">${members.map(reviewPortrait).join('')}</div>
       ${formEnd('Assign name')}</form>`,
     );
     const form = required('.dialog-body form', HTMLFormElement, modal);
@@ -484,11 +484,13 @@ export function createSubjects({
         saveSubjects(
           {
             op: 'assign',
-            ids: appearanceIds(covers),
-            boxes: covers.map(r => [r.x, r.y, r.w, r.h]),
+            groups: choices.map(({ key, members }) => ({
+              key,
+              members: members.map(({ id, x, y, w, h }) => ({ id, x, y, w, h })),
+            })),
             ...destination,
           },
-          `Name assigned to ${appearances(covers.length)}.`,
+          `Name assigned to ${appearances(members.length)}.`,
         );
       input.readOnly = true;
       try {
@@ -500,19 +502,19 @@ export function createSubjects({
         if (!modal.open || !form.isConnected) return;
         if (detail.key === group.key && detail.members.length === group.count) {
           const photos = new Set(detail.members.map(r => r.photo_id));
-          const conflicts = covers.filter(r => photos.has(r.photo_id));
+          const conflicts = choices.filter(g => g.members.some(r => photos.has(r.photo_id)));
           if (conflicts.length) {
-            covers.forEach((r, i) =>
-              portraits.children[i]?.classList.toggle('conflict', photos.has(r.photo_id)),
-            );
+            const marked = new Set(conflicts.flatMap(g => g.members));
+            members.forEach((r, i) => portraits.children[i]?.classList.toggle('conflict', marked.has(r)));
             $('.conflict', portraits).scrollIntoView({ block: 'nearest' });
-            formError(form, `${group.name} is already named in ${photoCount(conflicts.length)}. `);
+            const count = members.filter(r => photos.has(r.photo_id)).length;
+            formError(form, `${group.name} is already named in ${photoCount(count)}. `);
             const error = $('.form-error', form);
             error.insertAdjacentHTML(
               'beforeend',
-              button('Deselect marked', 'singles-deselect', { plain: true }),
+              button('Deselect marked', 'subject-deselect', { plain: true }),
             );
-            $('button', error).onclick = () => deselect(new Set(appearanceIds(conflicts)));
+            $('button', error).onclick = () => deselect(new Set(conflicts.map(g => g.key)));
             return;
           }
           await assign({ target: group.key, target_ids: appearanceIds(detail.members) });
@@ -523,11 +525,14 @@ export function createSubjects({
       } finally {
         input.readOnly = false;
       }
-      const current = await fetchSubjects();
+      const [current, unnamed] = await Promise.all([fetchSubjects(), getUnnamedSubjects()]);
       if (!root.isConnected || !modal.open || !form.isConnected) return;
       showSubjects(root, current);
-      if (find('.singles', root)) selectSingles(root, current.groups, choices);
-      modal.close();
+      const trigger =
+        unnamed.length && find('.unnamed', root)
+          ? selectSubjects(root, current.groups, unnamed, choices)
+          : undefined;
+      closeDialogReturningTo(trigger ?? workspace);
       flash('Appearances changed. Nothing was saved. Check your selection.', true);
     });
   }
@@ -947,37 +952,53 @@ function subjectGallery(groups: Group[], picking = false, matches: string[] = []
     return group ? [group] : [];
   });
   const rest = groups.filter(g => !likely.includes(g));
-  const sections: [title: string, items: Group[], singles?: boolean][] = [
+  const unnamed = rest.filter(g => !g.name);
+  const sections: [title: string, items: Group[]][] = [
     ['Likely matches', likely],
     ['Named', rest.filter(g => g.name)],
-    ['Unidentified', rest.filter(g => !g.name && g.count > 1)],
-    ['Single appearances', rest.filter(g => !g.name && g.count === 1), true],
+    ['Unnamed', unnamed],
   ];
   return sections
-    .map(([title, items, singles]) => {
+    .map(([title, items]) => {
       if (!items.length) return '';
       const grid = `<div class="subject-grid">${items
         .map((group, index) => {
-          const label = singles ? ` aria-label="${kindLabel(group.kind)} ${index + 1}"` : '';
-          const portrait = singles
-            ? portraitImage(group.cover)
-            : `${portraitImage(group.cover)}<span>${html(group.name || kindLabel(group.kind))}</span>
-        <span class="help">${photoCount(group.photos)}</span>${group.suggestions && !picking ? `<span class="review-count">${group.suggestions} to review</span>` : ''}`;
+          const count = group.count > 1 ? appearances(group.count) : '';
+          const label = group.name
+            ? ''
+            : ` aria-label="${kindLabel(group.kind)} ${index + 1}${count ? `, ${count}` : ''}"`;
+          const portrait = `${portraitImage(group.cover)}${group.name ? `<span class="subject-name">${html(group.name)}</span>` : ''}
+        ${count ? `<span class="help">${count}</span>` : ''}${group.suggestions && !picking ? `<span class="review-count">${group.suggestions} to review</span>` : ''}`;
           return picking
             ? `<a class="subject" href="${html(dialogHref({ merge: group.cover.id }))}" data-merge="${html(group.cover.id)}"${label}>${portrait}</a>`
             : `<a class="subject" href="${subjectUrl(group.cover.id)}"${label}>${portrait}</a>`;
         })
         .join('')}</div>`;
-      if (!singles) return `<section><h2>${title}</h2>${grid}</section>`;
-      const actions = picking
-        ? ''
-        : `<div class="section-actions">${button('Select', 'singles-select', { plain: true })}</div>`;
-      return `<section class="singles"><details${items.length === groups.length ? ' open' : ''}>
-        <summary class="section-summary"><h2>${title}</h2>${icon('chevron')}</summary>
-        ${actions}${grid}
-      </details></section>`;
+      if (picking || items !== unnamed) return `<section><h2>${title}</h2>${grid}</section>`;
+      return `<section class="unnamed"><div class="spread"><h2>${title}</h2>
+        ${button('Select', 'subject-select', { plain: true })}</div>${grid}</section>`;
     })
     .join('');
+}
+
+function subjectChoice({ kind, members }: ReviewGroup, index: number, coverId?: string) {
+  // Keep the gallery portrait when several members have equally good crops.
+  const cover = members.find(r => r.id === coverId) ?? members[0];
+  if (!cover) throw new Error('Empty subject group.');
+  const reason =
+    members.length > maxAssignment
+      ? 'Name separately'
+      : new Set(members.map(r => r.photo_id)).size !== members.length
+        ? 'Split first'
+        : '';
+  const label = `Select ${kindLabel(kind).toLowerCase()} ${index + 1}, ${appearances(members.length)}`;
+  const portrait =
+    members.length === 1
+      ? reviewPortrait(cover)
+      : portraitImage(cover, `<span class="photo-caption">${reason || `×${members.length}`}</span>`);
+  return `<div class="photo-tile photo-choice">${portrait}
+    <input type="checkbox" aria-label="${label}${reason ? `, ${reason}` : ''}"${reason ? ' disabled' : ''}>
+    <span class="photo-checkbox" aria-hidden="true">${icon('check')}</span></div>`;
 }
 
 function reviewPortrait(region: Appearance) {

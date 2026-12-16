@@ -22,8 +22,8 @@ export type Kind = 'person' | 'cat';
 export type Group = ReturnType<typeof decodeSubjects>[number];
 export type Appearance = ReturnType<typeof appearance>;
 export type SubjectDetail = ReturnType<typeof decodeSubject>;
-type MatchGroup = ReturnType<typeof matchGroup>;
-export type MatchPair = [MatchGroup, MatchGroup];
+export type ReviewGroup = ReturnType<typeof reviewGroup>;
+export type MatchPair = [ReviewGroup, ReviewGroup];
 
 export function decodeState(input: unknown) {
   const data = record(input);
@@ -208,9 +208,13 @@ export function decodeSubject(input: unknown) {
   };
 }
 
+export function decodeUnnamedSubjects(input: unknown) {
+  return list(input, reviewGroup);
+}
+
 export function decodeMatches(input: unknown) {
   return list(input, (item): MatchPair => {
-    const sides = list(item, matchGroup);
+    const sides = list(item, reviewGroup);
     const [a, b] = sides;
     if (!a || !b || sides.length !== 2 || a.kind !== b.kind || a.key === b.key) {
       throw new Error('Invalid suggested pair.');
@@ -342,7 +346,7 @@ function dates(r: Record<string, unknown>) {
   return { kind, start: null, end: null };
 }
 
-function matchGroup(input: unknown) {
+function reviewGroup(input: unknown) {
   const group = record(input);
   return { key: text(group['key']), kind: kind(group['kind']), members: members(group['members']) };
 }

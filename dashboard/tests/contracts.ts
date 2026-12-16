@@ -7,6 +7,7 @@ import {
   decodeSubject,
   decodeSubjects,
   decodeTheme,
+  decodeUnnamedSubjects,
   parseUpdate,
 } from '../contracts.js';
 import { PhotoLayout, photoNeighbor, photoStatus } from '../grid.js';
@@ -211,6 +212,8 @@ invalid(() => decodeState({ ...state, rules: [{ ...rule, kind: 'once', start: '2
 invalid(() => decodeState({ ...state, rules: [{ ...rule, cadence_unit: 'hours' }] }));
 invalid(() => decodeState({ ...state, rules: [{ ...rule, names: ['Ana', null] }] }));
 
+invalid(() => decodeUnnamedSubjects([{ ...left, members: [] }]));
+invalid(() => decodeUnnamedSubjects([{ ...left, members: [member, { ...member, y: -1 }] }]));
 check(decodeMatches([[left, right]])[0]?.[1].members[0]?.id === 'b', 'Review pair reordered');
 invalid(() => decodeMatches([[left]]));
 invalid(() => decodeMatches([[left, { ...right, members: [{ ...member, w: -1 }] }]]));

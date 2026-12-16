@@ -9,6 +9,7 @@ import {
   decodeSubject,
   decodeSubjects,
   decodeTheme,
+  decodeUnnamedSubjects,
   decodeUpload,
   isRecord,
   type Crop,
@@ -99,7 +100,7 @@ export type SubjectCommand =
   | ({ op: 'split'; member_ids: string[] } & Selection)
   | (PairChoice & { recommended?: true })
   | { op: 'review'; pairs: PairChoice[] }
-  | ({ op: 'assign'; ids: string[]; boxes: [number, number, number, number][] } & Assignment);
+  | ({ op: 'assign'; groups: { key: string; members: (Crop & { id: string })[] }[] } & Assignment);
 
 export class ApiError extends Error {
   constructor(
@@ -141,6 +142,7 @@ export const getSubject = (id: string) =>
     }
     return detail;
   });
+export const getUnnamedSubjects = () => request('unnamed-subjects', decodeUnnamedSubjects);
 export const getMatches = () => request('subject-matches', decodeMatches);
 export const discover = () => request('action', decodeCandidates, post({ op: 'discover' }));
 export const action = (command: Action) => request('action', confirmMutation, post(command));

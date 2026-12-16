@@ -121,27 +121,29 @@ fn subject_review_batch_saves_independent_decisions_or_changes_nothing() -> Test
 }
 
 #[test]
-fn assign_single_appearances_preserves_unselected_labels_and_review_state() -> Test {
+fn assign_existing_name_to_groups_and_singles_preserves_review_state() -> Test {
     let dir = tempdir()?;
     let db = dir.path().join("db");
     init(&db)?;
     let c = connect(&db)?;
     c.execute_batch(
         "INSERT INTO photos(id,width,height,thumb,source)
-         SELECT value,100,100,'','' FROM json_each('[\"a\",\"b\",\"c\",\"d\",\"e\",\"f\",\"cat\"]');
+         SELECT value,100,100,'','' FROM json_each('[\"a\",\"b\",\"c\",\"d\",\"e\",\"f\",\"g\",\"cat\"]');
          UPDATE photos SET excluded=1 WHERE id='b';
          INSERT INTO regions(id,photo_id,kind,x,y,w,h,embedding)
          SELECT id,CASE WHEN id='e' THEN 'a' ELSE id END,
                 CASE WHEN id='cat' THEN 'cat' ELSE 'person' END,
                 0,0,.2,.3,CASE WHEN id<>'b' THEN x'01' END FROM photos;
-         UPDATE regions SET cluster_id='auto:only',w=.25 WHERE id='a';
+         UPDATE regions SET cluster_id='auto:pair' WHERE id IN ('a','g');
+         UPDATE regions SET w=.25 WHERE id='a';
+         UPDATE regions SET cluster_id='auto:only' WHERE id='b';
          UPDATE regions SET w=.4 WHERE id='c';
          UPDATE regions SET suggested_name='Ana' WHERE id='e';
          UPDATE regions SET cluster_id='auto:other',suggested_name='Unsupported' WHERE id='f';
          INSERT INTO labels VALUES ('c','Ana'),('d','ANA'),('cat','Ana');
          INSERT INTO rejections VALUES ('a','Ana');
          INSERT INTO subject_separations VALUES ('a','earlier',0),('c','earlier',1);
-         INSERT INTO subject_matches VALUES ('a',1,1),('f',1,1);",
+         INSERT INTO subject_matches VALUES ('a',1,2),('g',2,1),('f',2,1);",
     )?;
     let gallery = subjects::list(&c)?;
     let gallery = gallery.as_array().ok_or("expected groups")?;
@@ -151,21 +153,23 @@ fn assign_single_appearances_preserves_unselected_labels_and_review_state() -> T
             .find(|g| g["cover"]["id"] == id)
             .ok_or("missing group")
     };
-    assert_eq!(group("a")?["count"], 1);
-    assert_eq!(group("a")?["key"], "person:auto:only");
+    assert_eq!(group("a")?["count"], 2);
+    assert_eq!(group("a")?["key"], "person:auto:pair");
+    assert_eq!(group("b")?["key"], "person:auto:only");
     assert_eq!(group("b")?["cover"]["excluded"], true);
     assert_eq!(group("b")?["cover"]["recognizable"], false);
     assert_eq!(group("c")?["suggestions"], 1);
-    let assign = json!({"op":"assign", "ids":["a","b"], "target":group("c")?["key"],
-        "boxes":[[0,0,0.25,0.3],[0,0,0.2,0.30000000000000004]],
-        "target_ids":["d","c"], "name":"Not a new name"});
-    for (field, value) in [
-        ("ids", json!(["a", "e"])),             // A suggestion is not a source.
-        ("target_ids", json!(["c", "d", "e"])), // Nor a confirmed target member.
-        ("ids", json!(["b", "a"])),             // Crops are positional.
-    ] {
-        let mut invalid = assign.clone();
-        invalid[field] = value;
+    let mut assign = json!({"op":"assign", "groups":[
+            reviewed_group("person:auto:pair", &["g", "a"]),
+            reviewed_group("person:auto:only", &["b"]),
+        ], "target":group("c")?["key"], "target_ids":["d","c"]});
+    assign["groups"][0]["members"][1]["w"] = json!(0.25);
+    assign["groups"][1]["members"][0]["h"] = json!(0.30000000000000004);
+    let mut suggested_source = assign.clone();
+    suggested_source["groups"][1] = reviewed_group("person:single:e", &["e"]);
+    let mut suggested_target = assign.clone();
+    suggested_target["target_ids"] = json!(["c", "d", "e"]);
+    for invalid in [suggested_source, suggested_target] {
         assert_eq!(edit_subject(&db, &invalid), Err(subjects::CHANGED.into()));
     }
     edit_subject(&db, &assign)?;
@@ -176,11 +180,11 @@ fn assign_single_appearances_preserves_unselected_labels_and_review_state() -> T
     )?;
     assert_eq!(
         serde_json::from_str::<Value>(&labels)?,
-        json!({"a":"Ana", "b":"Ana", "c":"Ana", "d":"ANA", "cat":"Ana"})
+        json!({"a":"Ana", "b":"Ana", "c":"Ana", "d":"ANA", "g":"Ana", "cat":"Ana"})
     );
     assert!(c.query_row(
         "SELECT
-          (SELECT cluster_id IS NULL FROM regions WHERE id='a')
+          NOT EXISTS(SELECT 1 FROM regions WHERE id IN ('a','b','g') AND cluster_id IS NOT NULL)
           AND (SELECT suggested_name='Ana' FROM regions WHERE id='e')
           AND (SELECT cluster_id='auto:other' AND suggested_name='Unsupported' FROM regions WHERE id='f')
           AND EXISTS(SELECT 1 FROM rejections WHERE region_id='a' AND name='Ana')
@@ -200,31 +204,50 @@ fn assign_rejects_stale_membership_duplicates_and_photo_conflicts_without_writin
     let c = connect(&db)?;
     c.execute_batch(
         "INSERT INTO photos(id,width,height,thumb,source)
-         SELECT value,100,100,'','' FROM json_each('[\"a\",\"b\",\"c\",\"d\",\"cat\",\"group\",\"hidden\"]');
+         SELECT value,100,100,'','' FROM json_each('[\"a\",\"b\",\"c\",\"d\",\"cat\",\"group\",\"hidden\",\"member\",\"extra\"]');
          UPDATE photos SET available=0 WHERE id='hidden';
          INSERT INTO regions(id,photo_id,kind,x,y,w,h)
          SELECT id,id,CASE WHEN id='cat' THEN 'cat' ELSE 'person' END,0,0,.2,.3 FROM photos;
+         UPDATE regions SET cluster_id='auto:pair' WHERE id IN ('a','member');
+         UPDATE regions SET embedding=x'01' WHERE id='a';
+         UPDATE regions SET cluster_id='auto:only' WHERE id='b';
          UPDATE regions SET cluster_id='auto:group' WHERE id='group';
          INSERT INTO regions(id,photo_id,kind,x,y,w,h,cluster_id) VALUES
-             ('other','group','person',0,0,.1,.2,'auto:group'),
+             ('other','group','person',0,0,.2,.3,'auto:group'),
              ('same-a','a','person',0,0,.2,.3,NULL),
              ('same-c','c','person',0,0,.2,.3,NULL);
          INSERT INTO labels VALUES ('c','Ana'),('d','Bea');",
     )?;
-    let assign = json!({"op":"assign", "ids":["a","b"], "target":"person:name:ana", "target_ids":["c"],
-        "boxes":[[0,0,0.2,0.3],[0,0,0.2,0.3]]});
-    let new_name =
-        json!({"op":"assign", "ids":["a","b"], "boxes":assign["boxes"], "name":"New name"});
-    for ids in [
-        json!(["a", "a"]),
-        json!(["a", "cat"]),
-        json!(["a", "c"]),
-        json!(["a", "hidden"]),
-        json!(["a", "group"]), // Group cover, but two appearances in one photo.
-        json!(["a", "same-a"]),
+    let pair = reviewed_group("person:auto:pair", &["a", "member"]);
+    let single = reviewed_group("person:auto:only", &["b"]);
+    let assign = json!({"op":"assign", "groups":[pair,single],
+        "target":"person:name:ana", "target_ids":["c"]});
+    let new_name = json!({"op":"assign", "groups":assign["groups"], "name":"New name"});
+    let only_cover = reviewed_group("person:auto:pair", &["a"]);
+    for groups in [
+        json!([only_cover, single]),
+        json!([
+            only_cover,
+            reviewed_group("person:auto:pair", &["member"]),
+            single
+        ]),
+        json!([reviewed_group("person:auto:pair", &["a", "a"]), single]),
+        json!([pair, reviewed_group("person:auto:only", &["b", "a"])]),
+        json!([
+            reviewed_group("person:auto:pair ", &["a", "member"]),
+            single
+        ]),
+        json!([pair, reviewed_group("cat:single:cat", &["cat"])]),
+        json!([pair, reviewed_group("person:name:bea", &["d"])]),
+        json!([pair, reviewed_group("person:single:hidden", &["hidden"])]),
+        json!([
+            pair,
+            reviewed_group("person:auto:group", &["group", "other"])
+        ]),
+        json!([pair, reviewed_group("person:single:same-a", &["same-a"])]),
     ] {
         for mut invalid in [assign.clone(), new_name.clone()] {
-            invalid["ids"] = ids.clone();
+            invalid["groups"] = groups.clone();
             assert_eq!(
                 edit_subject(&db, &invalid),
                 Err(subjects::CHANGED.into()),
@@ -233,10 +256,15 @@ fn assign_rejects_stale_membership_duplicates_and_photo_conflicts_without_writin
         }
     }
     for (field, value) in [
-        ("ids", json!(["a", "same-c"])),
+        (
+            "groups",
+            json!([pair, reviewed_group("person:single:same-c", &["same-c"])]),
+        ),
         ("target", json!("person:name:bea")),
+        ("target", json!("person:name:Ana")),
         ("target_ids", json!(["c", "c"])),
         ("target_ids", json!(["c", "d"])),
+        ("target_ids", json!(["c", "member"])),
     ] {
         let mut invalid = assign.clone();
         invalid[field] = value;
@@ -247,8 +275,8 @@ fn assign_rejects_stale_membership_duplicates_and_photo_conflicts_without_writin
         );
     }
     let mut unnamed = assign.clone();
-    unnamed["target"] = json!("person:single:b");
-    unnamed["target_ids"] = json!(["b"]);
+    unnamed["target"] = json!("person:single:extra");
+    unnamed["target_ids"] = json!(["extra"]);
     assert_eq!(edit_subject(&db, &unnamed), Err(subjects::CHANGED.into()));
 
     // An incomplete target review must not be interpreted as a new-name request.
@@ -261,36 +289,63 @@ fn assign_rejects_stale_membership_duplicates_and_photo_conflicts_without_writin
         assert!(edit_subject(&db, &incomplete).is_err(), "{incomplete}");
     }
 
-    // A worker retry can turn the same singleton body region into a face box.
-    c.execute(
-        "UPDATE regions SET x=.25, w=.1, h=.1, embedding=x'02' WHERE id='b'",
-        [],
-    )?;
-    assert_eq!(edit_subject(&db, &assign), Err(subjects::CHANGED.into()));
-    assert_eq!(edit_subject(&db, &new_name), Err(subjects::CHANGED.into()));
-    c.execute("UPDATE regions SET x=0, w=.2, h=.3 WHERE id='b'", [])?;
+    for (change, restore) in [
+        // The group gained an appearance that wasn't reviewed.
+        (
+            "UPDATE regions SET cluster_id='auto:pair' WHERE id='extra'",
+            "UPDATE regions SET cluster_id=NULL WHERE id='extra'",
+        ),
+        // The worker moved appearances between groups without changing the selected IDs or keys.
+        (
+            "UPDATE regions SET cluster_id=CASE WHEN id='b' THEN 'auto:pair' ELSE 'auto:only' END WHERE id IN ('b','member')",
+            "UPDATE regions SET cluster_id=CASE WHEN id='member' THEN 'auto:pair' ELSE 'auto:only' END WHERE id IN ('b','member')",
+        ),
+        // Recovered face geometry can change for a member that wasn't the cover.
+        (
+            "UPDATE regions SET x=.25, w=.1, h=.1, embedding=x'02' WHERE id='member'",
+            "UPDATE regions SET x=0, w=.2, h=.3, embedding=NULL WHERE id='member'",
+        ),
+    ] {
+        c.execute(change, [])?;
+        assert_eq!(edit_subject(&db, &assign), Err(subjects::CHANGED.into()));
+        assert_eq!(edit_subject(&db, &new_name), Err(subjects::CHANGED.into()));
+        c.execute(restore, [])?;
+    }
 
     c.execute("UPDATE labels SET name='Ana' WHERE region_id='d'", [])?;
     assert_eq!(edit_subject(&db, &assign), Err(subjects::CHANGED.into()));
-    assert!(c.query_row("SELECT count(*)=2 FROM labels", [], |r| r.get::<_, bool>(0))?);
+    assert!(c.query_row(
+        "SELECT count(*)=2 AND min(name)='Ana' AND max(name)='Ana' FROM labels",
+        [],
+        |r| r.get::<_, bool>(0)
+    )?);
+    assert!(c.query_row(
+        "SELECT cluster_id='auto:pair' FROM regions WHERE id='member'",
+        [],
+        |r| r.get::<_, bool>(0)
+    )?);
     Ok(())
 }
 
 #[test]
-fn assign_new_name_checks_for_collisions_and_saves_only_the_selection() -> Test {
+fn assign_new_name_to_groups_and_singles_checks_collisions() -> Test {
     let dir = tempdir()?;
     let db = dir.path().join("db");
     init(&db)?;
     let c = connect(&db)?;
     c.execute_batch(
         "INSERT INTO photos(id,width,height,thumb,source)
-         SELECT value,100,100,'','' FROM json_each('[\"a\",\"b\",\"c\",\"cat\"]');
+         SELECT value,100,100,'','' FROM json_each('[\"a\",\"b\",\"c\",\"cat\",\"g\"]');
          UPDATE photos SET available=0 WHERE id='cat';
          INSERT INTO regions(id,photo_id,kind,x,y,w,h)
          SELECT id,id,CASE WHEN id='cat' THEN 'cat' ELSE 'person' END,0,0,.2,.3 FROM photos;
+         UPDATE regions SET cluster_id='auto:pair' WHERE id IN ('a','g');
          INSERT INTO labels VALUES ('cat','Miso');",
     )?;
-    let assign = json!({"op":"assign", "ids":["a","b"], "boxes":[[0,0,0.2,0.3],[0,0,0.2,0.3]], "name":"  aNa  "});
+    let assign = json!({"op":"assign", "groups":[
+        reviewed_group("person:single:b", &["b"]),
+        reviewed_group("person:auto:pair", &["a", "g"]),
+    ], "name":"  aNa  "});
     // Another edit can create the name after the user chose it as a new name.
     edit_subject(
         &db,
@@ -303,6 +358,8 @@ fn assign_new_name_checks_for_collisions_and_saves_only_the_selection() -> Test 
         invalid["name"] = name;
         assert!(edit_subject(&db, &invalid).is_err(), "{invalid}");
     }
+    let flat = json!({"op":"assign", "ids":["b"], "boxes":[[0,0,0.2,0.3]], "name":"Bea"});
+    assert!(edit_subject(&db, &flat).is_err());
     assert!(c.query_row("SELECT count(*)=2 FROM labels", [], |r| r.get::<_, bool>(0))?);
 
     let mut available = assign;
@@ -315,16 +372,61 @@ fn assign_new_name_checks_for_collisions_and_saves_only_the_selection() -> Test 
     )?;
     assert_eq!(
         serde_json::from_str::<Value>(&labels)?,
-        json!({"a":"Bea", "b":"Bea", "c":"Ana", "cat":"Miso"})
+        json!({"a":"Bea", "b":"Bea", "c":"Ana", "cat":"Miso", "g":"Bea"})
     );
     assert_eq!(
         subjects::detail(&c, "a")?["members"]
             .as_array()
             .map(Vec::len),
-        Some(2)
+        Some(3)
     );
     assert_eq!(edit_subject(&db, &available), Err(subjects::CHANGED.into()));
     Ok(())
+}
+
+#[test]
+fn assign_limits_total_appearances_across_groups() -> Test {
+    let dir = tempdir()?;
+    let db = dir.path().join("db");
+    init(&db)?;
+    let c = connect(&db)?;
+    c.execute_batch(
+        "WITH RECURSIVE ids(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM ids WHERE id<1001)
+         INSERT INTO photos(id,width,height,thumb,source) SELECT id,100,100,'','' FROM ids;
+         INSERT INTO regions(id,photo_id,kind,x,y,w,h,cluster_id)
+         SELECT id,id,'person',0,0,.2,.3,CASE WHEN id<>'1001' THEN 'auto:batch' END FROM photos;",
+    )?;
+    let mut assign = json!({"op":"assign", "name":"Ana", "groups":[
+        {"key":"person:auto:batch", "members":
+            (1..=1000).map(|id| reviewed_appearance(&id.to_string())).collect::<Vec<_>>()},
+        reviewed_group("person:single:1001", &["1001"]),
+    ]});
+    assert_eq!(
+        edit_subject(&db, &assign),
+        Err("Select at most 1000 appearances at a time".into())
+    );
+    assert!(
+        c.query_row("SELECT NOT EXISTS(SELECT 1 FROM labels)", [], |r| r
+            .get::<_, bool>(0))?
+    );
+    assign["groups"]
+        .as_array_mut()
+        .ok_or("expected groups")?
+        .pop();
+    edit_subject(&db, &assign)?;
+    assert_eq!(
+        c.query_row("SELECT count(*) FROM labels", [], |r| r.get::<_, i64>(0))?,
+        1000
+    );
+    Ok(())
+}
+
+fn reviewed_group(key: &str, ids: &[&str]) -> Value {
+    json!({"key":key, "members":ids.iter().map(|id| reviewed_appearance(id)).collect::<Vec<_>>()})
+}
+
+fn reviewed_appearance(id: &str) -> Value {
+    json!({"id":id, "x":0, "y":0, "w":0.2, "h":0.3})
 }
 
 #[test]
