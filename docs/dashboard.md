@@ -24,7 +24,7 @@ Choose **Upload photos** in Photos or drop files anywhere on any dashboard tab. 
 
 You can switch dashboard tabs while an upload runs. Progress stays at the bottom of the screen. Choose **×** beside the progress bar to cancel. Photos already imported stay in the library.
 
-If any uploads fail, choose **View failed files** to see why. The notice stays until you dismiss it.
+If any uploads fail, select the failure count to see which files failed and why. The notice stays until you dismiss it.
 
 Stillroom keeps one copy of each photo and starts [photo analysis](photo-analysis.md) automatically. Groups and suggestions appear when analysis finishes.
 

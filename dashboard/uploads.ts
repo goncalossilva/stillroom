@@ -117,13 +117,20 @@ export async function uploadBatch(files: File[], reload: () => Promise<void>) {
     restoreFocus();
     notice.remove();
   };
-  if (failed.length)
+  if (failed.length) {
+    $('.is-error', counts).innerHTML = `<button type="button" class="upload-errors" aria-expanded="false"
+      aria-label="${failed.length} failed ${failed.length === 1 ? 'file' : 'files'}">${failed.length} failed${icon('chevron')}</button>`;
     notice.insertAdjacentHTML(
       'beforeend',
-      `<details><summary>View failed files</summary><ul>${failed
-        .map(file => `<li>${html(file.name)} — ${html(file.error)}</li>`)
-        .join('')}</ul></details>`,
+      `<ul hidden>${failed.map(file => `<li>${html(file.name)}<p>${html(file.error)}</p></li>`).join('')}</ul>`,
     );
+    const toggle = $('.upload-errors', counts);
+    const list = $('ul', notice);
+    toggle.onclick = () => {
+      list.hidden = !list.hidden;
+      toggle.setAttribute('aria-expanded', String(!list.hidden));
+    };
+  }
 
   function update() {
     const processed = added + duplicates + failed.length;
