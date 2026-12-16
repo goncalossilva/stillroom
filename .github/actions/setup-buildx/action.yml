@@ -1,0 +1,22 @@
+name: Set up Buildx
+description: Prefer the Docker Hub mirror for BuildKit and the images it builds from
+runs:
+  using: composite
+  steps:
+    # The builder can't use its registry mirror until it's running. If the
+    # mirror has evicted this release, pull the same digest from Docker Hub.
+    - id: buildkit
+      shell: bash
+      env:
+        BUILDKIT_IMAGE: moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+      run: |
+        if docker pull --quiet "mirror.gcr.io/$BUILDKIT_IMAGE"; then
+          BUILDKIT_IMAGE="mirror.gcr.io/$BUILDKIT_IMAGE"
+        fi
+        echo "image=$BUILDKIT_IMAGE" >> "$GITHUB_OUTPUT"
+    - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      with:
+        driver-opts: image=${{ steps.buildkit.outputs.image }}
+        buildkitd-config-inline: |
+          [registry."docker.io"]
+            mirrors = ["mirror.gcr.io"]
