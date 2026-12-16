@@ -280,7 +280,7 @@ try {
     check(options?.signal === signal, 'Cancel must stop the active transfer');
     const headers = new Headers(options?.headers);
     check(headers.get('X-Photo-Name') === encodeURIComponent(file.name), 'Lost upload name');
-    check(headers.get('X-Photo-Modified') === '2007-06-23', 'Modified day shifted out of local time');
+    check(!headers.has('X-Photo-Modified'), 'Upload must not send the file modification date');
     return Promise.resolve(Response.json({ status: 'duplicate', id }));
   };
   check((await uploadPhoto(file, signal)).status === 'duplicate', 'Duplicate upload counted as new');

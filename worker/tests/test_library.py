@@ -24,17 +24,10 @@ class LibraryTest(unittest.TestCase):
         self.addCleanup(self.db.close)
         test_catalog(self.db)
 
-    def cli(
-        self, f: BinaryIO, name: str = "", modified: str = ""
-    ) -> subprocess.CompletedProcess[str]:
+    def cli(self, f: BinaryIO, name: str = "") -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [sys.executable, "-m", "worker.library"],
-            env={
-                **os.environ,
-                "DATA_DIR": str(self.data),
-                "PHOTO_NAME": name,
-                "PHOTO_MODIFIED": modified,
-            },
+            env={**os.environ, "DATA_DIR": str(self.data), "PHOTO_NAME": name},
             stdin=f,
             capture_output=True,
             text=True,
@@ -72,17 +65,16 @@ class LibraryTest(unittest.TestCase):
         self.assertEqual(set(self.data.rglob("*.jpg")), {thumb, source})
         self.assertNotEqual(source.read_bytes(), original)
 
-    def test_reupload_only_improves_date_evidence_and_never_uses_server_mtime(self) -> None:
+    def test_reupload_only_improves_date_evidence_and_never_uses_file_mtime(self) -> None:
         query = "SELECT captured_at,date_source FROM photos"
         with tempfile.TemporaryFile(dir=self.data) as f:
             Image.new("RGB", (40, 20)).save(f, "PNG")
             f.flush()
-            added = import_upload(self.db, self.data, f, "cat.png", "2025-02-29")
+            added = import_upload(self.db, self.data, f, "cat.png")
             self.assertEqual(self.db.execute(query).fetchone(), (None, None))
             duplicate = {"status": "duplicate", "id": added["id"]}
-            uploaded = self.cli(f, "cat.png", "2025-03-04")
-            self.assertEqual(json.loads(uploaded.stdout), duplicate)
-            self.assertEqual(self.db.execute(query).fetchone(), ("2025-03-04", "file"))
+            self.assertEqual(json.loads(self.cli(f, "copy.png").stdout), duplicate)
+            self.assertEqual(self.db.execute(query).fetchone(), (None, None))
             self.assertEqual(
                 import_upload(self.db, self.data, f, "Screenshot_20230302_012345.png"), duplicate
             )
@@ -91,9 +83,7 @@ class LibraryTest(unittest.TestCase):
             self.assertEqual(import_upload(self.db, self.data, f, name), duplicate)
             self.assertEqual(self.db.execute(query).fetchone(), ("2020-06-18T01:23:45", "filename"))
             before = self.db.total_changes
-            self.assertEqual(
-                import_upload(self.db, self.data, f, "cat.png", "2026-03-01"), duplicate
-            )
+            self.assertEqual(import_upload(self.db, self.data, f, "cat.png"), duplicate)
             self.assertEqual(self.db.total_changes, before)
             self.assertEqual(
                 self.db.execute("SELECT filename FROM photos").fetchone(), ("cat.png",)
@@ -113,7 +103,7 @@ class LibraryTest(unittest.TestCase):
                 self.db.execute("""UPDATE photos SET captured_at='2019-02-03T01:02:03',
                     date_source='filename',date_override='1998-02-01',excluded=1,
                     embedding=x'02',model='done'""")
-            result = import_upload(self.db, self.data, f, "other.jpg", "2022-10-11")
+            result = import_upload(self.db, self.data, f, "other.jpg")
             self.assertEqual(result, {"status": "duplicate", "id": added["id"]})
             self.assertEqual(
                 self.db.execute("""SELECT captured_at,date_source,date_override,excluded,
@@ -138,7 +128,7 @@ class LibraryTest(unittest.TestCase):
             self.assertEqual(self.db.execute(query).fetchone(), ("2022-06-23T23:10:17", "modified"))
             with self.db:
                 self.db.execute("UPDATE photos SET date_source=NULL,captured_at='2001-02-03'")
-            import_upload(self.db, self.data, f, "IMG_20150102_123456.jpg", "2025-07-08")
+            import_upload(self.db, self.data, f, "IMG_20150102_123456.jpg")
             self.assertEqual(self.db.execute(query).fetchone(), ("2001-02-03", None))
 
     def test_missing_derivative_and_deleted_id_can_be_uploaded_again(self) -> None:

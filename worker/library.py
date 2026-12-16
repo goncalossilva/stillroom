@@ -35,13 +35,7 @@ def main() -> int:
     try:
         data = Path(os.environ.get("DATA_DIR", "/data")).resolve(strict=True)
         with closing(connect(data)) as db:
-            result = import_upload(
-                db,
-                data,
-                sys.stdin.buffer,
-                os.environ.get("PHOTO_NAME", ""),
-                os.environ.get("PHOTO_MODIFIED", ""),
-            )
+            result = import_upload(db, data, sys.stdin.buffer, os.environ.get("PHOTO_NAME", ""))
         print(json.dumps(result), flush=True)
         return 0
     except BadImage:
@@ -53,7 +47,7 @@ def main() -> int:
 
 
 def import_upload(
-    db: sqlite3.Connection, data: Path, f: BinaryIO, encoded_name: str = "", modified: str = ""
+    db: sqlite3.Connection, data: Path, f: BinaryIO, encoded_name: str = ""
 ) -> UploadResult:
     info = os.fstat(f.fileno())
     if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_BYTES:
@@ -79,11 +73,11 @@ def import_upload(
     f.seek(0)
     if duplicate:
         # A legacy row or filename backfill hasn't had its original metadata checked
-        # by this importer. Other duplicates need only compare new file details.
+        # by this importer. Other duplicates need only compare filenames.
         embedded = saved
         if saved.source in (None, "filename", "filename_day"):
             _, _, embedded = derive(f, thumb, source, metadata_only=True)
-        taken = upload_date(saved, embedded, old_name, name, modified)
+        taken = upload_date(saved, embedded, old_name, name)
         if taken != saved:
             with db:
                 db.execute(
@@ -93,7 +87,7 @@ def import_upload(
         return {"status": "duplicate", "id": digest}
 
     width, height, embedded = derive(f, thumb, source)
-    taken = upload_date(saved, embedded, old_name, name, modified)
+    taken = upload_date(saved, embedded, old_name, name)
     # The web process serializes uploads and deletes. Existing reviews, vectors and manual
     # dates survive derivative repairs; a deleted photo retains only what deletion left.
     with db:

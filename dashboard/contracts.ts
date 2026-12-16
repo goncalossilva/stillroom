@@ -144,7 +144,6 @@ function dateSource(input: unknown) {
     case 'filename_day':
     case 'digitized':
     case 'modified':
-    case 'file':
       return input;
     default:
       throw new Error('Invalid photo date source.');

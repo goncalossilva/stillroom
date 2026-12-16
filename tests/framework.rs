@@ -141,6 +141,43 @@ fn catalog_upgrade_preserves_photos_and_reviews_without_mount_state() -> Test {
 }
 
 #[test]
+fn removing_file_dates_keeps_camera_dates_corrections_and_picks() -> Test {
+    let data = tempfile::tempdir()?;
+    migrate(data.path())?;
+    let db = Connection::open(data.path().join("stillroom.sqlite3"))?;
+    db.execute_batch(
+        "DELETE FROM migrations WHERE migration LIKE '%clear_file_dates';
+         INSERT INTO photos(id,width,height,source,thumb,captured_at,date_source,date_override) VALUES
+             ('copy',10,20,'s','t','2025-03-04','file',NULL),
+             ('edited',10,20,'s','t','2025-03-04','file','2010-01-02'),
+             ('original',10,20,'s','t','2025-03-04','camera',NULL);
+         INSERT INTO frames(id,name,host,orientation,width,height,token,next_wake)
+             VALUES('f','Hall','host','portrait',10,20,'token','next');
+         INSERT INTO plans(frame_id,slot,photo_id,reason) VALUES('f','next','copy','chosen');",
+    )?;
+    migrate(data.path())?;
+    let dates: String = db.query_row(
+        "SELECT json_group_object(id,json_array(captured_at,date_source,date_override)) FROM photos",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&dates)?,
+        json!({
+            "copy": [null, null, null],
+            "edited": [null, null, "2010-01-02"],
+            "original": ["2025-03-04", "camera", null],
+        })
+    );
+    assert_eq!(
+        db.query_row("SELECT photo_id FROM plans", [], |row| row
+            .get::<_, String>(0))?,
+        "copy"
+    );
+    Ok(())
+}
+
+#[test]
 fn background_upgrade_removes_only_ineligible_labels_and_their_dependent_plans() -> Test {
     let data = tempfile::tempdir()?;
     migrate(data.path())?;

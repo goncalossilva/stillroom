@@ -1724,7 +1724,10 @@ mod tests {
         assert!(reason.contains("Taken in 2012"));
         for id in ["a-last", "d-different-year"] {
             let tx = db.unchecked_transaction()?;
-            tx.execute("UPDATE photos SET date_source='file' WHERE id=?", [id])?;
+            tx.execute(
+                "UPDATE photos SET date_source='filename_day' WHERE id=?",
+                [id],
+            )?;
             let weak = plan(&tx, &slots)?;
             assert_eq!(weak["hall"].photo_id.as_deref(), Some("c-different-scene"));
         }

@@ -16,12 +16,12 @@ class PhotoDate(NamedTuple):
 
 
 # A scan can be years newer than the photo. A filename day is still more
-# useful than the date of the last edit or copy.
-PRIORITY = ("camera", "filename", "digitized", "filename_day", "modified", "file", None)
+# useful than the last edit recorded in EXIF.
+PRIORITY = ("camera", "filename", "digitized", "filename_day", "modified", None)
 
 
 def upload_date(
-    saved: PhotoDate, embedded: PhotoDate, old_name: str | None, name: str | None, modified: str
+    saved: PhotoDate, embedded: PhotoDate, old_name: str | None, name: str | None
 ) -> PhotoDate:
     # Legacy imports sometimes attached the original offset to the modification
     # time. Compare local seconds; don't displace an unidentified date with a guess.
@@ -32,10 +32,7 @@ def upload_date(
         and (embedded.value or "")[:19] != saved.value[:19]
     ):
         return saved
-    file_day = _local(modified) if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", modified) else None
     options = [saved, embedded, filename_date(old_name), filename_date(name)]
-    if file_day:
-        options.append(PhotoDate(file_day, "file"))
     # Keep the first evidence of equal quality on an exact reupload.
     return min(options, key=lambda item: PRIORITY.index(item.source))
 

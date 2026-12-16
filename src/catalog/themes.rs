@@ -281,24 +281,27 @@ mod tests {
 
     #[test]
     fn linked_dates_only_rerank_possible_matches_using_reliable_local_days() -> TestResult {
-        let c = db(&json!(["a", "camera", "file", "manual", "weak"]))?;
+        let c = db(&json!(["a", "camera", "estimate", "manual", "weak"]))?;
         c.execute_batch(
-            "INSERT INTO theme_scores VALUES ('a',1,.64),('camera',1,.639),('file',1,.635),('manual',1,.63),('weak',1,.599);
+            "INSERT INTO theme_scores VALUES ('a',1,.64),('camera',1,.639),('estimate',1,.635),('manual',1,.63),('weak',1,.599);
              UPDATE photos SET captured_at='2025-01-02T23:59:00-03:00',date_source='camera' WHERE id IN ('camera','weak');
-             UPDATE photos SET captured_at='2024-12-31',date_source='file' WHERE id IN ('file','manual');
+             UPDATE photos SET captured_at='2024-12-31',date_source='filename_day' WHERE id IN ('estimate','manual');
              UPDATE photos SET date_override='2024-12-31' WHERE id='manual';
              INSERT INTO rules(title,kind,start,end,frame_ids,names,themes,priority)
                 VALUES ('Lights','annual','12-31','01-01','[]','[]','[\"Other\"]',1);",
         )?;
         assert_eq!(
             detail(&c, 1)?["possible"],
-            json!(["a", "camera", "file", "manual"])
+            json!(["a", "camera", "estimate", "manual"])
         );
         c.execute("UPDATE rules SET themes='[\"LIGHTS\"]'", [])?;
         let stale = decision("possible", "confirm", json!(["a", "weak"]));
         assert_eq!(review(&c, &stale), Err(CHANGED.into()));
         let detail = detail(&c, 1)?;
-        assert_eq!(detail["possible"], json!(["camera", "manual", "a", "file"]));
+        assert_eq!(
+            detail["possible"],
+            json!(["camera", "manual", "a", "estimate"])
+        );
         assert_eq!(summaries(&c)?[0]["cover_id"], Value::Null);
         assert_eq!(detail["suggested"], json!([]));
         assert_eq!(catalog::photo(&c, "camera")?["themes"], json!([]));

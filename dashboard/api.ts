@@ -153,19 +153,8 @@ export const uploadPhoto = (file: File, signal: AbortSignal) =>
     headers: {
       'Content-Type': 'application/octet-stream',
       'X-Photo-Name': encodeURIComponent(file.name),
-      ...modifiedDay(file),
     },
   });
-
-// A browser may substitute the current time if it doesn't know when the file changed.
-// Send only a past local day, never a made-up capture time or a UTC conversion.
-function modifiedDay(file: File) {
-  const date = new Date(file.lastModified);
-  const today = new Date();
-  if (!(file.lastModified > 0 && file.lastModified < today.setHours(0, 0, 0, 0))) return {};
-  const pad = (part: number) => String(part).padStart(2, '0');
-  return { 'X-Photo-Modified': `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` };
-}
 
 function post(command: Action | { op: 'discover' } | SubjectCommand): RequestInit {
   return { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(command) };

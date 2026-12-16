@@ -253,16 +253,10 @@ async fn upload(headers: HeaderMap, body: Body) -> laravel::Result<Response> {
         .get("x-photo-name")
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default();
-    let modified = headers
-        .get("x-photo-modified")
-        .and_then(|v| v.to_str().ok())
-        .filter(|day| crate::calendar::parse_date(day, false, "file").is_ok())
-        .unwrap_or_default();
     let _guard = PHOTO_FILES.write().await;
     let output = Command::new("python3")
         .args(["-m", "worker.library"])
         .env("PHOTO_NAME", name)
-        .env("PHOTO_MODIFIED", modified)
         .stdin(file.into_std().await)
         .kill_on_drop(true)
         .output()

@@ -6,7 +6,7 @@
 
 Stillroom reads the capture date from EXIF, XMP or IPTC metadata. It keeps the day at the camera, even if you open the photo in another time zone. If the file contains only a day, Stillroom doesn’t invent a time.
 
-When the capture date is missing, Stillroom looks for a camera timestamp in the filename, then a digitization date, a date-only filename, an embedded modification date or a prior modification day supplied by your browser. These are **estimates**. It doesn’t use the upload date. Older imports keep their recorded dates, which can include EXIF modification times.
+When the capture date is missing, Stillroom looks for a camera timestamp in the filename, then a digitization date, a date-only filename or a modification date embedded in EXIF. These are **estimates**. If none is available, the date stays unknown. Stillroom never uses the upload date or the file’s modification time on your device.
 
 A correction in **Photos → Edit date** takes precedence. Uploading the exact original again can improve the underlying date without creating another photo or replacing your correction.
 

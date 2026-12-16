@@ -1044,9 +1044,7 @@ export function createPhotos({
 
 function photoSummary(photo: Photo): string {
   const day = captureDay(photo);
-  const estimated = ['filename', 'filename_day', 'digitized', 'modified', 'file'].includes(
-    photo.date_source ?? '',
-  );
+  const estimated = ['filename', 'filename_day', 'digitized', 'modified'].includes(photo.date_source ?? '');
   return [
     day ? `<time datetime="${html(day)}">${html(captureDate(photo))}</time>` : 'Unknown date',
     day && estimated && 'Estimated',
