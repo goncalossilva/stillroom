@@ -21,17 +21,19 @@ def marker_photo(*centers: tuple[int, int]) -> Image.Image:
     return photo
 
 
-def marker_windows(gray: MatLike, **_options: object) -> list[tuple[int, int, int, int]]:
+def marker_windows(
+    gray: MatLike, side: int = 48, **_options: object
+) -> list[tuple[int, int, int, int]]:
     # Stand in for a cascade: report a square centered on each marker in the rotated ROI.
     _, _, _, centers = cv2.connectedComponentsWithStats((gray > 200).astype(np.uint8))
-    return [(round(x - 24), round(y - 24), 48, 48) for x, y in centers[1:]]
+    return [(round(x - side / 2), round(y - side / 2), side, side) for x, y in centers[1:]]
 
 
 class CatHeadFinderTest(unittest.TestCase):
     def test_agreeing_rotated_views_map_back_to_the_unpadded_window(self) -> None:
-        def rotated_only(gray: MatLike, **options: object) -> list[tuple[int, int, int, int]]:
+        def rotated_only(gray: MatLike, **_options: object) -> list[tuple[int, int, int, int]]:
             # The expanded rotation has a neutral border; the upright view is black here.
-            return marker_windows(gray, **options) if gray[0, 0] == 127 else []
+            return marker_windows(gray, 64) if gray[0, 0] == 127 else []
 
         photo = marker_photo((568, 148))
         cascade = Mock(detectMultiScale=rotated_only)
@@ -42,21 +44,61 @@ class CatHeadFinderTest(unittest.TestCase):
         x, y, w, h = hint
         self.assertAlmostEqual(x + w / 2, 568 / 800, delta=0.005)
         self.assertAlmostEqual(y + h / 2, 148 / 400, delta=0.005)
-        self.assertAlmostEqual(w, 48 / 512)
-        self.assertAlmostEqual(h, 48 / 256)
+        self.assertAlmostEqual(w, 64 / 512)
+        self.assertAlmostEqual(h, 64 / 256)
+
+    def test_contrast_pass_recovers_a_dark_face_and_expands_only_a_nested_muzzle(self) -> None:
+        photo = marker_photo((568, 148))
+        dark = photo.point(lambda value: value // 4)
+        cascade = Mock(detectMultiScale=marker_windows)
+        finder = CatHeadFinder()
+        with patch.object(CatHeadFinder, "_cascades", (cascade, cascade)):
+            # The dim marker only shows up after equalization. On the brighter version
+            # the same pixel window at the first scale covers just the muzzle.
+            head = finder.locate(dark, BODY)
+            assert head is not None
+            x, y, w, h = head
+            self.assertAlmostEqual(x + w / 2, 568 / 800, delta=0.005)
+            self.assertAlmostEqual(y + h / 2, 148 / 400, delta=0.005)
+            self.assertGreater(w, 0.15)
+            self.assertEqual(finder.locate(photo, BODY), head)
+            muzzle: Box = (0.67, 0.33, 0.09, 0.18)
+            self.assertEqual(finder.locate(dark, BODY, previous=muzzle), head)
+            partial: Box = (0.73, 0.33, 0.09, 0.18)
+            self.assertEqual(finder.locate(dark, BODY, previous=partial), partial)
+
+    def test_contrast_alone_cannot_promote_a_small_feature_to_a_head(self) -> None:
+        def small(gray: MatLike, **_options: object) -> list[tuple[int, int, int, int]]:
+            return marker_windows(gray, 28)
+
+        dark = marker_photo((568, 148)).point(lambda value: value // 4)
+        cascade = Mock(detectMultiScale=small)
+        with patch.object(CatHeadFinder, "_cascades", (cascade, cascade)):
+            self.assertIsNone(CatHeadFinder().locate(dark, BODY))
 
     def test_abstains_when_only_one_cascade_agrees_or_two_heads_are_supported(self) -> None:
         cascade = Mock(detectMultiScale=marker_windows)
         empty = Mock(detectMultiScale=Mock(return_value=[]))
         with patch.object(CatHeadFinder, "_cascades", (cascade, empty)):
             self.assertIsNone(CatHeadFinder().locate(marker_photo((568, 148)), BODY))
-        with patch.object(CatHeadFinder, "_cascades", (cascade, cascade)):
+
+        def loses_one_head(gray: MatLike, **_options: object) -> list[tuple[int, int, int, int]]:
+            markers = marker_windows(gray)
+            return markers[:1] if gray.shape[1] < 320 else markers
+
+        ambiguous = Mock(detectMultiScale=loses_one_head)
+        with patch.object(CatHeadFinder, "_cascades", (ambiguous, ambiguous)):
             self.assertIsNone(CatHeadFinder().locate(marker_photo((244, 148), (568, 148)), BODY))
 
     def test_abstains_when_cascades_agree_in_only_one_view(self) -> None:
         hits = [_Hit(120, 60, 48, a, False) for a in (0, 5, 10)]
         hits += [_Hit(121, 61, 48, a, True) for a in (-5, 0)]
         self.assertIsNone(_agreeing_hits(hits))
+
+    def test_closer_contrast_views_require_stronger_agreement(self) -> None:
+        hits = [_Hit(120, 60, 48, a, ext) for a in (-2, 0, 2) for ext in (False, True)]
+        self.assertIsNotNone(_agreeing_hits(hits))
+        self.assertIsNone(_agreeing_hits(hits, recover=True))
 
     def test_bundled_cascades_abstain_on_the_profile_fixture(self) -> None:
         with Image.open(FIXTURES / "cat.jpg") as photo:

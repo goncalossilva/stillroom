@@ -113,6 +113,13 @@ def worker_tables(db: sqlite3.Connection) -> None:
             GROUP BY r.photo_id HAVING count(*) > 1""",
         (CAT_MODEL,),
     )
+    snapshot_photos(
+        db,
+        "worker_cat_head_recovery",
+        """SELECT DISTINCT photo_id FROM regions
+           WHERE kind='cat' AND model=? AND cat_head IS NOT NULL""",
+        (CAT_MODEL,),
+    )
 
 
 def snapshot_photos(
@@ -450,10 +457,11 @@ def save_detections(
 def find_cat_heads(db: sqlite3.Connection) -> None:
     # Only a lone foreground cat can shift the cover. Recheck after inference so a
     # concurrent annotation or deletion wins without locking the catalog during a scan.
-    pending = """SELECT r.id,p.source,r.x,r.y,r.w,r.h
+    pending = """SELECT r.id,p.id,p.source,r.x,r.y,r.w,r.h,r.cat_head
                  FROM regions r JOIN photos p ON p.id=r.photo_id
+                 LEFT JOIN worker_cat_head_recovery q ON q.photo_id=p.id
                  WHERE p.available AND NOT p.excluded AND r.kind='cat' AND r.model=?
-                   AND r.cat_head IS NULL AND NOT EXISTS (
+                   AND (r.cat_head IS NULL OR q.photo_id IS NOT NULL) AND NOT EXISTS (
                        SELECT 1 FROM classified_regions other WHERE other.photo_id=r.photo_id
                            AND other.id<>r.id AND NOT other.background)"""
     finder = CatHeadFinder()
@@ -463,16 +471,20 @@ def find_cat_heads(db: sqlite3.Connection) -> None:
     ).fetchall():
         last = batch[-1][0]
         for row in batch:
-            rid, source, x, y, w, h = row
+            rid, pid, source, x, y, w, h, saved = row
+            previous = None if saved in (None, "null") else tuple(json.loads(saved))
             try:
                 with Image.open(source) as image:
-                    head = finder.locate(image, (x, y, w, h))
+                    head = finder.locate(image, (x, y, w, h), previous=previous)
             except FileNotFoundError:
                 continue
             with write_snapshot(db):
-                if db.execute(f"{pending} AND r.id=?", (CAT_MODEL, rid)).fetchone() == row:
-                    # JSON null marks an attempted miss; SQL NULL still needs analysis.
+                if db.execute(f"{pending} AND r.id=?", (CAT_MODEL, rid)).fetchone() != row:
+                    continue
+                # JSON null marks an attempted miss; SQL NULL still needs analysis.
+                if saved is None or head != previous:
                     db.execute("UPDATE regions SET cat_head=? WHERE id=?", (json.dumps(head), rid))
+                db.execute("DELETE FROM worker_cat_head_recovery WHERE photo_id=?", (pid,))
 
 
 def replace_regions(db: sqlite3.Connection, photo: str, regions: list[Region]) -> None:

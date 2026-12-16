@@ -562,7 +562,39 @@ class ConcurrentEditsTest(unittest.TestCase):
         )
         self.assertIsNone(self.db.execute("SELECT 1 FROM subject_matches").fetchone())
 
+    def test_cat_framing_upgrade_retries_misses_and_small_heads_once(self) -> None:
+        with self.db:
+            self.db.execute("UPDATE photos SET excluded=id='c'")
+            self.db.execute(
+                """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,cat_head)
+                   SELECT id,id,'cat',.1,.1,.8,.7,?,
+                       CASE WHEN id='b' THEN '[0.5,0.4,0.1,0.2]' ELSE 'null' END FROM photos""",
+                (CAT_MODEL,),
+            )
+        worker_tables(self.db)
+        head = (0.4, 0.2, 0.3, 0.6)
+        with patch(
+            "worker.index.CatHeadFinder.locate", side_effect=[None, InterruptedError, head, head]
+        ) as scan:
+            with self.assertRaises(InterruptedError):
+                find_cat_heads(self.db)
+            worker_tables(self.db)
+            find_cat_heads(self.db)
+            self.assertEqual(scan.call_count, 3)
+            self.assertEqual(scan.call_args.kwargs["previous"], (0.5, 0.4, 0.1, 0.2))
+            with self.writer:
+                self.writer.execute("UPDATE photos SET excluded=0 WHERE id='c'")
+            find_cat_heads(self.db)
+            worker_tables(self.db)
+            find_cat_heads(self.db)
+        self.assertEqual(scan.call_count, 4)
+        self.assertEqual(
+            self.db.execute("SELECT id,cat_head FROM regions ORDER BY id").fetchall(),
+            [("a", "null"), ("b", "[0.4, 0.2, 0.3, 0.6]"), ("c", "[0.4, 0.2, 0.3, 0.6]")],
+        )
+
     def test_cat_framing_keeps_reviews_and_does_not_repeat_misses_or_race_an_edit(self) -> None:
+        worker_tables(self.db)
         blob = self.vector.tobytes()
         with self.db:
             self.db.execute(
@@ -572,7 +604,7 @@ class ConcurrentEditsTest(unittest.TestCase):
             )
             self.db.execute("INSERT INTO labels VALUES('a','Fern')")
 
-        def locate(image: Image.Image, box: tuple[float, ...]) -> tuple[float, ...] | None:
+        def locate(*_args: object, **_options: object) -> tuple[float, ...] | None:
             if scan.call_count == 1:
                 return (0.6, 0.2, 0.2, 0.2)
             if scan.call_count == 3:
