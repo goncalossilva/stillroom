@@ -276,22 +276,38 @@ a.region-box:focus-visible { outline: 2px solid white; box-shadow: 0 0 0 6px var
 .photo-themes li:first-child { border-top: 0; }
 .background-regions summary { width: fit-content; padding-block: .6rem; }
 
+/* Themes */
+.theme-library { max-width: 1080px; margin-inline: auto; }
+.theme-covers, .theme-photos { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.8rem 1.2rem; }
+.theme-covers .media, .theme-covers .photo-placeholder { aspect-ratio: 16 / 10; border-radius: 12px; }
+.theme-covers h2 { font-size: 1.35rem; margin-block: .7rem .12rem; }
+.theme-covers a:hover h2 { color: var(--accent); }
+.theme-covers + .unmatched-themes { margin-top: 2.8rem; }
+.unmatched-themes h2, .theme-review h2 { font-size: 1.2rem; }
+.unmatched-themes h2 { margin-bottom: .85rem; }
+.unmatched-themes .icon { color: var(--accent); margin-right: .65rem; }
+.theme-photos { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .8rem; }
+.theme-review > * + * { margin-top: 1.75rem; }
+.theme-review details + details { margin-top: 0; }
+.theme-review details + details > summary { border-top: 0; }
+.theme-review details[open] + details > summary { margin-top: 1.75rem; border-top: 1px solid var(--line); }
+.theme-review .section-head { margin: 0 0 .45rem; gap: .2rem .8rem; }
+.theme-review .photo-toolbar { padding-block: .2rem; }
+.theme-review .appearance { scroll-margin-block: 6rem; }
+.theme-review .actions { margin-left: auto; }
+.theme-review .help { margin: 0 0 .8rem; }
+.theme-review .section-head:has(+ .help) { margin-bottom: 0; }
+.theme-review .appearance input { position: absolute; top: .55rem; left: .55rem; width: 1.5rem; height: 1.5rem; margin: 0; accent-color: var(--ink); cursor: pointer; }
+.theme-review .appearance:has(:checked) .photo-tile { outline: 2px solid var(--ink); outline-offset: 2px; }
+
 /* Calendar and forms */
 .calendar { max-width: 860px; margin: auto; }
 .calendar section + section { margin-top: 2.5rem; }
 .calendar details .help { margin: .4rem 0 0; }
-@supports selector(::details-content) {
-  .themes[open] { display: grid; grid-template-columns: 1fr auto; align-items: center; column-gap: 1rem; border-top: 1px solid var(--line); }
-  .themes[open]::details-content { display: contents; }
-  .themes[open] > summary { justify-content: start; gap: .5rem; border: 0; }
-  #theme-list { grid-column: 1 / -1; }
-}
-.themes .empty, .themes li, .rule-card { border-top: 1px solid var(--line); }
-.themes li, .rule-card { position: relative; display: flex; align-items: center; justify-content: space-between; padding: 1.25rem 0; }
-.themes li p { max-width: 70ch; }
-:is(.themes, .rule-card) .icon-button { flex: none; }
-:is(.themes, .rule-card) .icon-button::after { content: ''; position: absolute; inset: 0; }
-.themes li:hover h3, .rule-card:hover h3 { color: var(--accent); }
+.rule-card { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 1.25rem 0; border-top: 1px solid var(--line); }
+.rule-card .icon-button { flex: none; }
+.rule-card .icon-button::after { content: ''; position: absolute; inset: 0; }
+.rule-card:hover h3 { color: var(--accent); }
 .schedule form { margin-top: 1rem; }
 .calendar .section-head { margin-bottom: .75rem; }
 .settings-form { display: grid; grid-template-columns: 1.3fr .85fr 1fr; gap: 1.25rem; align-items: start; }
@@ -377,12 +393,20 @@ dialog::backdrop { background: #211d196b; }
   .photo-tile, .photo-placeholder { border-radius: 9px; }
   .settings-form { gap: 1rem; }
   .section-head, li { flex-wrap: wrap; }
-  .themes li, .log li { flex-wrap: nowrap; }
+  .log li { flex-wrap: nowrap; }
+  .theme-covers { gap: 1.1rem .75rem; }
+  .theme-covers h2 { font-size: 1.1rem; }
+  .theme-photos { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; }
 }
 @media (max-width: 535px) {
   .masthead { padding-top: .25rem; gap: 0; grid-template-rows: 40px auto; }
   .navigation { justify-content: space-between; gap: .25rem; }
-  .navigation a { font-size: clamp(.72rem, 3.2vw, .78rem); }
+  .navigation a { font-size: clamp(.66rem, 3.05vw, .78rem); letter-spacing: .03em; }
+  .theme-covers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .theme-covers .media { aspect-ratio: 4 / 3; }
+  .theme-review .actions { --action-gap: .65rem; gap: .65rem; }
+  .theme-review .appearance input { width: 1.65rem; height: 1.65rem; }
+  .theme-covers + .unmatched-themes { margin-top: 1.8rem; }
   .photo-date-editor > span { flex-basis: 100%; }
   .frame-switch { margin-top: .55rem; font-size: .92rem; }
   .frame-grid { row-gap: 2.2rem; }
@@ -403,6 +427,7 @@ dialog::backdrop { background: #211d196b; }
 }
 @media (max-width: 370px) {
   .form-grid.paired-fields { grid-template-columns: minmax(0, 1fr); }
+  .theme-separator { display: block; font-size: 0; }
 }
 @media (hover: hover) and (pointer: fine) {
   .photo-drop-hint { display: inline; }

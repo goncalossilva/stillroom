@@ -6,6 +6,8 @@ export type State = ReturnType<typeof decodeState>;
 export type Update = ReturnType<typeof decodeUpdate>;
 export type Settings = State['settings'];
 export type Theme = State['themes'][number];
+export type ThemeDetail = ReturnType<typeof decodeTheme>;
+export type ThemeSection = 'confirmed' | 'suggested' | 'possible' | 'rejected';
 export type Rule = ReturnType<typeof rule>;
 export type DateKind = 'once' | 'annual' | 'easter' | 'carnival';
 export type Unit = 'days' | 'hours';
@@ -50,9 +52,29 @@ export function decodeState(input: unknown) {
     }),
     themes: list(data['themes'], item => {
       const t = record(item);
-      return { id: integer(t['id']), name: text(t['name']), description: text(t['description']) };
+      return {
+        ...theme(t),
+        cover_id: nullable(t['cover_id'], text),
+        confirmed: count(t['confirmed']),
+        suggested: count(t['suggested']),
+      };
     }),
     rules: list(data['rules'], rule),
+  };
+}
+
+function theme(t: Record<string, unknown>) {
+  return { id: integer(t['id']), name: text(t['name']), description: text(t['description']) };
+}
+
+export function decodeTheme(input: unknown) {
+  const t = record(input);
+  return {
+    ...theme(t),
+    confirmed: list(t['confirmed'], text),
+    suggested: list(t['suggested'], text),
+    possible: list(t['possible'], text),
+    rejected: list(t['rejected'], text),
   };
 }
 

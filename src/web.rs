@@ -40,6 +40,7 @@ pub fn dashboard_routes(api: &mut Router) {
     api.get("/photo-ids", photo_ids);
     api.get("/photos", photos);
     api.get("/photos/{id}", photo);
+    api.get("/themes/{id}", theme);
     api.get("/subjects", subjects);
     api.get("/subjects/{id}", subject);
     api.get("/subject-matches", subject_matches);
@@ -169,6 +170,10 @@ async fn photo(Params(id): Params<String>) -> laravel::Result<Response> {
     library(move |c| catalog::photo(c, &id)).await
 }
 
+async fn theme(Params(id): Params<i64>) -> laravel::Result<Response> {
+    library(move |c| catalog::themes::detail(c, id)).await
+}
+
 async fn subjects() -> laravel::Result<Response> {
     library(catalog::subjects::list).await
 }
@@ -205,7 +210,12 @@ async fn library(
     Ok(match result {
         Ok(data) => Json(data).into_response(),
         Err(message)
-            if message == catalog::PHOTO_NOT_FOUND || message == catalog::subjects::NOT_FOUND =>
+            if matches!(
+                message.as_str(),
+                catalog::PHOTO_NOT_FOUND
+                    | catalog::subjects::NOT_FOUND
+                    | catalog::themes::NOT_FOUND
+            ) =>
         {
             failure(StatusCode::NOT_FOUND, &message)
         }
@@ -325,7 +335,10 @@ async fn action(axum::Json(command): axum::Json<Value>) -> laravel::Result<Respo
         Err(message)
             if matches!(
                 message.as_str(),
-                engine::PREVIEW_CHANGED | catalog::RULE_CHANGED | catalog::DATE_CHANGED
+                engine::PREVIEW_CHANGED
+                    | catalog::RULE_CHANGED
+                    | catalog::DATE_CHANGED
+                    | catalog::themes::CHANGED
             ) =>
         {
             failure(StatusCode::CONFLICT, &message)
@@ -498,6 +511,7 @@ async fn asset(Params(name): Params<String>) -> Response {
         "routing.js" => ("text/javascript", include_bytes!("../dist/routing.js")),
         "schedule.js" => ("text/javascript", include_bytes!("../dist/schedule.js")),
         "subjects.js" => ("text/javascript", include_bytes!("../dist/subjects.js")),
+        "themes.js" => ("text/javascript", include_bytes!("../dist/themes.js")),
         "stillroom.svg" => ("image/svg+xml", include_bytes!("../static/stillroom.svg")),
         "frame-study.svg" => ("image/svg+xml", include_bytes!("../static/frame-study.svg")),
         "spacegrotesk.woff2" => (

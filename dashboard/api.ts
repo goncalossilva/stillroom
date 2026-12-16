@@ -8,6 +8,7 @@ import {
   decodeState,
   decodeSubject,
   decodeSubjects,
+  decodeTheme,
   decodeUpload,
   isRecord,
   type Crop,
@@ -15,6 +16,7 @@ import {
   type Kind,
   type Orientation,
   type Photo,
+  type ThemeSection,
   type Rule,
   type Settings,
   type Unit,
@@ -41,6 +43,15 @@ export type Action =
       date: string | null;
       previous: string | null;
       previous_source: Photo['date_source'];
+    }
+  | {
+      op: 'theme_review';
+      id: number;
+      name: string;
+      description: string;
+      section: ThemeSection;
+      decision: 'confirm' | 'reject' | 'reset';
+      ids: string[];
     }
   | { op: 'exclude'; photo_id: string; excluded: boolean }
   | { op: 'photo_theme'; photo_id: string; name: string; enabled: boolean }
@@ -114,6 +125,12 @@ export const getPhoto = (id: string) =>
     const photo = decodePhoto(input);
     if (photo.id !== id) throw new Error('The server did not send the requested photo.');
     return photo;
+  });
+export const getTheme = (id: number) =>
+  request(`themes/${id}`, input => {
+    const detail = decodeTheme(input);
+    if (detail.id !== id) throw new Error('The server did not send the requested theme.');
+    return detail;
   });
 export const getSubjects = () => request('subjects', decodeSubjects);
 export const getSubject = (id: string) =>

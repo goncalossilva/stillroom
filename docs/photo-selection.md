@@ -7,7 +7,7 @@ Stillroom chooses **photos, not people**. It first finds the photos allowed by t
 Only available photos that aren’t excluded can win. The highest-priority special date matching the frame and local day takes precedence. Rules don’t stack.
 
 - A list of names requires **at least one** confirmed or suggested name. Unnamed groups and possible merges don’t count.
-- A list of themes requires **at least one** matching theme. Your choices on a photo override automatic matches.
+- A list of themes requires **at least one** confirmed or suggested theme. Your choices override automatic matches. Photos under **More possible matches** don’t count.
 - With both lists, the photo must match **both** conditions. With neither, even an unnamed or undated photo can win.
 
 If nothing qualifies, the frame keeps its picture. Stillroom doesn’t relax the rule. If only one photo qualifies, it can repeat.

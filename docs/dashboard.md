@@ -1,6 +1,6 @@
 # Using Stillroom
 
-[Connect your first frame](../README.md#your-first-frame), then use the four dashboard views below. Cmd-click (Ctrl-click on Windows or Linux) a photo, subject, frame name or calendar entry to open it in a new tab. To share a view, copy the browser address. Links open saved data, not unsaved edits or deletion prompts.
+[Connect your first frame](../README.md#your-first-frame), then use the five dashboard views below. Cmd-click (Ctrl-click on Windows or Linux) a photo, subject, theme, frame name or calendar entry to open it in a new tab. To share a view, copy the browser address. Links open saved data, not unsaved edits or deletion prompts.
 
 ## Frames
 
@@ -42,10 +42,18 @@ Naming a group confirms all its appearances. Use **Split** first if someone does
 
 Stillroom won’t ask you to name a person without a detected face. Body-only detections under **Other detections** can still help frame the photo. Existing confirmations remain editable. [Background people](photo-analysis.md#background-people) don’t affect matching, calendar rules, cropping or variety.
 
+## Themes
+
+Open a starter theme or choose **Add theme** and describe what you’d see in the photo. **Edit theme** lets you change its name or description. Stillroom checks your photos automatically when the description changes.
+
+- **Suggested matches** and **Confirmed** photos both count for your frames. **More possible matches** don’t count unless you confirm them.
+- Open a photo for a closer look. Use the corner checkboxes or **Select all** to confirm or reject several photos at once.
+- To undo a decision, select photos under **Confirmed** or **Rejected** and choose **Use automatic matching**. Rejected photos stay in your library.
+
 ## Calendar
 
 In **Default schedule**, choose days and one or more local times, or hours and one start time. Hourly schedules continue across midnight. For example, every five hours from 21:15 continues at 02:15 and 07:15. Changes take effect when the frame checks in, without waking it early.
 
-Under **Themes**, edit the six starter themes or choose **Add theme** to describe your own. Under **Special dates**, choose **Add date** to set different photos or refresh times for one or more frames. An hourly override starts on the first day of the special date.
+Under **Special dates**, choose **Add date** to set different photos or refresh times for one or more frames. An hourly override starts on the first day of the special date.
 
 The highest-priority date wins. If you choose both names and themes, a photo must match at least one of each. See [How Stillroom picks the next photo](photo-selection.md) for examples and details on rotation across frames.

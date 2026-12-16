@@ -5,6 +5,7 @@ use uuid::Uuid;
 use crate::calendar::{Cadence, RuleDates, parse_times, parse_timezone};
 
 pub mod subjects;
+pub mod themes;
 
 pub(crate) const SCHEMA: &str = concat!(
     include_str!("schema.sql"),
@@ -48,6 +49,7 @@ pub fn mutate(c: &Connection, input: &Value) -> Result<(), String> {
         "settings" => save_settings(c, input),
         "frame_update" => return update_frame(c, input),
         "theme_save" => save_theme(c, input),
+        "theme_review" => themes::review(c, input),
         "photo_date" => set_photo_date(c, input),
         "rule_save" => save_rule(c, input),
         "rule_delete" => delete_rule(c, input),
@@ -147,18 +149,7 @@ pub fn library(c: &Connection, offset: usize) -> Result<Value, String> {
             )
         },
     )?;
-    let themes = rows(
-        c,
-        "SELECT id, name, description FROM themes ORDER BY name COLLATE NOCASE, id",
-        [],
-        |row| {
-            Ok(json!({
-                "id": row.get::<_, i64>(0)?,
-                "name": row.get::<_, String>(1)?,
-                "description": row.get::<_, String>(2)?,
-            }))
-        },
-    )?;
+    let themes = themes::summaries(c).map_err(db_error)?;
     let rules = rows(
         c,
         &format!("{RULES} ORDER BY priority DESC, id"),

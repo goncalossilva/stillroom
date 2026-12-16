@@ -36,10 +36,12 @@ export function photoHref(photo: string, region?: string, hash = location.hash) 
 
 export function route() {
   const [name, detail] = pageHash().slice(1).split('/');
-  const main = name === 'subjects' || name === 'calendar' || name === 'photos' ? name : 'frames';
+  const main =
+    name === 'subjects' || name === 'calendar' || name === 'photos' || name === 'themes' ? name : 'frames';
   return {
     main,
     subjectId: main === 'subjects' ? detail : undefined,
+    themeId: main === 'themes' ? detail : undefined,
     preview: name === 'frames' && detail === 'preview',
   };
 }

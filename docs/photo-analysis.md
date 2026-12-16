@@ -44,7 +44,9 @@ Stillroom groups close matches in [Subjects](dashboard.md#subjects) without nami
 
 Describe what you’d see in the photo. “Candles on a cake, party hats and balloons” gives Stillroom more to compare than “a special day.” It compares the whole picture with each theme description, so a photo can match several themes or none. Renaming a theme doesn’t change the comparison. Editing its description does.
 
-In a photo’s **Themes** list, a checked theme marked **Suggested** already counts. Choose **Confirm** to keep it or uncheck it to rule it out. Either choice overrides future automatic matches for that photo. Checking it again saves a manual match rather than restoring automatic matching.
+In [Themes](dashboard.md#themes), **Suggested matches** are strong enough to count automatically. **More possible matches** are for review only. If a special date uses that theme, photos taken near the occasion can move up the review list. A date alone can’t put a photo on the list or qualify it for a frame.
+
+Choose **Confirm** or **Reject** to override a match. The choice survives a description change and affects only that photo. **Use automatic matching** removes the override. Checking a theme in photo details saves a confirmation.
 
 ## How a photo fits the frame
 

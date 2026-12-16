@@ -373,7 +373,7 @@ export function createPhotos({
       show(activePhoto);
       return;
     }
-    const tileIndex = trigger?.dataset['photoIndex'];
+    const tileIndex = route().main === 'photos' ? trigger?.dataset['photoIndex'] : undefined;
     if (tileIndex != null) {
       const index = Number(tileIndex);
       const offset = photoPage(index);
@@ -474,7 +474,7 @@ export function createPhotos({
               return `<li><label class="check"><input type="checkbox" data-photo-theme="${html(theme.name)}"${assignment?.enabled ? ' checked' : ''}> ${html(theme.name)} ${suggested ? badge('Suggested') : ''}</label>${suggested ? button('Confirm', 'theme-confirm', { plain: true, id: theme.name }) : ''}</li>`;
             })
             .join('')}</ul>`
-        : '<p class="help">No themes yet. Create one in Calendar → Themes.</p>'
+        : '<p class="help">No themes yet. Create one in Themes.</p>'
     }</details>
     ${formErrorMarkup()}</div>`,
       true,
@@ -482,7 +482,8 @@ export function createPhotos({
     const stage = $('.region-stage', modal);
     const board = $('.region-board', stage);
     const image = required('img', HTMLImageElement, board);
-    browser.mount(photo, stage, image);
+    if (route().main === 'photos') browser.mount(photo, stage, image);
+    else browser.stop();
     setupPhotoDate(photo);
     drawExistingRegions(board, photo.id, background, backgroundId);
     drawExistingRegions(board, photo.id, regions);
@@ -890,7 +891,7 @@ export function createPhotos({
         return;
       }
       render();
-    } else if (route().main === 'frames') {
+    } else if (route().main !== 'photos') {
       render();
     }
     modal.close();

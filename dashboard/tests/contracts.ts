@@ -6,6 +6,7 @@ import {
   decodeState,
   decodeSubject,
   decodeSubjects,
+  decodeTheme,
   parseUpdate,
 } from '../contracts.js';
 import { PhotoLayout, photoNeighbor, photoStatus } from '../grid.js';
@@ -77,7 +78,7 @@ const state = {
   names: [],
   examples: [],
   rules: [rule],
-  themes: [{ id: 1, name: 'Halloween', description: 'Costumes' }],
+  themes: [{ id: 1, name: 'Halloween', description: 'Costumes', confirmed: 1, suggested: 0, cover_id: id }],
 };
 const member = { ...region, photo_id: id, excluded: false, captured_at: null };
 const left = { key: 'person:single:a', kind: 'person', members: [member] };
@@ -147,6 +148,9 @@ invalid(() => decodePhotos({ ...page, photos: [] }, 48));
 invalid(() => decodePhoto({ ...photo, date_source: 'uploaded' }));
 const secondId = '2'.padStart(64, '0');
 const overlap = decodePhotos({ ...page, photos: [photo, { ...photo, id: secondId }] }, 47).photos;
+const theme = { ...state.themes[0], confirmed: [id], suggested: [], possible: [secondId], rejected: [] };
+check(decodeTheme(theme).possible[0] === secondId, 'Review candidates lost');
+invalid(() => decodeTheme({ ...theme, suggested: 1 }));
 check(photoNeighbor(overlap, 47, { id, index: 47 }, 1)?.id === secondId, 'Lost the next page');
 check(photoNeighbor(overlap, 47, { id: secondId, index: 48 }, -1)?.id === id, 'Lost the previous page');
 check(!photoNeighbor(overlap, 47, { id: secondId, index: 47 }, 1), 'Followed a stale gallery offset');

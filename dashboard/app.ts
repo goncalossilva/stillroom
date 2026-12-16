@@ -8,6 +8,7 @@ import { createPhotos } from './photos.js';
 import { bindPortraits } from './portraits.js';
 import { dialogHref, dialogParams, frameDialogHash, pageHash, route } from './routing.js';
 import { createSubjects, subjectsSkeleton } from './subjects.js';
+import { createThemes, themesSkeleton } from './themes.js';
 
 $('.skip-link').addEventListener('click', event => {
   event.preventDefault();
@@ -46,7 +47,8 @@ async function start() {
 }
 
 function startupSkeleton() {
-  const { main, subjectId } = route();
+  const { main, subjectId, themeId } = route();
+  if (main === 'themes') return themesSkeleton(themeId);
   if (main === 'frames')
     return `<div class="frame-grid">
     <article><div class="frame-screen"></div><div class="skeleton-copy"></div></article></div>`;
@@ -71,7 +73,8 @@ function openDashboard(initial: State) {
         flash(`${success} Could not reload the workspace: ${asError(error).message}`, true);
         return;
       }
-      if (route().main === 'calendar' && command.op !== 'settings') calendar.refreshCalendarLists(before);
+      if (route().main === 'calendar' && command.op !== 'settings') calendar.refreshRules(before);
+      else if (route().main === 'themes') await refreshThemes();
       else render();
       if (modal.open && body?.isConnected) {
         const { photoId, themeFocus, focusAction } = options;
@@ -108,6 +111,7 @@ function openDashboard(initial: State) {
   const photos = createPhotos({ state, save, render, readState });
   const subjects = createSubjects({ render, openLinkedDialog, readState });
   const calendar = createCalendar({ state, save });
+  const themes = createThemes(save);
 
   bindPortraits();
   bindDialogs({
@@ -150,7 +154,7 @@ function openDashboard(initial: State) {
   }
 
   function render() {
-    const { main, subjectId, preview } = route();
+    const { main, subjectId, themeId, preview } = route();
     const key = main === 'frames' ? '#frames' : pageHash();
     if (mounted) positions.set(mounted, window.scrollY);
     if (main !== 'photos') photos.unmount();
@@ -168,7 +172,9 @@ function openDashboard(initial: State) {
         ? button('Add frame', 'discover', { href: dialogHref('add-frame'), icon: 'plus', plain: true })
         : main === 'photos'
           ? photos.uploadButton()
-          : '';
+          : main === 'themes' && !themeId
+            ? button('Add theme', 'theme-add', { href: dialogHref('new'), icon: 'plus', plain: true })
+            : '';
     switch (main) {
       case 'frames':
         framesLink.setAttribute('href', preview ? '#frames/preview' : '#frames');
@@ -188,12 +194,26 @@ function openDashboard(initial: State) {
         });
         break;
       }
+      case 'themes':
+        mounted = undefined;
+        void themes.mount(data.themes, themeId).then(() => {
+          if (pageHash() !== key) return;
+          mounted = key;
+          window.scrollTo(0, top);
+        });
+        break;
       case 'calendar':
         calendar.mount();
         break;
     }
     if (main === 'frames' || main === 'calendar') window.scrollTo(0, top);
     updateWakeAlerts();
+  }
+
+  async function refreshThemes() {
+    const focused = document.activeElement;
+    await themes.mount(data.themes, route().themeId);
+    restoreFocus(focused);
   }
 
   function refreshFrameWorkspace() {
@@ -245,7 +265,7 @@ function openDashboard(initial: State) {
     if (main === 'frames' && !(modal.contains(control) && dialogParams().has('photo')))
       frames.dispatch(control);
     else if (main === 'calendar') calendar.dispatch(control);
-    else photos.dispatch(control); // Photos also open from subject appearances.
+    else if (main !== 'themes' || modal.contains(control)) photos.dispatch(control);
   }
 
   function navigate(event: HashChangeEvent) {
@@ -291,6 +311,7 @@ function openDashboard(initial: State) {
       return;
     }
     if (main === 'frames' && frames.openLinked(params, restoreFrame, trigger)) return;
+    if (main === 'themes' && themes.openLinked(params, itemById(data.themes, route().themeId))) return;
     if (main === 'calendar' && calendar.openLinked(params)) return;
     if (main === 'subjects' && subjects.openLinkedSubject(params)) return;
     if (!trigger) history.replaceState(null, '', pageHash());
@@ -311,7 +332,7 @@ function openDashboard(initial: State) {
       photos.busy() ||
       modal.open ||
       find(
-        '.single-selection, .split-selection, .matches input:checked, .frame-picture canvas, .frame-help [role="tooltip"]:not([hidden])',
+        '.single-selection, .split-selection, .matches input:checked, .theme-review input:checked, .frame-picture canvas, .frame-help [role="tooltip"]:not([hidden])',
         workspace,
       );
     const retrySync = (delay: number) =>
@@ -353,7 +374,8 @@ function openDashboard(initial: State) {
           photos.schedule();
         }
         if (root && view) subjects.showSubjects(root, view);
-        if (main === 'calendar') calendar.refreshCalendarLists(before);
+        if (library && main === 'themes') await refreshThemes();
+        if (main === 'calendar') calendar.refreshRules(before);
         restoreFocus(focused);
       } catch (error) {
         if (

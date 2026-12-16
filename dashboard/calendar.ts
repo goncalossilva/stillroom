@@ -1,7 +1,7 @@
 import type { Save } from './api.js';
-import { dateKind, type DateKind, type Rule, type State, type Theme } from './contracts.js';
-import { bindForm, dialog, formEnd, formErrorMarkup, linkDialog, modal, workspace } from './dialogs.js';
-import { $, button, empty, formatDate, html, icon, itemById, page, required, value, values } from './dom.js';
+import { dateKind, type DateKind, type Rule, type State } from './contracts.js';
+import { bindForm, dialog, formErrorMarkup, linkDialog, modal, workspace } from './dialogs.js';
+import { $, button, formatDate, html, icon, itemById, page, required, value, values } from './dom.js';
 import { dialogHref } from './routing.js';
 import { cadenceLabel, readSchedule, scheduleFields, scheduleLabel, setupSchedule } from './schedule.js';
 
@@ -13,20 +13,17 @@ const dateKinds: Record<DateKind, string> = {
 };
 
 export function createCalendar({ state, save }: { state: () => State; save: Save }) {
-  const expanded = new Set<string>();
-  return { mount, dispatch, openLinked, refreshCalendarLists };
+  let expanded = false;
+  return { mount, dispatch, openLinked, refreshRules };
 
   function mount(): void {
     const snapshot = state();
     workspace.innerHTML = renderCalendar(snapshot);
-    for (const selector of ['.schedule', '.themes']) {
-      const section = required(selector, HTMLDetailsElement, workspace);
-      section.open = expanded.has(selector);
-      section.ontoggle = () => {
-        if (section.open) expanded.add(selector);
-        else expanded.delete(selector);
-      };
-    }
+    const section = required('.schedule', HTMLDetailsElement, workspace);
+    section.open = expanded;
+    section.ontoggle = () => {
+      expanded = section.open;
+    };
     const form = required('#settings-form', HTMLFormElement, workspace);
     setupSchedule(form, snapshot.settings);
     bindForm(form, () => {
@@ -49,18 +46,6 @@ export function createCalendar({ state, save }: { state: () => State; save: Save
   }
 
   function openLinked(params: URLSearchParams): boolean {
-    if (params.has('theme')) {
-      const id = params.get('theme');
-      const theme = itemById(state().themes, id);
-      if (!theme && id !== 'new') return false;
-      const themes = required('.themes', HTMLDetailsElement, workspace);
-      if (!themes.open) {
-        themes.open = true;
-        $('summary', themes).focus();
-      }
-      themeEditor(theme);
-      return true;
-    }
     const id = params.get('date');
     const rule = itemById(state().rules, id);
     if (!rule && id !== 'new') return false;
@@ -68,39 +53,12 @@ export function createCalendar({ state, save }: { state: () => State; save: Save
     return true;
   }
 
-  // A theme rename can affect dates. Update both lists without replacing a schedule draft.
-  function refreshCalendarLists(before: State): void {
+  // Refresh rule changes, including theme renames, without replacing a schedule draft.
+  function refreshRules(before: State): void {
     const current = state();
     if (JSON.stringify(before.rules) !== JSON.stringify(current.rules)) {
       $('#special-dates', workspace).innerHTML = renderRules(current);
     }
-    if (JSON.stringify(before.themes) !== JSON.stringify(current.themes)) {
-      $('#theme-list', workspace).innerHTML = renderThemes(current.themes);
-    }
-  }
-
-  function themeEditor(theme?: Theme): void {
-    linkDialog({ theme: theme?.id ?? 'new' });
-    dialog(
-      theme ? 'Edit theme' : 'New theme',
-      `<form class="stack">
-    <label>Name<input name="name" required maxlength="120" value="${html(theme?.name)}" placeholder="São João do Porto"></label>
-    <label>Description<textarea name="description" rows="3" required maxlength="1000" placeholder="Glowing paper balloons over Porto at night, street parties and martelinhos">${html(theme?.description)}</textarea></label>
-    ${formEnd('Save')}</form>`,
-    );
-    const form = required('.dialog-body form', HTMLFormElement, modal);
-    bindForm(form, () =>
-      save(
-        {
-          op: 'theme_save',
-          ...(theme && { id: theme.id }),
-          name: value(form, 'name'),
-          description: value(form, 'description'),
-        },
-        'Theme saved.',
-        { close: true },
-      ),
-    );
   }
 
   function ruleEditor(rule?: Rule): void {
@@ -149,7 +107,7 @@ export function createCalendar({ state, save }: { state: () => State; save: Save
         'No theme filter',
         themeNames.size
           ? 'Optional. When you select both names and themes, the photo must match both groups.'
-          : 'No themes yet. Create one in Calendar → Themes.',
+          : 'No themes yet. Create one in Themes.',
       )}
       <details${rule?.cadence || rule?.times?.length ? ' open' : ''}>
         <summary class="section-summary">Change refresh schedule${icon('chevron')}</summary>
@@ -219,7 +177,7 @@ export function createCalendar({ state, save }: { state: () => State; save: Save
 }
 
 function renderCalendar(snapshot: State): string {
-  const { settings, themes } = snapshot;
+  const { settings } = snapshot;
   const zones = [
     ...new Set([
       settings.timezone,
@@ -234,12 +192,7 @@ function renderCalendar(snapshot: State): string {
       <label>Timezone<input name="timezone" list="timezones" value="${html(settings.timezone)}" required maxlength="120" autocomplete="off" spellcheck="false" placeholder="Europe/Lisbon"><datalist id="timezones">${zones.map(zone => `<option value="${html(zone)}"></option>`).join('')}</datalist></label>
       ${scheduleFields(settings)}${formErrorMarkup()}<div class="form-footer"><button type="submit" class="button primary">Save schedule</button></div>
     </form></details></section>
-    <section id="special-dates" aria-labelledby="rule-list-title">${renderRules(snapshot)}</section>
-    <section aria-labelledby="themes-title"><details class="themes">
-      <summary class="section-summary"><h2 id="themes-title">Themes</h2>${icon('chevron')}</summary>
-      ${button('Add theme', 'theme-add', { href: dialogHref({ theme: 'new' }), icon: 'plus', plain: true })}
-      <div id="theme-list">${renderThemes(themes)}</div>
-    </details></section></div>`;
+    <section id="special-dates" aria-labelledby="rule-list-title">${renderRules(snapshot)}</section></div>`;
 }
 
 function renderRules({ frames, rules }: State): string {
@@ -265,18 +218,6 @@ function renderRule(rule: Rule, frames: State['frames']): string {
   return `<article class="rule-card"><div><h3>${html(rule.title)}</h3><p class="help">${html(date)} · ${html(target)}</p>
     <p class="help">${html([filter, schedule].filter(Boolean).join(' · '))}</p></div>
     <a class="icon-button" href="${html(dialogHref({ date: rule.id }))}" data-action="rule-edit" data-id="${html(rule.id)}" aria-label="Edit ${html(rule.title)}">${icon('chevron')}</a></article>`;
-}
-
-function renderThemes(themes: readonly Theme[]): string {
-  if (!themes.length) return empty('No themes yet', 'Describe a theme to find matching photos.');
-  return `<ul>${themes
-    .map(
-      theme => `<li>
-    <div><h3>${html(theme.name)}</h3><p class="help">${html(theme.description || 'No description')}</p></div>
-    <a class="icon-button" href="${html(dialogHref({ theme: theme.id }))}" data-action="theme-edit" data-id="${html(theme.id)}" aria-label="Edit ${html(theme.name)}">${icon('chevron')}</a>
-  </li>`,
-    )
-    .join('')}</ul>`;
 }
 
 function describeDates(rule: Rule): string {
