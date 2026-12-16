@@ -1,5 +1,5 @@
 import { pageSize, type Photo, type PhotoDay } from './contracts.js';
-import { $, find, formatDate, html } from './dom.js';
+import { $, find, formatDate, html, icon } from './dom.js';
 
 type CatalogView = {
   days: readonly PhotoDay[];
@@ -30,6 +30,24 @@ type PaintedRow = {
   firstPage?: readonly Photo[] | undefined;
   lastPage?: readonly Photo[] | undefined;
 };
+
+export function photoStatus(photo: Photo) {
+  if (photo.excluded) return { badge: 'Excluded', description: 'Excluded' };
+  const named = { person: 0, cat: 0 };
+  for (const region of photo.regions) {
+    if (region.labelable && region.label) named[region.kind]++;
+  }
+  const themes = photo.themes.filter(theme => theme.enabled).length;
+  const counts = [
+    { glyph: 'person', count: named.person, label: named.person === 1 ? 'named person' : 'named people' },
+    { glyph: 'cat', count: named.cat, label: named.cat === 1 ? 'named cat' : 'named cats' },
+    { glyph: 'tag', count: themes, label: themes === 1 ? 'theme' : 'themes' },
+  ].filter(item => item.count > 0);
+  return {
+    badge: counts.map(({ glyph, count }) => icon(glyph) + count).join(''),
+    description: counts.map(({ count, label }) => `${count} ${label}`).join(', '),
+  };
+}
 
 export function photoPage(index: number): number {
   return Math.floor(index / pageSize) * pageSize;

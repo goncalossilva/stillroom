@@ -1,13 +1,14 @@
 import { action, ApiError, editSubject, getPhoto, getState, getSubject, uploadPhoto } from '../api.js';
 import {
   decodeMatches,
+  decodePhoto,
   decodePhotos,
   decodeState,
   decodeSubject,
   decodeSubjects,
   parseUpdate,
 } from '../contracts.js';
-import { PhotoLayout, photoNeighbor } from '../grid.js';
+import { PhotoLayout, photoNeighbor, photoStatus } from '../grid.js';
 import { dialogHref, dialogParams, frameDialogHash, photoDialogParams, photoHref } from '../routing.js';
 
 // A small household in the shape returned by engine::state_page. Older confirmed
@@ -126,6 +127,19 @@ check(
   'A new link inherited the previous subject dialog',
 );
 check(workspace.photos[0]?.regions[0]?.id === 'a', 'Missing region');
+const cat = { ...photo.regions[0], id: 'b', kind: 'cat', label: 'Pip' };
+const catOnly = photoStatus(decodePhoto({ ...photo, regions: [...photo.regions, cat], themes: [] }));
+check(
+  catOnly.description === '1 named cat' &&
+    catOnly.badge.includes('#i-cat') &&
+    !catOnly.badge.includes('#i-person'),
+  'A named cat was counted as a person',
+);
+const mixedPhoto = decodePhoto({ ...photo, regions: [{ ...photo.regions[0], label: 'Ana' }, cat] });
+check(
+  photoStatus(mixedPhoto).description === '1 named person, 1 named cat, 1 theme',
+  'Mixed photo counts lost',
+);
 check(decodePhotos({ photo_total: 49, photos: [photo] }, 48).photos[0]?.id === id, 'Missing last page');
 invalid(() => decodePhotos({ photo_total: 49, photos: [] }, 48));
 const secondId = '2'.padStart(64, '0');

@@ -41,7 +41,7 @@ import {
   required,
   value,
 } from './dom.js';
-import { PhotoGrid, photoPage, type GridPosition } from './grid.js';
+import { PhotoGrid, photoPage, photoStatus, type GridPosition } from './grid.js';
 import { createPhotoBrowser } from './photo-browser.js';
 import { exampleHint, media, nameInput, portraitImage, sameName, subjectUrl, thumbUrl } from './portraits.js';
 import { pageHash, photoDialogParams, photoHref, route } from './routing.js';
@@ -556,17 +556,10 @@ export function createPhotos({
 
   function renderPhotoTile(photo: Photo, index: number): string {
     const id = html(photo.id);
-    const labels = photo.regions.filter(region => region.labelable && region.label).length;
-    const themes = photo.themes.filter(theme => theme.enabled).length;
-    const excluded = photo.excluded ? 'Excluded' : '';
-    const counts =
-      excluded || `${labels ? icon('person') + labels : ''}${themes ? icon('tag') + themes : ''}`;
-    const status =
-      excluded ||
-      `${labels} ${labels === 1 ? 'label' : 'labels'}, ${themes} ${themes === 1 ? 'theme' : 'themes'}`;
+    const status = photoStatus(photo);
     const date = photo.captured_at ? captureDate(photo) : 'Unknown date';
-    const description = `photo ${index + 1}, ${html(date)}. ${status}`;
-    const content = `${media(photo.id)}${counts ? `<span class="photo-status" aria-hidden="true">${counts}</span>` : ''}`;
+    const description = [`photo ${index + 1}, ${html(date)}`, status.description].filter(Boolean).join('. ');
+    const content = `${media(photo.id)}${status.badge ? `<span class="photo-status" aria-hidden="true">${status.badge}</span>` : ''}`;
     const control = `data-photo-index="${index}" tabindex="-1"`;
     if (photoSelection) {
       return `<div class="photo-tile photo-choice">${content}
