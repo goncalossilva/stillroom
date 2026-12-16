@@ -240,6 +240,12 @@ check(continuous.row(13).ariaIndex === 14 && wide.ariaRowCount === 18, 'Incorrec
 const mixed = continuous.row(continuous.rowForPhoto(51));
 check(mixed.start === 48 && mixed.end === 52, 'Undated photos did not fill the preceding row');
 check(continuous.rowAt(continuous.offset(anchor)) === mixed.index, 'Hiding dates lost the anchored photo');
+const selectable = (index: number) => index <= 13 || (index >= 20 && index <= 24) || index === 29;
+const move = (index: number, key: string) => continuous.keyTarget(index, key, 500, false, selectable);
+check(move(13, 'ArrowDown') === 21 && move(21, 'ArrowUp') === 13, 'A disabled row shifted the column');
+check(move(21, 'ArrowDown') === 24, 'A disabled column skipped a usable row');
+check(move(13, 'End') === 13 && move(13, 'ArrowRight') === 20, 'Disabled tiles blocked row navigation');
+check(wide.keyTarget(6, 'ArrowUp', 500) === 2, 'Moving to a shorter date row left the grid');
 const bottom = continuous.position(continuous.height - 500, true);
 check(wide.offset(bottom) >= wide.height, 'Showing dates scrolled away from the last photo');
 invalid(() =>

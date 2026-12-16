@@ -540,14 +540,8 @@ export function bindGalleryKeys(grid: HTMLElement) {
     );
     const inset = toolbar ? parseFloat(getComputedStyle(toolbar).top) + toolbar.clientHeight : 0;
     const height = grid.closest('.dialog-body')?.clientHeight ?? window.innerHeight - inset;
-    const target = gridTarget(event, layout, index, height);
-    if (target == null || target === index) return;
-    // At a selection limit, or when naming incompatible groups, a disabled
-    // choice must not cut off keyboard access to the rest of the row or grid.
-    const step = event.key === 'Home' ? 1 : event.key === 'End' ? -1 : target > index ? 1 : -1;
-    let next = target;
-    while (controls[next]?.matches(':disabled')) next += step;
-    controls[next]?.focus();
+    const target = gridTarget(event, layout, index, height, i => !controls[i]?.matches(':disabled'));
+    if (target != null && target !== index) controls[target]?.focus();
   };
   return sync;
 }
@@ -611,30 +605,16 @@ function setGalleryEntry(grid: HTMLElement, control: HTMLElement | null | undefi
   if (control) control.tabIndex = 0;
 }
 
-function gridTarget(event: KeyboardEvent, layout: PhotoLayout, index: number, height: number) {
-  const jump = event.ctrlKey || event.metaKey;
-  const row = layout.row(layout.rowForPhoto(index));
-  const page = Math.max(layout.pitch, height);
-  const targets: Record<string, number> = {
-    ArrowLeft: index - 1,
-    ArrowRight: index + 1,
-    ArrowUp: adjacent(row.index - 1),
-    ArrowDown: adjacent(row.index + 1),
-    Home: jump ? 0 : row.start,
-    End: jump ? layout.total - 1 : row.end - 1,
-    PageUp: adjacent(Math.min(row.index - 1, layout.rowAt(row.top - page))),
-    PageDown: adjacent(Math.max(row.index + 1, layout.rowAt(row.top + page))),
-  };
-  const target = targets[event.key];
-  if (target == null) return undefined;
-  event.preventDefault();
-  return Math.max(0, Math.min(target, layout.total - 1));
-
-  function adjacent(nextIndex: number): number {
-    if (nextIndex < 0 || nextIndex >= layout.rowCount) return index;
-    const next = layout.row(nextIndex);
-    return Math.min(next.start + index - row.start, next.end - 1);
-  }
+function gridTarget(
+  event: KeyboardEvent,
+  layout: PhotoLayout,
+  index: number,
+  height: number,
+  enabled?: (index: number) => boolean,
+) {
+  const target = layout.keyTarget(index, event.key, height, event.ctrlKey || event.metaKey, enabled);
+  if (target != null) event.preventDefault();
+  return target;
 }
 
 type Section = { date: string | null; start: number; end: number; row: number; top: number; number: number };
@@ -711,6 +691,37 @@ export class PhotoLayout {
     return section.row + Math.floor((index - section.start) / this.columns);
   }
 
+  keyTarget(index: number, key: string, height: number, jump = false, enabled = (_i: number) => true) {
+    const row = this.row(this.rowForPhoto(index));
+    const page = Math.max(this.pitch, height);
+    const total = this.total;
+    switch (key) {
+      case 'ArrowLeft':
+        return scan(index - 1, -1);
+      case 'ArrowRight':
+        return scan(index + 1, 1);
+      case 'Home':
+        return scan(jump ? 0 : row.start, 1);
+      case 'End':
+        return scan(jump ? total - 1 : row.end - 1, -1);
+      case 'ArrowUp':
+        return this.verticalTarget(row, index, row.index - 1, enabled);
+      case 'ArrowDown':
+        return this.verticalTarget(row, index, row.index + 1, enabled);
+      case 'PageUp':
+        return this.verticalTarget(row, index, Math.min(row.index - 1, this.rowAt(row.top - page)), enabled);
+      case 'PageDown':
+        return this.verticalTarget(row, index, Math.max(row.index + 1, this.rowAt(row.top + page)), enabled);
+      default:
+        return undefined;
+    }
+
+    function scan(start: number, step: number) {
+      for (let i = start; i >= 0 && i < total; i += step) if (enabled(i)) return i;
+      return index;
+    }
+  }
+
   position(offset: number, atBottom = false): GridPosition {
     if (atBottom) return { index: this.total - 1, fraction: 1 };
     const row = this.row(this.rowAt(offset));
@@ -737,6 +748,22 @@ export class PhotoLayout {
   offset({ index, fraction }: GridPosition): number {
     const row = this.row(this.rowForPhoto(Math.min(index, this.total - 1)));
     return row.top + fraction * row.height;
+  }
+
+  // A capped selection or incompatible name can disable whole rows. Stay in
+  // the same column when possible, but don't skip a row with a usable tile.
+  private verticalTarget(row: LayoutRow, index: number, next: number, enabled: (i: number) => boolean) {
+    const step = next > row.index ? 1 : -1;
+    for (let i = next; i >= 0 && i < this.rowCount; i += step) {
+      const { start, end } = this.row(i);
+      const column = Math.min(start + index - row.start, end - 1);
+      if (enabled(column)) return column;
+      for (let distance = 1; distance < end - start; distance++) {
+        if (column - distance >= start && enabled(column - distance)) return column - distance;
+        if (column + distance < end && enabled(column + distance)) return column + distance;
+      }
+    }
+    return index;
   }
 
   private sectionAt(value: number, key: 'start' | 'row' | 'top'): Section {
