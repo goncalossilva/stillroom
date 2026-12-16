@@ -138,10 +138,13 @@ pub fn library(c: &Connection, offset: usize) -> Result<Value, String> {
     )?;
     let examples = rows(
         c,
-        "SELECT r.kind, l.name, count(DISTINCT r.photo_id) FROM labels l
-         JOIN regions r ON r.id=l.region_id JOIN photos p ON p.id=r.photo_id
-         WHERE p.available AND NOT p.excluded AND r.embedding IS NOT NULL
+        &format!(
+            "{} SELECT r.kind, l.name, count(DISTINCT r.photo_id) FROM labels l
+         JOIN vectors r ON r.id=l.region_id JOIN photos p ON p.id=r.photo_id
+         WHERE p.available AND NOT p.excluded AND r.compatible_model IS NOT NULL
          GROUP BY r.kind, l.name",
+            subjects::MEMBERS
+        ),
         [],
         |row| {
             Ok(
@@ -412,6 +415,15 @@ fn unlabel(c: &Connection, input: &Value) -> Result<(), String> {
         "SELECT EXISTS(SELECT 1 FROM regions WHERE id = ?1 AND model = 'manual')",
         id,
     )? {
+        // Removing a competing drawing can resolve who owns the face.
+        c.execute(
+            "UPDATE regions AS r SET manual_model=NULL,manual_conflict=0 FROM regions d
+             WHERE d.id=?1 AND r.photo_id=d.photo_id AND r.kind=d.kind AND r.id<>d.id
+               AND r.model='manual' AND r.manual_conflict
+               AND r.x<d.x+d.w AND d.x<r.x+r.w AND r.y<d.y+d.h AND d.y<r.y+r.h",
+            [id],
+        )
+        .map_err(db_error)?;
         c.execute("DELETE FROM rejections WHERE region_id = ?1", [id])
             .map_err(db_error)?;
         c.execute("DELETE FROM regions WHERE id = ?1", [id])
@@ -582,7 +594,8 @@ fn read_photo(c: &Connection, row: &Row<'_>) -> rusqlite::Result<Value> {
 
 fn read_regions(c: &Connection, photo_id: &str) -> rusqlite::Result<Vec<Value>> {
     let mut statement = c.prepare_cached(&format!(
-        "{} SELECT id,kind,x,y,w,h,label,suggestion,manual,recognizable,body_only,background,labelable
+        "{} SELECT id,kind,x,y,w,h,label,suggestion,manual,recognizable,body_only,background,labelable,
+                   recognition_pending,manual_conflict
          FROM appearances WHERE photo_id=? ORDER BY y,x,id",
         subjects::MEMBERS
     ))?;
@@ -600,6 +613,8 @@ fn read_regions(c: &Connection, photo_id: &str) -> rusqlite::Result<Vec<Value>> 
                 "body_only": row.get::<_, bool>(10)?,
                 "background": row.get::<_, bool>(11)?,
                 "labelable": row.get::<_, bool>(12)?,
+                "recognition_pending": row.get::<_, bool>(13)?,
+                "manual_conflict": row.get::<_, bool>(14)?,
             }))
         })?
         .collect()
@@ -1121,6 +1136,101 @@ mod tests {
     }
 
     #[test]
+    fn removing_an_overlapping_drawing_retries_only_the_disputed_face() -> TestResult {
+        let c = db()?;
+        insert_photo(&c, "photo", true)?;
+        c.execute_batch(
+            "INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,manual_conflict,manual_model) VALUES
+             ('a','photo','person',0,.1,.3,.3,'manual',1,'attempted'),
+             ('b','photo','person',.1,.1,.3,.3,'manual',1,'attempted'),
+             ('c','photo','person',.6,.1,.3,.3,'manual',1,'attempted');
+             INSERT INTO labels VALUES ('a','Ana'),('b','Bea'),('c','Cleo');",
+        )?;
+        mutate(&c, &json!({"op":"unlabel", "region_id":"a"}))?;
+        let boxes = read_regions(&c, "photo")?;
+        assert_eq!(boxes.len(), 2);
+        assert_eq!(boxes[0]["recognition_pending"], true);
+        assert_eq!(boxes[0]["manual_conflict"], false);
+        assert_eq!(boxes[1]["manual_conflict"], true);
+        Ok(())
+    }
+
+    #[test]
+    fn drawn_cat_can_support_a_suggestion_once_recognized() -> TestResult {
+        let c = db()?;
+        let model = "yolox22-pet-small-9dd4c91:v1";
+        let mut embedding = [0; 2048];
+        embedding[..4].copy_from_slice(&1f32.to_le_bytes());
+        for id in ["query", "example", "drawn"] {
+            insert_photo(&c, id, true)?;
+        }
+        c.execute(
+            "INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,embedding)
+             SELECT id,id,'cat',0,0,.2,.3,?1,?2 FROM photos WHERE id<>'drawn'",
+            params![model, embedding.as_slice()],
+        )?;
+        save_label(&c, "example", "Mittens")?;
+        c.execute(
+            "UPDATE regions SET suggested_name='Mittens' WHERE id='query'",
+            [],
+        )?;
+        mutate(
+            &c,
+            &json!({"op":"region_add", "photo_id":"drawn", "kind":"cat", "name":"MITTENS",
+            "x":0.6, "y":0.6, "w":0.3, "h":0.2}),
+        )?;
+        let drawn = &photo(&c, "drawn")?["regions"][0];
+        let id = drawn["id"].as_str().ok_or("expected region id")?;
+        assert_eq!(drawn["recognition_pending"], true);
+        assert_eq!(drawn["recognizable"], false);
+        assert!(photo(&c, "query")?["regions"][0]["suggested_name"].is_null());
+
+        c.execute("UPDATE regions SET manual_model=? WHERE id=?", [model, id])?;
+        let miss = &photo(&c, "drawn")?["regions"][0];
+        assert_eq!(miss["recognition_pending"], false);
+        assert_eq!(miss["manual_conflict"], false);
+        assert_eq!(miss["recognizable"], false);
+        assert!(photo(&c, "query")?["regions"][0]["suggested_name"].is_null());
+
+        c.execute(
+            "UPDATE regions SET embedding=? WHERE id=?",
+            params![embedding.as_slice(), id],
+        )?;
+        let recognized = &photo(&c, "drawn")?["regions"][0];
+        let mut expected = drawn.clone();
+        expected["recognition_pending"] = json!(false);
+        expected["recognizable"] = json!(true);
+        assert_eq!(recognized, &expected); // Preserve provenance and the drawn geometry.
+        assert_eq!(
+            photo(&c, "query")?["regions"][0]["suggested_name"],
+            "Mittens"
+        );
+        assert_eq!(library(&c, 0)?["examples"][0]["count"], 2);
+
+        for change in [
+            "UPDATE regions SET manual_model='obsolete' WHERE id=?1",
+            "UPDATE regions SET embedding=x'01' WHERE id=?1",
+            "UPDATE regions SET photo_id='example' WHERE id=?1",
+            "UPDATE regions SET photo_id='query' WHERE id=?1",
+            "DELETE FROM labels WHERE region_id=?1",
+            "UPDATE photos SET excluded=1 WHERE id=(SELECT photo_id FROM regions WHERE id=?1)",
+            "INSERT INTO subject_separations VALUES('query','apart',0),(?1,'apart',1)",
+        ] {
+            let tx = c.unchecked_transaction()?;
+            tx.execute(change, [id])?;
+            assert!(
+                photo(&tx, "query")?["regions"][0]["suggested_name"].is_null(),
+                "{change}"
+            );
+        }
+        mutate(&c, &json!({"op":"label", "region_id":id, "name":"Fern"}))?;
+        assert!(photo(&c, "query")?["regions"][0]["suggested_name"].is_null());
+        mutate(&c, &json!({"op":"unlabel", "region_id":id}))?;
+        assert_eq!(photo(&c, "drawn")?["regions"], json!([]));
+        Ok(())
+    }
+
+    #[test]
     fn subject_review_preserves_confirmations_splits_and_calendar_rules() -> TestResult {
         let c = db()?;
         for id in ["a", "b", "c", "d", "e", "f", "g", "h"] {
@@ -1390,6 +1500,7 @@ mod tests {
         )?;
         c.execute_batch(
             "INSERT INTO labels VALUES('a','Ana'),('b','ANA'),('w','Ana');
+             UPDATE regions SET manual_model=model,model='manual' WHERE id='b';
              UPDATE regions SET suggested_name='ana' WHERE id='p';",
         )?;
         assert_eq!(
@@ -1401,7 +1512,9 @@ mod tests {
             "UPDATE regions SET photo_id='a' WHERE id='b'",
             "UPDATE photos SET excluded=1 WHERE id='b'",
             "UPDATE photos SET available=0 WHERE id='b'",
-            "UPDATE regions SET model='other' WHERE id='b'",
+            "UPDATE regions SET manual_model='other' WHERE id='b'",
+            "UPDATE regions SET manual_model=NULL WHERE id='b'",
+            "DELETE FROM labels WHERE region_id='b'",
             "UPDATE regions SET embedding=NULL WHERE id='q'",
             "UPDATE regions SET embedding=NULL WHERE id='b'",
             "UPDATE regions SET embedding=x'01' WHERE id='b'",

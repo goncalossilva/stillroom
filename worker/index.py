@@ -13,6 +13,7 @@ from io import BytesIO
 from itertools import chain
 from pathlib import Path
 from string import ascii_lowercase, ascii_uppercase
+from typing import NamedTuple
 
 import numpy as np
 from PIL import Image
@@ -24,11 +25,13 @@ from .inference import (
     CAT_MODEL,
     FACE_ONLY_MODEL,
     PERSON_MODEL,
+    SECOND_FACE_EDGE,
     VECTOR_DTYPE,
     Analyzer,
     Region,
     Vector,
     duplicate_cats,
+    match_drawings,
     theme_score,
 )
 from .library import connect
@@ -72,6 +75,7 @@ def run(data: Path, *, model_dir: Path = MODEL_DIR) -> None:
         recover_cats(db, analysis)
         analyzed = analyze_photos(db, analysis)
         recover_faces(db, analysis)
+        extend_regions(db, analysis)
         analysis.release_image_models()
         find_cat_heads(db)
         scored = score_themes(db, analysis)
@@ -92,7 +96,13 @@ def worker_tables(db: sqlite3.Connection) -> None:
         "worker_date_recovery",
         "SELECT id FROM photos WHERE available AND captured_at IS NULL AND filename IS NOT NULL",
     )
-    # Excluded photos stay in the cat snapshots until they are included again.
+    # Excluded photos wait in the snapshots until they are included again.
+    snapshot_photos(
+        db,
+        "worker_face_recovery",
+        "SELECT id FROM photos WHERE available AND model!='' AND max(width,height)>?",
+        (SECOND_FACE_EDGE,),
+    )
     snapshot_photos(
         db, "worker_cat_recovery", f"SELECT p.id FROM photos p WHERE {CAT_RECOVERY_CANDIDATE}"
     )
@@ -106,7 +116,7 @@ def worker_tables(db: sqlite3.Connection) -> None:
 
 
 def snapshot_photos(
-    db: sqlite3.Connection, table: str, query: str, params: tuple[str, ...] = ()
+    db: sqlite3.Connection, table: str, query: str, params: tuple[str | int, ...] = ()
 ) -> None:
     if db.execute("SELECT 1 FROM sqlite_schema WHERE name=?", (table,)).fetchone():
         return
@@ -304,6 +314,139 @@ def retry_photo_faces(db: sqlite3.Connection, analysis: Analyzer, pid: str, sour
         clear_background_names(db, pid)
 
 
+def extend_regions(db: sqlite3.Connection, analysis: Analyzer) -> None:
+    # The extra scale runs once on old photos. New drawings can arrive at any
+    # time; process both together when they need the same source and context.
+    pending = """SELECT p.id,p.source,q.photo_id IS NOT NULL FROM photos p
+                 LEFT JOIN worker_face_recovery q ON q.photo_id=p.id
+                 WHERE p.available AND NOT p.excluded AND p.model!='' AND (
+                   q.photo_id IS NOT NULL OR EXISTS (
+                       SELECT 1 FROM regions r JOIN labels l ON l.region_id=r.id
+                       WHERE r.photo_id=p.id AND r.model='manual' AND r.manual_model IS NULL))"""
+    last = ""
+    while batch := db.execute(f"{pending} AND p.id>? ORDER BY p.id LIMIT 32", (last,)).fetchall():
+        last = batch[-1][0]
+        for pid, source, scan in batch:
+            saved = saved_regions(db, pid)
+            try:
+                jpeg = Path(source).read_bytes()
+            except FileNotFoundError:
+                continue
+            updates = []
+            with Image.open(BytesIO(jpeg)) as image:
+                for item in saved:
+                    r = item.region
+                    if r.model != "manual" or item.manual_model is not None or not item.label:
+                        continue
+                    others = [s.region for s in saved if s.region.kind == r.kind and s is not item]
+                    vector, conflict = analysis.recognize_drawing(image, r, others)
+                    key = PERSON_MODEL if r.kind == "person" else CAT_MODEL
+                    blob = vector.tobytes() if vector is not None else None
+                    updates.append((key, blob, conflict, item.id))
+                # Review drawings against the new detections, but never reinterpret
+                # a confirmed body or treat an unreviewed one as a detected face.
+                known = [
+                    s.region
+                    for s in saved
+                    if s.region.kind == "person"
+                    and s.region.model != "manual"
+                    and (s.region.model != BODY_MODEL or s.protected)
+                ]
+                faces = analysis.missed_faces(image, known) if scan else []
+            with write_snapshot(db):
+                if db.execute(f"{pending} AND p.id=?", (pid,)).fetchone() != (pid, source, scan):
+                    continue
+                if saved_regions(db, pid) != saved:
+                    continue  # Another drawing or review may change face ownership.
+                db.executemany(
+                    "UPDATE regions SET manual_model=?,embedding=?,manual_conflict=? WHERE id=?",
+                    updates,
+                )
+                if scan:
+                    if updates:
+                        saved = saved_regions(db, pid)
+                    save_detections(db, pid, faces, saved)
+                    db.execute("DELETE FROM worker_face_recovery WHERE photo_id=?", (pid,))
+
+
+class SavedRegion(NamedTuple):
+    id: str
+    region: Region
+    label: str | None
+    manual_model: str | None
+    conflict: bool
+    protected: bool
+
+
+def saved_regions(db: sqlite3.Connection, pid: str) -> list[SavedRegion]:
+    rows = db.execute(
+        """SELECT r.id,r.kind,r.model,r.x,r.y,r.w,r.h,l.name,r.manual_model,r.manual_conflict,
+                  NOT r.background AND (l.name IS NOT NULL OR r.cluster_id GLOB 'manual:*'
+                    OR EXISTS(SELECT 1 FROM rejections WHERE region_id=r.id)
+                    OR EXISTS(SELECT 1 FROM subject_separations WHERE region_id=r.id))
+           FROM classified_regions r LEFT JOIN labels l ON l.region_id=r.id
+           WHERE r.photo_id=? ORDER BY r.id""",
+        (pid,),
+    )
+    return [
+        SavedRegion(
+            rid,
+            Region(kind, (x, y, w, h), LEGACY_FACE_MISSES.get(model, model)),
+            name,
+            attempted,
+            bool(conflict),
+            bool(protected),
+        )
+        for rid, kind, model, x, y, w, h, name, attempted, conflict, protected in rows
+    ]
+
+
+def save_detections(
+    db: sqlite3.Connection, pid: str, detections: list[Region], saved: list[SavedRegion]
+) -> set[str]:
+    # Use the same rules if someone draws a box before initial indexing finishes.
+    protected = {s.id for s in saved if s.protected and s.region.kind == "person"}
+    written = set()
+    matches, conflicts = match_drawings(detections, [s.region for s in saved])
+    for r, match in matches:
+        if match is not None and (not saved[match].label or saved[match].conflict):
+            continue  # A split can leave an intentionally unnamed drawing.
+        guard = bool(protected) and r.kind == "person" and r.model != BODY_MODEL
+        if guard:
+            db.execute("SAVEPOINT detection")
+        if match is None:
+            rid = save_region(db, pid, r)
+        else:
+            # Keep the ID (and therefore the name and review history). A usable
+            # alignment from the drawing can support a weaker detector result.
+            rid = saved[match].id
+            blob = r.embedding.tobytes() if r.embedding is not None else None
+            db.execute(
+                """UPDATE regions SET x=?,y=?,w=?,h=?,embedding=coalesce(?5,embedding),
+                          model=CASE WHEN ?5 IS NOT NULL OR embedding IS NOT NULL THEN ? ELSE ? END,
+                          manual_model=NULL,manual_conflict=0 WHERE id=?""",
+                (*r.box, blob, PERSON_MODEL, FACE_ONLY_MODEL, rid),
+            )
+        if guard:
+            # A larger detection can make another face background. Never hide
+            # a human decision, including one on the drawing we just replaced.
+            hidden = db.execute(
+                "SELECT id FROM classified_regions WHERE photo_id=? AND background", (pid,)
+            )
+            conflict = any(old in protected for (old,) in hidden)
+            if conflict:
+                db.execute("ROLLBACK TO detection")
+            db.execute("RELEASE detection")
+            if conflict:
+                continue
+        written.add(rid)
+    db.executemany(
+        """UPDATE regions SET manual_conflict=1,manual_model=?,embedding=NULL WHERE id=?""",
+        ((PERSON_MODEL, saved[i].id) for i in conflicts),
+    )
+    return written
+
+
 def find_cat_heads(db: sqlite3.Connection) -> None:
     # Only a lone foreground cat can shift the cover. Recheck after inference so a
     # concurrent annotation or deletion wins without locking the catalog during a scan.
@@ -333,15 +476,14 @@ def find_cat_heads(db: sqlite3.Connection) -> None:
 
 
 def replace_regions(db: sqlite3.Connection, photo: str, regions: list[Region]) -> None:
-    # Human-created rows have no worker: prefix; preserved even when overlapping a machine region.
+    # Only worker-generated IDs can be removed on reanalysis.
     old = {
         r[0]
         for r in db.execute(
             "SELECT id FROM regions WHERE photo_id=? AND id LIKE 'worker:%'", (photo,)
         )
     }
-    for r in regions:
-        old.discard(save_region(db, photo, r))
+    old.difference_update(save_detections(db, photo, regions, saved_regions(db, photo)))
     db.executemany(
         """DELETE FROM regions WHERE id=? AND id NOT IN (SELECT region_id FROM labels)
            AND id NOT IN (SELECT region_id FROM rejections)
@@ -501,15 +643,18 @@ def suggestions(db: sqlite3.Connection) -> None:
 
 
 def name_inputs(db: sqlite3.Connection) -> tuple[list[NameRow], set[tuple[str, str]], Decisions]:
-    # Manual labels still occupy a place in a photo, but can't supply a vector.
-    # sqlite3 cannot infer result types from our catalog schema and projection.
+    # A drawing keeps its provenance and can supply evidence only while named.
     rows: list[NameRow] = db.execute(
-        """SELECT r.id,r.kind,r.model,r.photo_id,
-                  CASE WHEN NOT p.excluded AND r.model IN (?,?) THEN r.embedding END,
+        """SELECT r.id,r.kind,coalesce(r.manual_model,r.model),r.photo_id,
+                  CASE WHEN NOT p.excluded AND (r.model IN (?1,?2) OR
+                     (r.model='manual' AND typeof(r.embedding)='blob' AND (
+                       (r.kind='person' AND r.manual_model=?1 AND length(r.embedding)=512) OR
+                       (r.kind='cat' AND r.manual_model=?2 AND length(r.embedding)=2048))))
+                  THEN r.embedding END,
                   l.name,r.suggested_name FROM classified_regions r
            JOIN photos p ON p.id=r.photo_id LEFT JOIN labels l ON l.region_id=r.id
            WHERE NOT r.background AND p.available
-               AND (l.name IS NOT NULL OR (r.embedding IS NOT NULL
+               AND (l.name IS NOT NULL OR (r.model<>'manual' AND r.embedding IS NOT NULL
                AND COALESCE(r.cluster_id,'') NOT GLOB 'manual:*')) ORDER BY r.id""",
         (PERSON_MODEL, CAT_MODEL),
     ).fetchall()

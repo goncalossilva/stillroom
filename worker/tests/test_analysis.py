@@ -19,6 +19,7 @@ from worker.index import (
     candidate,
     cleanup_cat_boxes,
     cluster_subjects,
+    extend_regions,
     find_cat_heads,
     recover_dates,
     recover_faces,
@@ -330,6 +331,7 @@ class ConcurrentEditsTest(unittest.TestCase):
         test_catalog(self.db)
         self.vector = np.array([1.0, 0.0], dtype=VECTOR_DTYPE)
         self.analysis = Mock(spec=Analyzer, version="test-model")
+        self.analysis.recognize_drawing.return_value = (None, False)
         for pid in ("a", "b", "c"):
             source = self.data / f"{pid}.jpg"
             shutil.copyfile(FIXTURES / "astronaut.jpg", source)
@@ -615,6 +617,96 @@ class ConcurrentEditsTest(unittest.TestCase):
             run(self.data)
         self.assertEqual(self.db.execute("SELECT id FROM regions").fetchall(), [("drawn",)])
 
+    def test_second_pass_keeps_reviews_and_only_replaces_an_unambiguous_drawing(self) -> None:
+        with self.db:
+            self.db.execute("UPDATE photos SET model='ready',width=1600,excluded=id='b'")
+            self.db.execute("""INSERT INTO regions(id,photo_id,kind,x,y,w,h,model) VALUES
+                ('drawn','a','person',.1,.1,.3,.4,'manual'),
+                ('loose','b','person',.05,.05,.9,.9,'manual'),
+                ('small','c','person',.8,.1,.04,.05,'yunet23:v4')""")
+            self.db.execute("INSERT INTO labels VALUES('drawn','A'),('loose','B'),('small','C')")
+            self.db.execute("INSERT INTO rejections VALUES('drawn','D')")
+            self.db.execute("INSERT INTO subject_separations VALUES('drawn','apart',1)")
+        face = Region("person", (0.12, 0.11, 0.26, 0.38), PERSON_MODEL, self.vector)
+        other = Region("person", (0.6, 0.2, 0.2, 0.25), FACE_ONLY_MODEL)
+        self.analysis.missed_faces.side_effect = [[face, other], [face], [face, other]]
+        worker_tables(self.db)
+        extend_regions(self.db, self.analysis)
+        self.assertEqual(self.analysis.missed_faces.call_count, 2)
+        self.assertEqual(
+            self.db.execute(
+                "SELECT model,x,y,w,h,embedding FROM regions WHERE id='drawn'"
+            ).fetchone(),
+            (PERSON_MODEL, *face.box, self.vector.tobytes()),
+        )
+        self.assertEqual(self.db.execute("SELECT * FROM rejections").fetchall(), [("drawn", "D")])
+        self.assertEqual(
+            self.db.execute("SELECT * FROM subject_separations").fetchall(), [("drawn", "apart", 1)]
+        )
+        with self.writer:
+            self.writer.execute("UPDATE photos SET excluded=0 WHERE id='b'")
+        extend_regions(self.db, self.analysis)
+        worker_tables(self.db)
+        extend_regions(self.db, self.analysis)
+        self.assertEqual(self.analysis.missed_faces.call_count, 3)
+        self.assertEqual(
+            self.db.execute(
+                "SELECT model,x,manual_conflict FROM regions WHERE id='loose'"
+            ).fetchone(),
+            ("manual", 0.05, 1),
+        )
+        # C's new face would have demoted a confirmed neighbor to background.
+        self.assertEqual(
+            dict(self.db.execute("SELECT photo_id,count(*) FROM regions GROUP BY photo_id")),
+            {"a": 2, "b": 1, "c": 1},
+        )
+        self.assertEqual(
+            dict(
+                self.db.execute(
+                    "SELECT id,name FROM classified_regions JOIN labels ON id=region_id "
+                    "WHERE NOT background"
+                )
+            ),
+            {"drawn": "A", "loose": "B", "small": "C"},
+        )
+
+    def test_new_drawings_supply_confirmed_evidence_once_and_yield_to_edits(self) -> None:
+        worker_tables(self.db)
+        vector = np.eye(1, 128, dtype=VECTOR_DTYPE)[0]
+        with self.db:
+            self.db.execute("UPDATE photos SET model='ready'")
+            self.db.execute(
+                """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,embedding)
+                   SELECT id,id,'person',.2,.1,.4,.4,?,? FROM photos WHERE id!='b'""",
+                (PERSON_MODEL, vector.tobytes()),
+            )
+            self.db.execute("""INSERT INTO regions(id,photo_id,kind,x,y,w,h,model)
+                VALUES('drawn','b','person',.1,.1,.3,.4,'manual')""")
+            self.db.execute("INSERT INTO labels VALUES ('a','Rose'),('drawn','Rose')")
+
+        def edit(*_: object) -> tuple[Vector, bool]:
+            with self.writer:
+                self.writer.execute("UPDATE regions SET x=.25 WHERE id='drawn'")
+            return vector, False
+
+        self.analysis.recognize_drawing.side_effect = edit
+        extend_regions(self.db, self.analysis)
+        suggestions(self.db)
+        query = "SELECT suggested_name FROM regions WHERE id='c'"
+        self.assertEqual(self.db.execute(query).fetchone(), (None,))
+        self.analysis.recognize_drawing.side_effect = None
+        self.analysis.recognize_drawing.return_value = (vector, False)
+        extend_regions(self.db, self.analysis)
+        extend_regions(self.db, self.analysis)
+        self.analysis.missed_faces.assert_not_called()
+        self.assertEqual(self.analysis.recognize_drawing.call_count, 2)
+        suggestions(self.db)
+        self.assertEqual(self.db.execute(query).fetchone(), ("Rose",))
+        with self.db:
+            self.db.execute("UPDATE photos SET excluded=1 WHERE id='b'")
+        suggestions(self.db)
+        self.assertEqual(self.db.execute(query).fetchone(), (None,))
+
     def test_worker_retries_misses_in_place_without_reinterpreting_named_bodies(self) -> None:
         worker_tables(self.db)
         blob = self.vector.tobytes()
@@ -658,6 +750,7 @@ class ConcurrentEditsTest(unittest.TestCase):
             run(self.data)
             run(self.data)
         self.analysis.recover_faces.assert_called_once()
+        self.analysis.recognize_drawing.assert_called_once()  # A miss isn't retried every job.
         self.analysis.image_vector.assert_not_called()
         self.analysis.regions.assert_not_called()
         self.assertEqual(
@@ -951,12 +1044,17 @@ class RealInferenceTest(unittest.TestCase):
             pair = Image.new("RGB", (2 * image.width, image.height))
             pair.paste(image)
             pair.paste(ImageOps.mirror(image), (image.width, 0))
-        regions = analysis.regions(ImageOps.expand(pair, border=32, fill="#303030"))
+        photo = ImageOps.expand(pair, border=32, fill="#303030")
+        regions = analysis.regions(photo)
         left, right = sorted((r for r in regions if r.kind == "cat"), key=lambda r: r.box[0])
         self.assertLess(left.box[0] + left.box[2], 0.55)
         self.assertGreater(right.box[0], 0.45)
         for cat in (left, right):
             self.assertIsNotNone(cat.embedding)
+        drawn = Region("cat", left.box, "manual")
+        vector, conflict = analysis.recognize_drawing(photo, drawn, [right])
+        self.assertFalse(conflict)
+        np.testing.assert_array_equal(vector, left.embedding)
 
     def test_offline_analysis_scores_bilingual_themes_and_similar_scenes(self) -> None:
         duplicate = "cat-recompressed.jpg"

@@ -57,6 +57,20 @@ class RealFaceRecoveryTest(unittest.TestCase):
         (companion,) = self.analysis.missed_faces(photo, [loose, body])
         self.assert_matches_reference(companion)
 
+    def test_drawn_face_supplies_evidence_but_a_pair_in_one_drawing_is_ambiguous(self) -> None:
+        drawing = Region("person", self.reference.box, "manual")
+        vector, conflict = self.analysis.recognize_drawing(self.portrait, drawing, [])
+        self.assertFalse(conflict)
+        self.assert_matches_reference(replace(self.reference, embedding=vector))
+        pair = Image.new("RGB", (1024, 512))
+        pair.paste(self.portrait)
+        pair.paste(self.portrait.transpose(Image.Transpose.FLIP_LEFT_RIGHT), (512, 0))
+        wide = replace(drawing, box=(0.02, 0.02, 0.94, 0.96))
+        self.assertEqual(self.analysis.recognize_drawing(pair, wide, []), (None, True))
+        self.assertEqual(
+            self.analysis.recognize_drawing(Image.new("RGB", pair.size), wide, []), (None, False)
+        )
+
     def test_retries_small_and_low_confidence_faces(self) -> None:
         small = Image.new("RGB", (640, 480), "#303030")
         small.paste(self.portrait.resize((144, 144)), (15, 100))

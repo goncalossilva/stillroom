@@ -26,7 +26,18 @@ const photo = {
   analyzed: false,
   width: 512,
   height: 512,
-  regions: [{ ...region, kind: 'person', label: null, suggested_name: null, manual: false, labelable: true }],
+  regions: [
+    {
+      ...region,
+      kind: 'person',
+      label: null,
+      suggested_name: null,
+      manual: false,
+      labelable: true,
+      recognition_pending: false,
+      manual_conflict: false,
+    },
+  ],
   themes: [{ name: 'Halloween', enabled: true, manual: true }],
 };
 const panel = { orientation: 'landscape', width: 1600, height: 1200, smart_enhance: false };
@@ -130,6 +141,21 @@ check(
   'A new link inherited the previous subject dialog',
 );
 check(workspace.photos[0]?.regions[0]?.id === 'a', 'Missing region');
+const drawn = { ...photo.regions[0], manual: true, label: 'Ana', recognizable: false };
+const [pending, usable, kept] = decodePhoto({
+  ...photo,
+  analyzed: true,
+  regions: [
+    { ...drawn, recognition_pending: true },
+    { ...drawn, recognizable: true },
+    { ...drawn, manual_conflict: true },
+  ],
+}).regions;
+check(pending?.recognition_pending === true && !pending.recognizable, 'Pending drawn label lost');
+check(usable?.manual === true && usable.recognizable, 'Usable drawn label lost');
+check(kept?.manual_conflict === true && !kept.recognizable, 'Ambiguous drawing lost');
+invalid(() => decodePhoto({ ...photo, regions: [{ ...drawn, recognition_pending: 'true' }] }));
+invalid(() => decodePhoto({ ...photo, regions: [{ ...drawn, manual_conflict: 1 }] }));
 const cat = { ...photo.regions[0], id: 'b', kind: 'cat', label: 'Pip' };
 const catOnly = photoStatus(decodePhoto({ ...photo, regions: [...photo.regions, cat], themes: [] }));
 check(

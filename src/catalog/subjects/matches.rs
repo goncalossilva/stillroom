@@ -89,7 +89,8 @@ fn portraits(c: &Connection, key: &str) -> Result<Vec<Portrait>, String> {
     // Check conflicts across whole subjects, including drawn boxes and pending
     // suggestions. Only fetch vectors for actual members, in subject/photo order.
     let sql = format!("{MEMBERS}, people AS MATERIALIZED (
-        SELECT id,photo_id,subject,label,suggestion,excluded,cluster_id FROM members WHERE kind='person'
+        SELECT id,photo_id,subject,label,suggestion,excluded,cluster_id,recognition_model
+        FROM members WHERE kind='person'
     ), source AS (
         SELECT id,photo_id FROM people WHERE subject=?1
     ), blocked AS (
@@ -100,7 +101,7 @@ fn portraits(c: &Connection, key: &str) -> Result<Vec<Portrait>, String> {
                      WHERE a.region_id IN (SELECT id FROM source))
     )
     SELECT m.subject,m.photo_id,m.label IS NOT NULL,m.subject IN blocked,
-           CASE WHEN NOT m.excluded AND r.model='yunet23-sface21:v1'
+           CASE WHEN NOT m.excluded AND m.recognition_model='yunet23-sface21:v1'
                   AND (m.label IS NOT NULL OR m.cluster_id IS NULL OR m.cluster_id GLOB 'auto:*'
                        OR m.cluster_id GLOB 'manual:merge:*' OR m.cluster_id GLOB 'manual:split:*')
                 THEN r.embedding END

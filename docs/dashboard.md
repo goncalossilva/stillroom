@@ -27,7 +27,8 @@ Photos are grouped by date, including [estimated dates](photo-analysis.md#where-
 Open a photo to see its filename. Browse with the arrow keys, **Previous** and **Next**, or a horizontal swipe. Close the photo to return to your place in the gallery.
 
 - **Estimated** appears in photo details, not on the grid. Choose **Edit date** to correct any photo or date an undated one. **Reset to original** removes your correction.
-- Select a numbered box to label a person or cat. Choose **Draw a region** if Stillroom missed someone. Select a name below the photo to open the subject, or **Edit** to change the label. Tap outside the boxes or use the eye button to hide or show them.
+- Select a numbered box to label a person or cat. Select a name below the photo to open the subject, or **Edit** to change the label. Tap outside the boxes or use the eye button to hide or show them.
+- If Stillroom missed someone, choose **Draw a region** and box one face or one cat. To delete a drawn box, open its label and choose **Remove region**.
 - Open **Themes** to override automatic matches for that photo.
 - **Exclude from frames** takes a photo out of rotation without losing your reviews.
 - **Delete photo** removes Stillroom’s copies, labels and scores after confirmation. It doesn’t erase delivery history or copies sent to a frame’s gallery.
@@ -40,7 +41,7 @@ Open a photo to see its filename. Browse with the arrow keys, **Previous** and *
 - **Suggested merges:** **Merge** groups appearances without naming them. **Separate** remembers that they’re different. **Skip** leaves the decision for later. With several pairs, choose **Review all** to save multiple decisions together. Unmarked pairs stay undecided.
 - **Manual merges:** When you choose **Merge** for an unnamed person, **Likely matches** can show up to three candidates. You can still pick someone else.
 - **Bulk naming:** Choose **Select** beside **Unnamed**, pick groups or single appearances of the same person or cat, then choose **Assign name**. Review all the portraits and enter a new name or choose an existing one. Each photo can appear only once in the selection.
-- **Name suggestions:** Confirm a name in at least two different photos with a usable face or cat crop. Drawn boxes and excluded photos don’t count as examples. Suggested names count for your frames, but only confirmed names can help identify more photos. Open the subject to confirm or reject suggestions.
+- **Name suggestions:** Confirm the same name in at least two different photos with usable face or cat crops. Drawn boxes can count once Stillroom finds a usable crop. Excluded photos don’t count. Suggested names count for your frames, but only confirmed names can help identify more photos. Open the subject to confirm or reject suggestions.
 
 Stillroom won’t ask you to name a person without a detected face. Body-only detections under **Other detections** can still help frame the photo. Existing confirmations remain editable. [Background people](photo-analysis.md#background-people) don’t affect matching, calendar rules, cropping or variety.
 

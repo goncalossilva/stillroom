@@ -42,7 +42,8 @@ image: ghcr.io/goncalossilva/stillroom@sha256:<index-digest>
 
 - **Photo mounts:** Switch to the [current Compose file](compose.yaml), keep `APP_URL` and remove old library settings. Cached photos carry over. Re-upload the original to repair a missing copy.
 - **Proxy filters:** Replace `/images/*` with `/eink_images/*`. Frames with old URLs must pull again.
-- **Labels:** Upgrades clear labels on [background people](worker/README.md#what-the-models-do) and remove duplicate automatic cat boxes. **Names on discarded boxes don’t transfer.** Check **Subjects** after indexing. Hand-drawn boxes are unaffected.
+- **Labels:** Older upgrades clear labels on [background people](worker/README.md#what-the-models-do) and remove duplicate automatic cat boxes. Names on discarded cat boxes don’t transfer. Check **Subjects** after indexing.
+- **Missed faces:** The worker checks larger photos once more. A detected face that clearly matches a drawn box replaces it **without losing its label or reviews**. [Ambiguous matches keep the drawing](docs/photo-analysis.md#what-the-boxes-mean).
 
 ## Troubleshooting
 

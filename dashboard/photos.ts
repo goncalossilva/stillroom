@@ -982,7 +982,9 @@ export function createPhotos({
     linkDialog(photoDialogParams(photo.id, region?.id ?? 'new'));
     activePhoto = photo;
     if (region) {
-      const hint = recognitionHint(region, photo.excluded);
+      const hint =
+        recognitionHint(region, photo.excluded) ||
+        'Confirm the same name in two different photos to help Stillroom suggest it.';
       const portrait = portraitImage({ ...region, photo_id: photo.id }, '', 'Region being labeled');
       const remove =
         region.manual || region.label
@@ -994,7 +996,7 @@ export function createPhotos({
           : '';
       dialog(
         region.label ? 'Edit label' : 'Label this region',
-        `<form class="stack region-editor"><p class="help">${hint ? `${hint} The name will apply to this photo only.` : 'Confirm the same name in two different photos to get suggestions in Subjects.'}</p><div class="label-crop">${portrait}</div>${nameInput(region.label || region.suggested_name, state().names)}
+        `<form class="stack region-editor"><p class="help">${hint}</p><div class="label-crop">${portrait}</div>${nameInput(region.label || region.suggested_name, state().names)}
         ${formEnd(region.label ? 'Rename' : 'Save label', photo.id)}${remove}</form>`,
       );
       const form = required('.dialog-body form', HTMLFormElement, modal);
@@ -1010,7 +1012,7 @@ export function createPhotos({
     }
     dialog(
       'Label a new region',
-      `<form class="stack"><p class="help" id="region-help">Drag a box around one subject. For a face-only shot, select just the visible face. You can also enter the box dimensions below.</p>
+      `<form class="stack"><p class="help" id="region-help">Draw a box around one face or one cat. Include the cat’s visible body, not just its face. A usable crop can help Stillroom suggest the name in other photos.</p>
     <div class="region-stage"><div class="region-board drawing"><img src="${thumbUrl(photo.id)}" alt="Photo for drawing a region" aria-describedby="region-help"><span class="region-box draft" hidden></span></div></div>
     <p id="region-status" class="help" role="status">No region selected yet.</p>
     <div class="form-grid"><label>Subject<select name="kind"><option value="person">Person</option><option value="cat">Cat</option></select></label>${nameInput(null, state().names)}</div>
@@ -1071,12 +1073,13 @@ function photoError(error: Error): void {
 
 function recognitionHint(region: Region, excluded: boolean): string {
   if (excluded) return 'Excluded photos don’t count toward name suggestions.';
-  if (region.manual) return 'Drawn regions don’t count toward name suggestions.';
+  if (region.manual_conflict) return 'Stillroom kept your drawing because it couldn’t match it to one face.';
+  if (region.recognition_pending) return 'Checking whether this box can help with name suggestions.';
   if (region.recognizable) return '';
   if (region.body_only) return 'No face was detected for this person.';
   return region.kind === 'cat'
     ? 'Stillroom couldn’t use this cat crop for matching.'
-    : 'Stillroom couldn’t use this face for matching.';
+    : 'Stillroom couldn’t find a usable face in this box for matching.';
 }
 
 function setupRegionVisibility(board: HTMLElement, image: HTMLImageElement, visible: boolean): void {

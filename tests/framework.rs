@@ -67,6 +67,8 @@ fn catalog_upgrade_preserves_photos_and_reviews_without_mount_state() -> Test {
         ALTER TABLE photos DROP COLUMN filename;
         ALTER TABLE regions DROP COLUMN cluster_id;
         ALTER TABLE regions DROP COLUMN cat_head;
+        ALTER TABLE regions DROP COLUMN manual_model;
+        ALTER TABLE regions DROP COLUMN manual_conflict;
         ALTER TABLE frames DROP COLUMN version;
         ALTER TABLE frames DROP COLUMN snapshot;
         ALTER TABLE frames DROP COLUMN smart_enhance;
@@ -83,7 +85,8 @@ fn catalog_upgrade_preserves_photos_and_reviews_without_mount_state() -> Test {
         INSERT INTO paths VALUES('kitten.jpg','photo'),('album/trips/copy.jpg','photo');
         INSERT INTO worker_stats VALUES('kitten.jpg',42,1,2,3);
         INSERT INTO regions(id,photo_id,kind,x,y,w,h,embedding,model) VALUES('face','photo','person',0,0,1,1,x'cafe','sface');
-        INSERT INTO labels VALUES('face','Ana');
+        INSERT INTO regions(id,photo_id,kind,x,y,w,h,model) VALUES('drawn','photo','cat',.1,.2,.3,.4,'manual');
+        INSERT INTO labels VALUES('face','Ana'),('drawn','Mittens');
         INSERT INTO themes(name) VALUES('Sunsets');
         INSERT INTO photo_themes VALUES('photo','Sunsets',0);
         INSERT INTO theme_scores SELECT 'photo',id,0.9 FROM themes WHERE name='Sunsets';
@@ -110,10 +113,18 @@ fn catalog_upgrade_preserves_photos_and_reviews_without_mount_state() -> Test {
     )?);
     let annotation: (bool, String, String, bool) = db.query_row(
         "SELECT p.embedding IS NULL AND r.cluster_id IS NULL AND r.cat_head IS NULL,l.name,hex(r.embedding),pt.enabled FROM photos p
-         JOIN regions r ON r.photo_id=p.id JOIN labels l ON l.region_id=r.id JOIN photo_themes pt ON pt.photo_id=p.id",
+         JOIN regions r ON r.photo_id=p.id JOIN labels l ON l.region_id=r.id JOIN photo_themes pt ON pt.photo_id=p.id
+         WHERE r.id='face'",
         [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )?;
     assert_eq!(annotation, (true, "Ana".into(), "CAFE".into(), false));
+    assert!(db.query_row(
+        "SELECT model='manual' AND manual_model IS NULL AND NOT manual_conflict AND embedding IS NULL AND NOT background
+             AND x=.1 AND y=.2 AND w=.3 AND h=.4 AND name='Mittens'
+         FROM classified_regions JOIN labels ON region_id=id WHERE id='drawn'",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?);
     let stale: i64 = db.query_row("SELECT (SELECT count(*) FROM theme_scores) + (SELECT count(*) FROM plans) + (SELECT count(*) FROM sqlite_master WHERE name IN ('worker_theme_text','worker_stats','worker_mount','paths','sessions'))", [], |r| r.get(0))?;
     assert_eq!(stale, 0);
     let offers_preserved: bool = db.query_row(

@@ -168,6 +168,8 @@ export function decodePhoto(input: unknown) {
         suggested_name: nullable(r['suggested_name'], text),
         manual: bool(r['manual']),
         labelable: bool(r['labelable']),
+        recognition_pending: bool(r['recognition_pending']),
+        manual_conflict: bool(r['manual_conflict']),
       };
     }),
     themes: list(photo['themes'], item => {

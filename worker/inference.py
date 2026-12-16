@@ -95,6 +95,12 @@ def _head_area(box: Box, body: Box) -> bool:
     return 0 <= x <= 1 and -0.1 <= y <= 0.45
 
 
+def _covered_by_drawing(face: Box, drawing: Box) -> bool:
+    # A neighboring face can have its center just inside a corner of the box.
+    w, h = _intersection_size(face, drawing)
+    return w * h >= 0.75 * face[2] * face[3]
+
+
 def _already_detected(box: Box, known: Region) -> bool:
     if known.model == BODY_MODEL:
         return _head_area(box, known.box)
@@ -110,6 +116,41 @@ def _face_iou(a: Box, b: Box) -> float:
 
 def _same_face(a: Box, b: Box) -> bool:
     return _face_iou(a, b) >= 0.5
+
+
+def match_drawings(
+    detections: list[Region], saved: list[Region]
+) -> tuple[list[tuple[Region, int | None]], set[int]]:
+    """Pair a new face with one drawing, deferring to the drawing on ambiguity."""
+    drawings = [i for i, r in enumerate(saved) if r.kind == "person" and r.model == "manual"]
+    matches: list[tuple[Region, int | None]] = []
+    conflicts: set[int] = set()
+    for face in detections:
+        claims = []
+        if face.kind == "person" and face.model != BODY_MODEL:
+            claims = [i for i in drawings if _inside(face.box, saved[i].box)]
+        if not claims:
+            matches.append((face, None))
+            continue
+        i = claims[0]
+        drawing = saved[i]
+        if (
+            len(claims) != 1
+            or not _same_face(face.box, drawing.box)
+            or not _covered_by_drawing(face.box, drawing.box)
+            or any(
+                other is not face
+                and other is not drawing
+                and other.kind == "person"
+                and other.model != BODY_MODEL
+                and _inside(other.box, drawing.box)
+                for other in saved + detections
+            )
+        ):
+            conflicts.update(claims)
+        else:
+            matches.append((face, i))
+    return matches, conflicts
 
 
 def duplicate_cats(boxes: list[Box]) -> set[int]:
@@ -306,6 +347,17 @@ class Analyzer:
         start = len(known)
         return self.recover_faces(image, known + extra, skip=set(range(start)))[start:]
 
+    def recognize_drawing(
+        self, image: Image.Image, region: Region, others: list[Region]
+    ) -> tuple[Vector | None, bool]:
+        """Return usable evidence and distinguish competing faces from an ordinary miss."""
+        if any(_inside(other.box, region.box) for other in others if other.model != BODY_MODEL):
+            return None, region.kind == "person"
+        if region.kind == "cat":
+            return self._cat_vector(image, region.box), False
+        face, conflict = self._recover_face(image, region, others)
+        return (face.embedding if face else None), conflict
+
     def recover_faces(
         self, image: Image.Image, people: list[Region], *, skip: set[int] | None = None
     ) -> list[Region]:
@@ -323,7 +375,7 @@ class Analyzer:
                 result[i] = replace(person, model=FACE_ONLY_MODEL)
             elif person.model not in (FACE_ONLY_MODEL, BODY_MODEL):
                 continue
-            face = self._recover_face(image, person, people[:i] + people[i + 1 :])
+            face, _ = self._recover_face(image, person, people[:i] + people[i + 1 :])
             if face is not None:
                 recovered[i] = face
         for i, face in recovered.items():
@@ -336,21 +388,24 @@ class Analyzer:
 
     def _recover_face(
         self, image: Image.Image, person: Region, others: list[Region]
-    ) -> Region | None:
+    ) -> tuple[Region | None, bool]:
         is_body = person.model == BODY_MODEL
         width, height = image.size
         x, y, w, h = person.box
         if min(w, h) <= 0:
-            return None
-        # Include enough context for YuNet and extend past bodies whose heads are cut by YOLOX.
-        pad = 0.2 if is_body else 0.8
+            return None, False
+        # Unlike a detection, a drawing may contain a whole person or several
+        # faces. Search inside it and check every view for competing faces.
+        drawn = person.model == "manual"
+        scan_all = is_body or drawn
+        pad = 0.2 if scan_all else 0.8
         left = max(0, math.floor((x - pad * w) * width))
         top = max(0, math.floor((y - pad * h) * height))
         right = min(width, math.ceil((x + (1 + pad) * w) * width))
         bottom = min(height, math.ceil((y + (1 + pad) * h) * height))
         bounds = left, top, right, bottom
         if min(right - left, bottom - top) < 20:
-            return None
+            return None, False
         bgr = cv2.cvtColor(np.asarray(image.crop(bounds)), cv2.COLOR_RGB2BGR)
         observed: Box | None = None
         upright: _FaceHit | None = None
@@ -368,7 +423,7 @@ class Analyzer:
                 crop = np.ascontiguousarray(np.rot90(bgr, angle // 90)) if angle else bgr
             rh, rw = crop.shape[:2]
             hits: list[_FaceHit] = []
-            for i, (mirrored, faces) in enumerate(self._face_views(crop, scan_all=is_body)):
+            for i, (mirrored, faces) in enumerate(self._face_views(crop, scan_all=scan_all)):
                 matched = False
                 for face in faces:
                     box = _recovery_box(face, angle, bounds, image.size, inverse)
@@ -378,39 +433,47 @@ class Analyzer:
                         px, py = _position_in_body(box, person.box)
                         if not (0 <= px <= 1 and -0.1 <= py <= 1):
                             continue
+                    elif drawn:
+                        if not _inside(box, person.box):
+                            continue
                     elif not _same_face(box, person.box):
                         continue
                     # Veto competing detections before filtering by embedding quality.
                     if matched or (observed is not None and not _same_face(observed, box)):
-                        return None
+                        return None, True
                     if not _owns_face(person, box, others):
-                        return None
+                        return None, True
                     matched = True
                     observed = observed or box
+                    if drawn and not _covered_by_drawing(box, person.box):
+                        continue  # Still a possible rival, never matching evidence.
                     if upright is None and _usable_recovered_face(face, rw, rh):
                         hits.append(_FaceHit(box, face, mirrored))
                 if angle == 0 and i == 0 and hits and hits[0].face[-1] >= FACE_SCORE:
                     upright = hits[0]
-                    if not is_body:
+                    if not scan_all:
                         vector = self._face_vector(bgr, upright.face)
-                        return Region("person", upright.box, PERSON_MODEL, vector)
-            if is_body:
+                        return Region("person", upright.box, PERSON_MODEL, vector), False
+            if scan_all:
                 if upright is None and len(hits) >= 3:
                     alignments.append((crop, hits))
             else:
                 result = self._consistent_face(crop, hits)
                 if result is not None:
-                    return replace(result, box=person.box) if inverse is not None else result
+                    if inverse is not None:
+                        result = replace(result, box=person.box)
+                    return result, False
 
-        # All body detections, even the fast upright win, are provisional until every view
-        # has been checked for a second face. Don't embed candidates that may still be vetoed.
+        # For a body or drawing even a strong upright hit is provisional until
+        # every view has been checked for a second face.
         if upright is not None:
-            return Region("person", upright.box, PERSON_MODEL, self._face_vector(bgr, upright.face))
+            vector = self._face_vector(bgr, upright.face)
+            return Region("person", upright.box, PERSON_MODEL, vector), False
         for crop, hits in alignments:
             result = self._consistent_face(crop, hits)
             if result is not None:
-                return result
-        return None
+                return result, False
+        return None, False
 
     def _face_views(self, crop: MatLike, *, scan_all: bool) -> Iterator[tuple[bool, Vector]]:
         height, width = crop.shape[:2]
@@ -418,7 +481,7 @@ class Analyzer:
         found = False
         for mirrored in (False, True):
             if mirrored and not (found or scan_all):
-                break  # Only bodies need to detect rivals in mirror-only views.
+                break  # Only bodies and drawings need to check for mirror-only rivals.
             view = cv2.flip(crop, 1) if mirrored else crop
             for scale in (min(3.0, 384 / length), min(1.7, 224 / length), min(5.0, 576 / length)):
                 interpolation = cv2.INTER_CUBIC if scale > 1 else cv2.INTER_AREA
