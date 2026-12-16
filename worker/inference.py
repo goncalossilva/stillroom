@@ -1,6 +1,7 @@
 """CPU encoders and detectors for normalized photo derivatives and theme queries."""
 
 import math
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from functools import cached_property
@@ -102,8 +103,6 @@ def _covered_by_drawing(face: Box, drawing: Box) -> bool:
 
 
 def _already_detected(box: Box, known: Region) -> bool:
-    if known.model == BODY_MODEL:
-        return _head_area(box, known.box)
     # Use YuNet's suppression threshold between passes too, keeping the primary.
     return _face_iou(box, known.box) > FACE_NMS
 
@@ -118,19 +117,43 @@ def _same_face(a: Box, b: Box) -> bool:
     return _face_iou(a, b) >= 0.5
 
 
+def match_faces(detections: list[Region], saved: list[Region]) -> dict[int, int]:
+    """Map fresh people to unambiguous old faces, never to body fallbacks."""
+    # An overlap large enough for suppression is a possible rival, but only a
+    # tighter match can inherit a review. Require uniqueness in both directions.
+    candidates = [
+        (i, j)
+        for i, face in enumerate(detections)
+        if face.model != BODY_MODEL
+        for j, old in enumerate(saved)
+        if old.model.startswith("yunet") and _already_detected(face.box, old)
+    ]
+    current = Counter(i for i, _ in candidates)
+    previous = Counter(j for _, j in candidates)
+    matches = {
+        i: j
+        for i, j in candidates
+        if current[i] == previous[j] == 1 and _same_face(detections[i].box, saved[j].box)
+    }
+    # A loose drawing must not displace a saved face or claim its reviews.
+    drawings, _ = match_drawings(detections, saved)
+    matches.update((i, j) for i, j in drawings if j is not None and not current[i])
+    return matches
+
+
 def match_drawings(
     detections: list[Region], saved: list[Region]
-) -> tuple[list[tuple[Region, int | None]], set[int]]:
+) -> tuple[list[tuple[int, int | None]], set[int]]:
     """Pair a new face with one drawing, deferring to the drawing on ambiguity."""
     drawings = [i for i, r in enumerate(saved) if r.kind == "person" and r.model == "manual"]
-    matches: list[tuple[Region, int | None]] = []
+    matches: list[tuple[int, int | None]] = []
     conflicts: set[int] = set()
-    for face in detections:
+    for index, face in enumerate(detections):
         claims = []
         if face.kind == "person" and face.model != BODY_MODEL:
             claims = [i for i in drawings if _inside(face.box, saved[i].box)]
         if not claims:
-            matches.append((face, None))
+            matches.append((index, None))
             continue
         i = claims[0]
         drawing = saved[i]
@@ -142,14 +165,14 @@ def match_drawings(
                 other is not face
                 and other is not drawing
                 and other.kind == "person"
-                and other.model != BODY_MODEL
+                and (other.model == "manual" or other.model.startswith("yunet"))
                 and _inside(other.box, drawing.box)
                 for other in saved + detections
             )
         ):
             conflicts.update(claims)
         else:
-            matches.append((face, i))
+            matches.append((index, i))
     return matches, conflicts
 
 
@@ -323,33 +346,23 @@ class Analyzer:
         return self._embed(f"task: search result | query: {prompt.strip()}")
 
     def regions(self, image: Image.Image, *, cats_only: bool = False) -> list[Region]:
-        rgb = np.asarray(image)
-        boxes = list(self._cats(rgb))
+        boxes = list(self._cats(np.asarray(image)))
         duplicates = duplicate_cats(boxes)
         cats = [
             Region("cat", box, CAT_MODEL, self._cat_vector(image, box))
             for i, box in enumerate(boxes)
             if i not in duplicates
         ]
-        if cats_only:
-            return cats
+        return cats if cats_only else self.people(image) + cats
 
+    def people(self, image: Image.Image) -> list[Region]:
         faces = self._faces(image)
         people = list(faces)
-        for box in self._bodies(rgb):
+        for box in self._bodies(np.asarray(image)):
             # Prefer the aligned face region for naming; do not ask twice about one person.
             if not any(_inside(face.box, box) for face in faces):
                 people.append(Region("person", box, BODY_MODEL))
-        return self.recover_faces(image, people) + cats
-
-    def missed_faces(self, image: Image.Image, known: list[Region]) -> list[Region]:
-        """Run only the additional scale against a previously analyzed photo."""
-        if max(image.size) <= SECOND_FACE_EDGE:
-            return []
-        bgr = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
-        extra = self._face_pass(bgr, SECOND_FACE_EDGE, known)
-        start = len(known)
-        return self.recover_faces(image, known + extra, skip=set(range(start)))[start:]
+        return self.recover_faces(image, people)
 
     def recognize_drawing(
         self, image: Image.Image, region: Region, others: list[Region]
@@ -361,6 +374,13 @@ class Analyzer:
             return self._cat_vector(image, region.box), False
         face, conflict = self._recover_face(image, region, others)
         return (face.embedding if face else None), conflict
+
+    def confirms_drawing(
+        self, image: Image.Image, drawing: Region, detected: Region, others: list[Region]
+    ) -> bool:
+        """Resolve a disputed drawing only if its crop independently finds this face."""
+        face, _ = self._recover_face(image, drawing, others)
+        return face is not None and _same_face(face.box, detected.box)
 
     def recover_faces(
         self, image: Image.Image, people: list[Region], *, skip: set[int] | None = None

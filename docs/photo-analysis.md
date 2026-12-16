@@ -14,9 +14,11 @@ A correction in **Photos → Edit date** takes precedence. Uploading the exact o
 
 Each box marks one *appearance* of a person or cat in a photo. Finding a subject and recognizing it in another photo are separate tasks.
 
-On larger photos, Stillroom looks for faces at two image sizes. It also checks eligible older photos once for missed faces. If a newly detected face clearly matches a box you drew, Stillroom uses the detected box and keeps your label and reviews. If it’s unclear which face belongs to the box, Stillroom keeps your drawing and flags it in photo details.
+Stillroom looks for faces upright and with the whole photo turned 90° in either direction. On larger photos it also checks a second size. These checks don’t change how the photo is displayed.
 
-For people, Stillroom lines up the eyes, nose and mouth before comparing faces. It retries difficult faces at different sizes and angles. For cats, it compares the visible body, not just the face. A close-up can make a good portrait without being useful for matching.
+On upgrade, Stillroom checks existing photos once with the same people detector it uses for uploads. A clear one-to-one match keeps the name and reviews on the new face box unless the face is now [in the background](#background-people). Stillroom removes old body labels and any old face or drawn person box without a clear match. You can review new faces in **Subjects**.
+
+For people, Stillroom lines up the eyes, nose and mouth before comparing faces. If it can’t get a usable face, it retries the individual crop at different sizes and angles. For cats, it compares the visible body, not just the face. A close-up can make a good portrait without being useful for matching.
 
 You can label a numbered box even when Stillroom can’t use it for matching. If it missed someone, choose **Draw a region** and box one face or one cat. Include the cat’s visible body if possible.
 
@@ -26,7 +28,7 @@ A tiny face counts as background only if there’s a much larger face in the sam
 
 Background people don’t affect matching, Calendar rules, cropping or variety. This filter applies only to detected people, not cats or drawn boxes.
 
-A prominent body without a detected face can still help frame the picture. Stillroom won’t ask you to name it, but you can edit an existing label.
+A prominent body without a detected face can still help frame the picture. Stillroom won’t ask you to name it.
 
 ## Why isn’t there a name suggestion?
 

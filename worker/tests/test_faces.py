@@ -9,11 +9,28 @@ import numpy as np
 from PIL import Image, ImageEnhance
 
 from worker import models
-from worker.inference import BODY_MODEL, FACE_ONLY_MODEL, PERSON_MODEL, Analyzer, Region
+from worker.inference import (
+    BODY_MODEL,
+    FACE_ONLY_MODEL,
+    PERSON_MODEL,
+    Analyzer,
+    Region,
+    match_faces,
+)
 from worker.tests.support import FIXTURES
 
 
 class FaceRecoveryTest(unittest.TestCase):
+    def test_reviews_never_choose_between_competing_faces(self) -> None:
+        left = Region("person", (0.1, 0.1, 0.2, 0.3), FACE_ONLY_MODEL)
+        right = replace(left, box=(0.24, 0.1, 0.2, 0.3))
+        broad = replace(left, box=(0.1, 0.1, 0.34, 0.3))
+        self.assertEqual(match_faces([left, right], [broad]), {})
+        self.assertEqual(match_faces([broad], [left, right]), {})
+        # A drawing around both people can't claim either, or veto a clear old face.
+        drawing = replace(broad, model="manual")
+        self.assertEqual(match_faces([left, right], [drawing, right]), {1: 1})
+
     def test_tiny_miss_keeps_its_box_and_gets_the_face_only_tag(self) -> None:
         analysis = Analyzer(Path("missing-models"))
         box = (0.25, 0.25, 0.02, 0.02)
@@ -42,22 +59,12 @@ class RealFaceRecoveryTest(unittest.TestCase):
         # YuNet finds only the inset at 1280, but both faces at 640.
         photo = self.portrait.crop((144, 40, 304, 200)).resize((1280, 1280))
         photo.paste(self.portrait.resize((320, 320)))
-        small, large = sorted(self.analysis._faces(photo), key=lambda r: r.box[2])
+        small, large = sorted(self.analysis.people(photo), key=lambda r: r.box[2])
         self.assertLess(small.box[2], 0.1)
         self.assertGreater(large.box[2], 0.5)
         self.assert_matches_reference(large)
-        (extra,) = self.analysis.missed_faces(photo, [small])
-        self.assert_matches_reference(extra)
-        self.assertEqual(self.analysis.missed_faces(photo, [small, large]), [])
-        # A looser first-pass box is still the same inset face. The close-up
-        # should survive even if it overlaps the torso of a labeled person.
-        x, y, w, h = small.box
-        loose = replace(small, box=(x - w / 4, y - h / 4, w * 1.5, h * 1.5))
-        body = Region("person", (0.0, 0.0, 0.6, 0.8), BODY_MODEL)
-        (companion,) = self.analysis.missed_faces(photo, [loose, body])
-        self.assert_matches_reference(companion)
 
-    def test_whole_photo_turns_find_both_sideways_faces(self) -> None:
+    def test_whole_photo_turns_find_both_faces_inside_one_old_body(self) -> None:
         # The upright passes see neither face at the smaller size and weak
         # copies at the larger size. One shared body crop can't recover a pair.
         for side in (180, 256, 512):
@@ -66,7 +73,7 @@ class RealFaceRecoveryTest(unittest.TestCase):
                 photo = Image.new("RGB", (2 * side, side))
                 photo.paste(tile.transpose(Image.Transpose.ROTATE_270))
                 photo.paste(tile.transpose(Image.Transpose.ROTATE_90), (side, 0))
-                left, right = sorted(self.analysis._faces(photo), key=lambda r: r.box[0])
+                left, right = sorted(self.analysis.people(photo), key=lambda r: r.box[0])
                 self.assert_matches_reference(left)
                 self.assert_matches_reference(right)
                 x, y, w, h = self.reference.box
@@ -77,6 +84,8 @@ class RealFaceRecoveryTest(unittest.TestCase):
                     fx, fy, fw, fh = face.box
                     self.assertAlmostEqual(fx + fw / 2, cx, delta=0.03)
                     self.assertAlmostEqual(fy + fh / 2, cy, delta=0.03)
+                body = Region("person", (0.0, 0.0, 1.0, 1.0), BODY_MODEL)
+                self.assertEqual(match_faces([left, right], [body, left]), {0: 1})
 
     def test_drawn_face_supplies_evidence_but_a_pair_in_one_drawing_is_ambiguous(self) -> None:
         drawing = Region("person", self.reference.box, "manual")

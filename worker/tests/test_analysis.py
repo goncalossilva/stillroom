@@ -22,7 +22,6 @@ from worker.index import (
     extend_regions,
     find_cat_heads,
     recover_dates,
-    recover_faces,
     replace_regions,
     run,
     score_themes,
@@ -331,6 +330,7 @@ class ConcurrentEditsTest(unittest.TestCase):
         test_catalog(self.db)
         self.vector = np.array([1.0, 0.0], dtype=VECTOR_DTYPE)
         self.analysis = Mock(spec=Analyzer, version="test-model")
+        self.analysis.people.return_value = []
         self.analysis.recognize_drawing.return_value = (None, False)
         for pid in ("a", "b", "c"):
             source = self.data / f"{pid}.jpg"
@@ -353,6 +353,8 @@ class ConcurrentEditsTest(unittest.TestCase):
             (self.data / f"{pid}.jpg").unlink()
 
     def test_analysis_survives_deletion_during_embedding_and_before_source_read(self) -> None:
+        worker_tables(self.db)
+
         def embed(jpeg: bytes) -> Vector:
             self.assertTrue(jpeg.startswith(b"\xff\xd8"))
             if self.analysis.image_vector.call_count == 1:
@@ -435,7 +437,9 @@ class ConcurrentEditsTest(unittest.TestCase):
             self.db.execute("INSERT INTO subject_separations VALUES('worker:face','apart',1)")
             self.db.execute("INSERT INTO labels VALUES('known','Fern')")
         cats = [Region("cat", (x, 0.1, 0.3, 0.4), CAT_MODEL) for x in (0.1, 0.6)]
+        face = Region("person", (0, 0, 0.2, 0.3), FACE_ONLY_MODEL)
         self.analysis.regions.side_effect = [[], InterruptedError, cats]
+        self.analysis.people.side_effect = [[], [], [face]]
         with patch("worker.index.Analyzer", return_value=self.analysis), patch("builtins.print"):
             run(self.data)
             self.analysis.regions.assert_called_once()  # Only a is included and lacks a cat.
@@ -467,10 +471,6 @@ class ConcurrentEditsTest(unittest.TestCase):
         with self.db:
             self.db.execute("DELETE FROM themes")
             self.db.execute(
-                "UPDATE photos SET model=?,embedding=?",
-                (self.analysis.version, self.vector.tobytes()),
-            )
-            self.db.execute(
                 """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,embedding)
                    SELECT 'worker:body:'||id,id,'cat',.1,.2,.8,.4,?,? FROM photos
                    UNION ALL
@@ -481,8 +481,12 @@ class ConcurrentEditsTest(unittest.TestCase):
 
     def test_upgrade_cleans_saved_cats_once_without_reanalysis(self) -> None:
         embedding = self.add_saved_cats()
+        worker_tables(self.db)
         with self.db:
-            self.db.execute("UPDATE photos SET excluded=1 WHERE id='b'")
+            self.db.execute(
+                "UPDATE photos SET model=?,embedding=?,excluded=id='b'",
+                (self.analysis.version, self.vector.tobytes()),
+            )
             self.db.execute("""INSERT INTO regions(id,photo_id,kind,x,y,w,h,model) VALUES
                 ('drawn','a','cat',.45,.24,.45,.36,'manual'),
                 ('face','a','person',.45,.24,.45,.36,'manual')""")
@@ -649,57 +653,43 @@ class ConcurrentEditsTest(unittest.TestCase):
             run(self.data)
         self.assertEqual(self.db.execute("SELECT id FROM regions").fetchall(), [("drawn",)])
 
-    def test_second_pass_keeps_reviews_and_only_replaces_an_unambiguous_drawing(self) -> None:
+    def test_people_refresh_runs_once_for_existing_photos_and_defers_exclusions(self) -> None:
+        # A is small and had no people; B is excluded; C is a new upload.
         with self.db:
-            self.db.execute("UPDATE photos SET model='ready',width=1600,excluded=id='b'")
-            self.db.execute("""INSERT INTO regions(id,photo_id,kind,x,y,w,h,model) VALUES
-                ('drawn','a','person',.1,.1,.3,.4,'manual'),
-                ('loose','b','person',.05,.05,.9,.9,'manual'),
-                ('small','c','person',.8,.1,.04,.05,'yunet23:v4')""")
-            self.db.execute("INSERT INTO labels VALUES('drawn','A'),('loose','B'),('small','C')")
-            self.db.execute("INSERT INTO rejections VALUES('drawn','D')")
-            self.db.execute("INSERT INTO subject_separations VALUES('drawn','apart',1)")
-        face = Region("person", (0.12, 0.11, 0.26, 0.38), PERSON_MODEL, self.vector)
-        other = Region("person", (0.6, 0.2, 0.2, 0.25), FACE_ONLY_MODEL)
-        self.analysis.missed_faces.side_effect = [[face, other], [face], [face, other]]
-        worker_tables(self.db)
-        extend_regions(self.db, self.analysis)
-        self.assertEqual(self.analysis.missed_faces.call_count, 2)
-        self.assertEqual(
             self.db.execute(
-                "SELECT model,x,y,w,h,embedding FROM regions WHERE id='drawn'"
-            ).fetchone(),
-            (PERSON_MODEL, *face.box, self.vector.tobytes()),
-        )
-        self.assertEqual(self.db.execute("SELECT * FROM rejections").fetchall(), [("drawn", "D")])
+                "UPDATE photos SET model=?,embedding=?,excluded=id='b' WHERE id!='c'",
+                (self.analysis.version, self.vector.tobytes()),
+            )
+        worker_tables(self.db)
+        self.analysis.image_vector.return_value = self.vector
+        upload = Region("person", (0.3, 0.1, 0.2, 0.25), PERSON_MODEL, self.vector)
+        refreshed = Region("person", (0.1, 0.2, 0.2, 0.25), FACE_ONLY_MODEL)
+        self.analysis.regions.return_value = [upload]
+        self.analysis.people.return_value = [refreshed]
+
+        self.assertEqual(analyze_photos(self.db, self.analysis), 1)
+        extend_regions(self.db, self.analysis)
+        self.analysis.people.assert_called_once()
+        query = "SELECT photo_id,x,y,w,h,model FROM regions ORDER BY photo_id"
         self.assertEqual(
-            self.db.execute("SELECT * FROM subject_separations").fetchall(), [("drawn", "apart", 1)]
+            self.db.execute(query).fetchall(),
+            [("a", *refreshed.box, refreshed.model), ("c", *upload.box, upload.model)],
         )
+
         with self.writer:
             self.writer.execute("UPDATE photos SET excluded=0 WHERE id='b'")
-        extend_regions(self.db, self.analysis)
         worker_tables(self.db)
         extend_regions(self.db, self.analysis)
-        self.assertEqual(self.analysis.missed_faces.call_count, 3)
+        extend_regions(self.db, self.analysis)
+        self.assertEqual(self.analysis.people.call_count, 2)
+        self.analysis.regions.assert_called_once()
         self.assertEqual(
-            self.db.execute(
-                "SELECT model,x,manual_conflict FROM regions WHERE id='loose'"
-            ).fetchone(),
-            ("manual", 0.05, 1),
-        )
-        # C's new face would have demoted a confirmed neighbor to background.
-        self.assertEqual(
-            dict(self.db.execute("SELECT photo_id,count(*) FROM regions GROUP BY photo_id")),
-            {"a": 2, "b": 1, "c": 1},
-        )
-        self.assertEqual(
-            dict(
-                self.db.execute(
-                    "SELECT id,name FROM classified_regions JOIN labels ON id=region_id "
-                    "WHERE NOT background"
-                )
-            ),
-            {"drawn": "A", "loose": "B", "small": "C"},
+            self.db.execute(query).fetchall(),
+            [
+                ("a", *refreshed.box, refreshed.model),
+                ("b", *refreshed.box, refreshed.model),
+                ("c", *upload.box, upload.model),
+            ],
         )
 
     def test_new_drawings_supply_confirmed_evidence_once_and_yield_to_edits(self) -> None:
@@ -730,7 +720,7 @@ class ConcurrentEditsTest(unittest.TestCase):
         self.analysis.recognize_drawing.return_value = (vector, False)
         extend_regions(self.db, self.analysis)
         extend_regions(self.db, self.analysis)
-        self.analysis.missed_faces.assert_not_called()
+        self.analysis.people.assert_not_called()
         self.assertEqual(self.analysis.recognize_drawing.call_count, 2)
         suggestions(self.db)
         self.assertEqual(self.db.execute(query).fetchone(), ("Rose",))
@@ -739,155 +729,178 @@ class ConcurrentEditsTest(unittest.TestCase):
         suggestions(self.db)
         self.assertEqual(self.db.execute(query).fetchone(), (None,))
 
-    def test_worker_retries_misses_in_place_without_reinterpreting_named_bodies(self) -> None:
-        worker_tables(self.db)
+    def test_people_refresh_replaces_boxes_and_keeps_only_matching_face_reviews(self) -> None:
         blob = self.vector.tobytes()
+        face = Region("person", (0.12, 0.15, 0.18, 0.2), PERSON_MODEL, self.vector)
+        drawn = Region("person", (0.33, 0.12, 0.2, 0.21), PERSON_MODEL, self.vector)
+        tiny = Region("person", (0.91, 0.55, 0.06, 0.07), FACE_ONLY_MODEL)
+        ambiguous = Region("person", (0.16, 0.56, 0.14, 0.18), FACE_ONLY_MODEL)
+        narrow = Region("person", (0.55, 0.2, 0.2, 0.2), FACE_ONLY_MODEL)
+        body = Region("person", (0.4, 0.1, 0.2, 0.7), BODY_MODEL)
+        faces = [face, drawn, tiny, ambiguous, narrow]
         with self.db:
-            self.db.execute("UPDATE photos SET model=?,embedding=?", (self.analysis.version, blob))
-            self.db.execute("DELETE FROM themes")
-            self.db.executemany(
-                """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,embedding)
-                   VALUES(?,'a','person',?,.1,.15,.4,?,?)""",
-                [
-                    ("body", 0.1, "yolox22-person:v2", None),
-                    ("weak", 0.2, PERSON_MODEL, None),
-                    ("confirmed", 0.3, "yunet23:v3", None),
-                    ("named-body", 0.7, "yolox22-person:v2", None),
-                    ("manual", 0.4, "manual", None),
-                    ("current", 0.5, BODY_MODEL, None),
-                    ("embedded", 0.6, PERSON_MODEL, blob),
-                ],
-            )
+            self.db.execute("UPDATE photos SET model='ready',embedding=? WHERE id!='c'", (blob,))
             self.db.execute(
-                "INSERT INTO labels VALUES('confirmed','Rose'),('manual','Fern'),"
-                "('named-body','Ivy')"
-            )
-        query = "SELECT id,model,x,y,w,h,embedding FROM regions"
-        before = {rid: fields for rid, *fields in self.db.execute(query)}
-        hit = Region("person", (0.13, 0.1, 0.08, 0.09), PERSON_MODEL, self.vector)
-
-        def retry(image: Image.Image, people: list[Region], *, skip: set[int]) -> list[Region]:
-            self.assertEqual(
-                {p.box[0]: p.model for i, p in enumerate(people) if i not in skip},
-                {0.1: BODY_MODEL, 0.2: FACE_ONLY_MODEL, 0.3: FACE_ONLY_MODEL},
-            )
-            self.assertEqual(
-                {p.box[0]: p.model for i, p in enumerate(people) if i in skip},
-                {0.4: "manual", 0.5: BODY_MODEL, 0.6: PERSON_MODEL, 0.7: BODY_MODEL},
-            )
-            return [hit if p.box[0] in (0.1, 0.3) else p for p in people]
-
-        self.analysis.recover_faces.side_effect = retry
-        with patch("worker.index.Analyzer", return_value=self.analysis), patch("builtins.print"):
-            run(self.data)
-            run(self.data)
-        self.analysis.recover_faces.assert_called_once()
-        self.analysis.recognize_drawing.assert_called_once()  # A miss isn't retried every job.
-        self.analysis.image_vector.assert_not_called()
-        self.analysis.regions.assert_not_called()
-        self.assertEqual(
-            {rid: fields for rid, *fields in self.db.execute(query)},
-            before
-            | {
-                "body": [PERSON_MODEL, *hit.box, blob],
-                "weak": [FACE_ONLY_MODEL, *before["weak"][1:]],
-                "confirmed": [PERSON_MODEL, *before["confirmed"][1:5], blob],
-            },
-        )
-        self.assertEqual(
-            dict(self.db.execute("SELECT region_id,name FROM labels")),
-            {"confirmed": "Rose", "manual": "Fern", "named-body": "Ivy"},
-        )
-
-    def test_face_retry_drops_a_neighbor_label_but_preserves_manual_review(self) -> None:
-        blob = self.vector.tobytes()
-        with self.db:
-            self.db.executemany(
-                """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,embedding)
-                   VALUES(?,'a','person',?,.2,?,?,?,?)""",
-                [
-                    ("body", 0.3, 0.1, 0.15, "yolox22-person:v2", None),
-                    ("tiny", 0.1, 0.04, 0.04, PERSON_MODEL, blob),
-                    ("manual", 0.6, 0.04, 0.04, "manual", None),
-                ],
-            )
-            self.db.execute("INSERT INTO labels VALUES('tiny','Rose'),('manual','Fern')")
-            self.db.execute("INSERT INTO subject_separations VALUES('tiny','apart',0)")
-        hit = Region("person", (0.32, 0.2, 0.08, 0.1), PERSON_MODEL, self.vector)
-        self.analysis.recover_faces.side_effect = lambda image, people, *, skip: [
-            p if i in skip else hit for i, p in enumerate(people)
-        ]
-        recover_faces(self.db, self.analysis)
-        self.assertEqual(
-            dict(self.writer.execute("SELECT id,model FROM regions")),
-            {"body": PERSON_MODEL, "tiny": PERSON_MODEL, "manual": "manual"},
-        )
-        self.assertEqual(
-            self.writer.execute("SELECT * FROM labels").fetchall(), [("manual", "Fern")]
-        )
-        self.assertEqual(
-            self.writer.execute("SELECT * FROM subject_separations").fetchall(),
-            [("tiny", "apart", 0)],
-        )
-
-    def test_face_retry_reaches_later_batches_and_leaves_missing_sources_pending(self) -> None:
-        source = str(FIXTURES / "astronaut.jpg")
-        photos = [(f"batch-{i:02}", source) for i in range(34)]
-        photos[0] = (photos[0][0], str(self.data / "missing.jpg"))
-        with self.db:
-            self.db.executemany(
-                "INSERT INTO photos(id,width,height,source,thumb) VALUES(?,200,100,?,'')", photos
-            )
-            self.db.execute("""INSERT INTO regions(id,photo_id,kind,x,y,w,h,model)
-                SELECT id,id,'person',0,0,1,1,'yunet23:v2' FROM photos WHERE id GLOB 'batch-*'""")
-        self.analysis.recover_faces.side_effect = lambda image, people, *, skip: people
-        recover_faces(self.db, self.analysis)
-        self.assertEqual(self.analysis.recover_faces.call_count, 33)
-        self.assertEqual(
-            dict(self.db.execute("SELECT id,model FROM regions")),
-            {pid: FACE_ONLY_MODEL if path == source else "yunet23:v2" for pid, path in photos},
-        )
-        changes = self.db.total_changes
-        recover_faces(self.db, self.analysis)
-        self.assertEqual(self.analysis.recover_faces.call_count, 33)
-        self.assertEqual(self.db.total_changes, changes)
-
-    def test_face_retry_discards_a_snapshot_changed_during_inference(self) -> None:
-        edits = [
-            "INSERT INTO labels VALUES(?, 'Rose')",
-            "INSERT INTO rejections VALUES(?, 'Rose')",
-            "INSERT INTO subject_separations VALUES(?, 'apart', 1)",
-            "UPDATE regions SET cluster_id='manual:split:pinned' WHERE id=?",
-            "UPDATE regions SET x=.25 WHERE id=?",
-            "INSERT INTO regions(id,photo_id,kind,x,y,w,h,model) VALUES"
-            "('manual',?,'person',.1,.1,.3,.3,'manual')",
-            "UPDATE photos SET source='replacement.jpg' WHERE id=?",
-            "UPDATE photos SET available=0 WHERE id=?",
-        ]
-        ids = [f"edit-{i}" for i in range(len(edits))]
-        with self.db:
-            self.db.executemany(
-                "INSERT INTO photos(id,width,height,source,thumb) VALUES(?,200,100,?,'')",
-                [(pid, str(FIXTURES / "astronaut.jpg")) for pid in ids],
+                "UPDATE photos SET captured_at='2015-01-02',date_override='2015-01-03' WHERE id='a'"
             )
             self.db.executemany(
                 """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model)
-                   VALUES(?,?,'person',0,0,1,1,'yolox22-person:v2')""",
-                [(pid, pid) for pid in ids],
+                   VALUES(?,?,'person',?,?,?,?,?)""",
+                [
+                    ("face", "a", 0.1, 0.15, 0.18, 0.2, FACE_ONLY_MODEL),
+                    ("drawn", "a", 0.32, 0.1, 0.23, 0.25, "manual"),
+                    ("tiny", "a", 0.9, 0.55, 0.08, 0.08, FACE_ONLY_MODEL),
+                    ("claim1", "a", 0.15, 0.55, 0.17, 0.2, "manual"),
+                    ("claim2", "a", 0.14, 0.54, 0.19, 0.22, "manual"),
+                    # IoU .70, but the drawing covers less than 75% of the face.
+                    ("narrow", "a", 0.58, 0.2, 0.14, 0.2, "manual"),
+                    ("missed", "a", 0.8, 0.2, 0.12, 0.14, FACE_ONLY_MODEL),
+                    ("unnamed-body", "a", 0.7, 0.5, 0.2, 0.4, BODY_MODEL),
+                    ("named-body", "b", *body.box, "yolox22-person:v2"),
+                ],
             )
+            self.db.execute(
+                """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,cat_head)
+                   VALUES('cat','a','cat',.1,.3,.4,.5,?,'[0.1,0.3,0.2,0.2]')""",
+                (CAT_MODEL,),
+            )
+            self.db.execute("UPDATE regions SET cluster_id='manual:split' WHERE id='drawn'")
+            self.db.execute("""INSERT INTO labels VALUES
+                ('face','Rose'),('drawn','Fern'),('tiny','Ava'),('named-body','Ivy'),
+                ('claim1','Sam'),('claim2','Alex'),('narrow','Kim'),('missed','Pat'),
+                ('cat','Ash')""")
+            self.db.execute(
+                "INSERT INTO rejections SELECT id,'Jamie' FROM regions WHERE kind='person'"
+            )
+            self.db.execute(
+                "INSERT INTO subject_separations SELECT region_id,'apart',1 FROM rejections"
+            )
+            self.db.execute("INSERT INTO photo_themes VALUES('a','Easter',0)")
+            self.db.execute(
+                "INSERT INTO theme_scores SELECT 'a',id,.91 FROM themes WHERE name='Christmas'"
+            )
+        queries = [
+            "SELECT * FROM photos ORDER BY id",
+            "SELECT * FROM regions WHERE kind='cat'",
+            "SELECT * FROM photo_themes",
+            "SELECT * FROM theme_scores",
+        ]
+        before = [self.db.execute(sql).fetchall() for sql in queries]
+        self.analysis.people.side_effect = [faces, [body]]
+        worker_tables(self.db)
+        extend_regions(self.db, self.analysis)
 
-        def retry(image: Image.Image, people: list[Region], *, skip: set[int]) -> list[Region]:
-            i = self.analysis.recover_faces.call_count - 1
-            self.assertFalse(skip)
+        self.assertEqual([self.db.execute(sql).fetchall() for sql in queries], before)
+        self.assertCountEqual(
+            self.db.execute("SELECT photo_id,x,y,w,h,model FROM regions WHERE kind='person'"),
+            [("a", *r.box, r.model) for r in faces] + [("b", *body.box, body.model)],
+        )
+        self.assertEqual(
+            self.db.execute("""SELECT id,x,embedding,cluster_id FROM regions
+                WHERE id IN ('drawn','face','tiny') ORDER BY id""").fetchall(),
+            [
+                ("drawn", drawn.box[0], blob, "manual:split"),
+                ("face", face.box[0], blob, None),
+                ("tiny", tiny.box[0], None, None),
+            ],
+        )
+        self.assertEqual(
+            dict(self.db.execute("SELECT * FROM labels")),
+            {"cat": "Ash", "drawn": "Fern", "face": "Rose"},
+        )
+        # The small face is now background: its name goes, but its other reviews remain.
+        kept = ["drawn", "face", "tiny"]
+        self.assertCountEqual(
+            self.db.execute("SELECT * FROM rejections"), [(r, "Jamie") for r in kept]
+        )
+        self.assertCountEqual(
+            self.db.execute("SELECT * FROM subject_separations"), [(r, "apart", 1) for r in kept]
+        )
+
+    def test_interrupted_refresh_drops_disputed_name_and_withdraws_stale_guesses(self) -> None:
+        with self.db:
+            self.db.execute("UPDATE photos SET model='ready' WHERE id!='c'")
+            self.db.execute("""INSERT INTO regions(
+                id,photo_id,kind,x,y,w,h,model,manual_conflict,suggested_name) VALUES
+                ('disputed','a','person',.1,.1,.3,.4,'manual',1,NULL),
+                ('guess','b','person',.1,.1,.3,.4,'yunet23-sface21:v1',0,'Rose')""")
+            self.db.execute("INSERT INTO labels VALUES('disputed','Rose')")
+        face = Region("person", (0.1, 0.1, 0.3, 0.4), PERSON_MODEL, self.vector)
+        self.analysis.people.side_effect = [[face], InterruptedError, [face]]
+        self.analysis.confirms_drawing.return_value = False
+        worker_tables(self.db)
+        with self.assertRaises(InterruptedError):
+            extend_regions(self.db, self.analysis)
+        self.assertIsNone(self.db.execute("SELECT 1 FROM labels").fetchone())
+        self.assertEqual(
+            self.db.execute("SELECT suggested_name FROM regions WHERE id='guess'").fetchone(),
+            (None,),
+        )
+        worker_tables(self.db)
+        extend_regions(self.db, self.analysis)
+        self.assertEqual(self.analysis.people.call_count, 3)
+        self.assertEqual(
+            self.db.execute("SELECT photo_id,model FROM regions ORDER BY photo_id").fetchall(),
+            [("a", PERSON_MODEL), ("b", PERSON_MODEL)],
+        )
+
+    def test_people_refresh_retries_stale_inference_without_discarding_a_new_drawing(self) -> None:
+        with self.db:
+            self.db.execute("UPDATE photos SET model='ready' WHERE id='a'")
+            self.db.execute(
+                """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model)
+                   VALUES('old','a','person',.1,.1,.2,.2,?)""",
+                (FACE_ONLY_MODEL,),
+            )
+            self.db.execute("INSERT INTO subject_separations VALUES('old','apart',0)")
+        worker_tables(self.db)
+        face = Region("person", (0.12, 0.1, 0.2, 0.2), FACE_ONLY_MODEL)
+        edits = iter(
+            [
+                ("UPDATE photos SET source=? WHERE id='a'", (str(self.data / "b.jpg"),)),
+                ("UPDATE subject_separations SET side=1 WHERE region_id='old'", ()),
+                ("UPDATE regions SET x=.11 WHERE id='old'", ()),
+                (
+                    """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model)
+                       VALUES('new','a','person',.6,.2,.04,.04,'manual')""",
+                    (),
+                ),
+            ]
+        )
+
+        def detect(_image: Image.Image) -> list[Region]:
+            sql, params = next(edits)
             with self.writer:
-                self.writer.execute(edits[i], (ids[i],))
-            return [Region("person", (0.2, 0.1, 0.2, 0.3), PERSON_MODEL, self.vector)]
+                self.writer.execute(sql, params)
+            return [face]
 
-        self.analysis.recover_faces.side_effect = retry
-        changes = self.db.total_changes
-        recover_faces(self.db, self.analysis)
-        self.assertEqual(self.analysis.recover_faces.call_count, len(edits))
-        self.assertEqual(self.db.total_changes, changes)
+        query = "SELECT id,x FROM regions WHERE model!='manual'"
+        self.analysis.people.side_effect = detect
+        for edit, x in [("source", 0.1), ("decision", 0.1), ("geometry", 0.11), ("drawing", 0.11)]:
+            with self.subTest(edit=edit):
+                extend_regions(self.db, self.analysis)
+                self.assertEqual(self.db.execute(query).fetchall(), [("old", x)])
+
+        # The new drawing would become background and lose its name if promoted.
+        with self.writer:
+            self.writer.execute("INSERT INTO labels VALUES('new','Rose')")
+        self.analysis.people.side_effect = None
+        self.analysis.people.return_value = [
+            face,
+            Region("person", (0.6, 0.2, 0.04, 0.04), FACE_ONLY_MODEL),
+        ]
+        extend_regions(self.db, self.analysis)
+        extend_regions(self.db, self.analysis)
+        self.assertEqual(self.analysis.people.call_count, 5)
+        self.assertIn(("old", face.box[0]), self.db.execute(query).fetchall())
+        self.assertEqual(
+            self.db.execute("""SELECT model,x,name FROM regions JOIN labels ON id=region_id
+                               WHERE id='new'""").fetchone(),
+            ("manual", 0.6, "Rose"),
+        )
+        self.assertEqual(
+            self.db.execute("SELECT * FROM subject_separations").fetchall(), [("old", "apart", 1)]
+        )
 
     def test_theme_scores_do_not_return_for_photos_deleted_after_batch_read(self) -> None:
         worker_tables(self.db)
