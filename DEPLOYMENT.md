@@ -45,7 +45,7 @@ image: ghcr.io/goncalossilva/stillroom@sha256:<index-digest>
 - **Labels:** Older upgrades clear labels on [background people](worker/README.md#what-the-models-do).
 - **Cats:** The worker reruns the current cat detector once on photos with automatic cat boxes. Drawings and unchanged boxes keep their reviews. **Replaced or removed boxes lose their names and reviews.** Check **Subjects** after indexing. Excluded photos wait until included again.
 - **People:** [Back up](#back-up-and-restore) before upgrading. The worker [redetects people](docs/photo-analysis.md#what-the-boxes-mean) once on existing photos. **It removes body-only labels and any old face or drawn person box without a clear match.** Clear matches keep their names and reviews on the new boxes. If this refresh already ran, the worker checks once for missed faces at the new detection threshold. An unreviewed body box is removed when it contains the center of a detected foreground face. Existing face boxes, drawings and reviews stay in place. Excluded photos wait until included again.
-- **Faces inside cats:** The upgrade requeues automatic faces fully inside detected cats, even if an earlier check finished. The worker removes only unreviewed faces that both close-up checks identify as cats. No manual reindex is needed.
+- **Faces inside cats:** The upgrade rechecks automatic faces fully inside detected cats, even if an earlier check finished. Drawings, labels, rejected names and manual groups stay protected. A **Keep separate** decision alone doesn’t confirm a person. Removing such a face requires agreement at two resolutions. Separations between surviving appearances stay in place. No manual reindex is needed.
 
 ## Troubleshooting
 

@@ -728,7 +728,7 @@ class ConcurrentEditsTest(unittest.TestCase):
             ],
         )
 
-    def test_reviewed_and_drawn_faces_do_not_participate_in_cat_cleanup(self) -> None:
+    def test_cat_cleanup_keeps_identity_reviews_and_separations_between_people(self) -> None:
         worker_tables(self.db)
         with self.db:
             self.db.execute("DROP TABLE worker_cat_faces")
@@ -746,11 +746,30 @@ class ConcurrentEditsTest(unittest.TestCase):
             self.db.execute("INSERT INTO labels VALUES('worker:0','Sam')")
             self.db.execute("INSERT INTO rejections VALUES('worker:1','Sam')")
             self.db.execute("UPDATE regions SET cluster_id='manual:pin' WHERE id='worker:2'")
-            self.db.execute("INSERT INTO subject_separations VALUES('worker:3','apart',1)")
+            self.db.execute("""INSERT INTO subject_separations VALUES
+                ('worker:0','apart',0),('worker:1','apart',1),('worker:3','apart',1)""")
         worker_tables(self.db)
-        extend_regions(self.db, self.analysis)
-        self.analysis.cat_faces.assert_not_called()
-        self.assertEqual(self.db.execute("SELECT count(*) FROM regions").fetchone(), (8,))
+        analysis = Analyzer(Path("missing-models"))
+        clear = (np.array([[0.5, 0.5, 0.9, 0.9]]), np.array([0.94]), np.array([0.1]))
+        with (
+            patch.object(analysis, "_object_scores", return_value=clear),
+            patch.object(analysis, "cat_face_context", return_value=([], None)),
+        ):
+            extend_regions(self.db, analysis)
+            # Even clear evidence at a single resolution can't retire a separated face.
+            self.assertEqual(self.db.execute("SELECT count(*) FROM regions").fetchone(), (8,))
+            Image.new("RGB", (2400, 2000)).save(self.data / "a.jpg")
+            with self.db:
+                self.db.execute("INSERT INTO worker_cat_faces VALUES('a')")
+            extend_regions(self.db, analysis)
+        self.assertEqual(
+            self.db.execute("SELECT id FROM regions WHERE kind='person' ORDER BY id").fetchall(),
+            [("drawn",), ("worker:0",), ("worker:1",), ("worker:2",)],
+        )
+        self.assertEqual(
+            self.db.execute("SELECT * FROM subject_separations ORDER BY region_id").fetchall(),
+            [("worker:0", "apart", 0), ("worker:1", "apart", 1)],
+        )
 
     def test_pending_rescan_does_not_restore_a_cat_face_or_hide_a_body(self) -> None:
         worker_tables(self.db)

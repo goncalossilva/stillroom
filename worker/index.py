@@ -322,19 +322,23 @@ def extend_regions(db: sqlite3.Connection, analysis: Analyzer) -> None:
                         for s in saved
                         if s.id.startswith("worker:")
                         and s.region.model.startswith("yunet")
-                        and not s.reviewed
+                        and not s.identity_reviewed
                     ]
                     if faces and cats:
-                        old = analysis.cat_faces(image, [s.region for s in faces], cat_regions)
+                        separated = {i for i, s in enumerate(faces) if s.separations != "[]"}
+                        old = analysis.cat_faces(
+                            image, [s.region for s in faces], cat_regions, separated
+                        )
                         previous = {faces[i].id for i in old}
                         rejected = list(old.values())
                 remaining = [s for s in saved if s.id not in previous]
                 if rescan:
                     people, evidence = rescan_faces(analysis, image, remaining)
                 if people and cats:
-                    found = analysis.cat_faces(image, people, cat_regions)
+                    separated = {i for i, s in matches.items() if s.separations != "[]"}
+                    found = analysis.cat_faces(image, people, cat_regions, separated)
                     for i, item in matches.items():
-                        if item.reviewed or item.region.model == "manual":
+                        if item.identity_reviewed or item.region.model == "manual":
                             found.pop(i, None)
                     if found:
                         rejected.extend(found.values())
@@ -406,8 +410,13 @@ class SavedRegion(NamedTuple):
         return self.region.model == CAT_MODEL and self.id.startswith("worker:")
 
     @property
+    def identity_reviewed(self) -> bool:
+        # Keeping two appearances apart doesn't confirm that either is a person.
+        return bool(self.label or self.pin or self.rejections != "[]")
+
+    @property
     def reviewed(self) -> bool:
-        return bool(self.label or self.pin or self.rejections != "[]" or self.separations != "[]")
+        return self.identity_reviewed or self.separations != "[]"
 
 
 def saved_regions(db: sqlite3.Connection, pid: str) -> list[SavedRegion]:

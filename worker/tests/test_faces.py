@@ -45,7 +45,7 @@ class FaceRecoveryTest(unittest.TestCase):
                 [call.args[0].shape[:2] for call in score.call_args_list], [(80, 80), (100, 100)]
             )
 
-    def test_inconclusive_cat_face_needs_two_clear_retry_crops_and_no_person(self) -> None:
+    def test_large_cat_face_needs_agreement_on_the_center_and_no_person(self) -> None:
         analysis = Analyzer(Path("missing-models"))
         image = Image.new("RGB", (1600, 1200))
         cat = Region("cat", (0.1, 0.1, 0.8, 0.8), CAT_MODEL)
@@ -54,21 +54,24 @@ class FaceRecoveryTest(unittest.TestCase):
         clear = (center, np.array([0.94]), np.array([0.1]))
         weak = (center, np.array([0.72]), np.array([0.1]))
         person = (center, np.array([0.91]), np.array([0.4]))
-        scores = [clear, weak, clear, clear]
-        with patch.object(analysis, "_object_scores", side_effect=scores) as score:
-            self.assertEqual(analysis.cat_faces(image, [face], [cat]), {0: face.box})
-            tight, wide, small, expanded = (c.args[0].shape[0] for c in score.call_args_list)
-            self.assertTrue(small < expanded < tight < wide)
-        for views in (
-            [weak],  # The wider view alone could find the surrounding cat.
-            [person],
-            [clear, person],
-            [clear, weak, weak],
-            [clear, weak, clear, weak],
-            [clear, weak, clear, person],
-        ):
+        # A weak tight crop also needs both pixel-averaged source views to pass.
+        for source in ([clear, weak], [weak, clear, clear, clear]):
+            scores = [*source, clear, clear, clear]
+            with patch.object(analysis, "_object_scores", side_effect=scores) as score:
+                self.assertEqual(analysis.cat_faces(image, [face], [cat]), {0: face.box})
+                sizes = [c.args[0].shape[0] for c in score.call_args_list]
+                self.assertTrue(sizes[-3] < sizes[-2] < sizes[-1] < sizes[0] < sizes[1])
+            for i, original in enumerate(scores):
+                for veto in [person, weak] if original is clear else [person]:
+                    disputed = scores.copy()
+                    disputed[i] = veto
+                    with patch.object(analysis, "_object_scores", side_effect=disputed):
+                        self.assertFalse(analysis.cat_faces(image, [face], [cat]))
+        # A separation may be the only trace of a review. Neither a disputed
+        # source nor the surrounding cat alone can overrule it.
+        for views in ([clear, weak], [weak, clear], [clear, clear, weak, clear, clear]):
             with patch.object(analysis, "_object_scores", side_effect=views):
-                self.assertFalse(analysis.cat_faces(image, [face], [cat]))
+                self.assertFalse(analysis.cat_faces(image, [face], [cat], {0}))
         small_face = replace(face, box=(0.3, 0.3, 0.05, 0.08))
         with patch.object(analysis, "_object_scores", side_effect=[clear, weak]):
             self.assertFalse(analysis.cat_faces(image, [small_face], [cat]))

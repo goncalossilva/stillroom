@@ -289,7 +289,8 @@ fn cat_face_upgrade_reopens_enclosed_faces_once_without_dropping_pending_work() 
     migrate(data.path())?;
     let db = Connection::open(data.path().join("stillroom.sqlite3"))?;
     db.execute_batch(
-        "DELETE FROM migrations WHERE migration LIKE '%recheck_faces_inside_cats';
+        "UPDATE migrations SET migration='2026_12_17_000000_recheck_faces_inside_cats'
+             WHERE migration LIKE '%verify_enclosed_faces';
          CREATE TABLE worker_cat_faces(photo_id TEXT PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE);
          INSERT INTO photos(id,width,height,source,thumb,model,excluded)
          SELECT column1,100,100,'s','t','ready',column1='excluded'

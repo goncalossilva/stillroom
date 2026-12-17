@@ -20,7 +20,9 @@ On upgrade, Stillroom checks existing photos once with the same people detector 
 
 Stillroom also rechecks automatically detected cats once with the current detector. Drawings and unchanged cat boxes keep their names. If a box changes or disappears, its name doesn’t transfer. Review new cat boxes in **Subjects**.
 
-A cat’s face can look like a person to the face detector. If a detected face falls entirely inside a detected cat, Stillroom checks the face up close and with a little more context. For large close-ups, if the face looks like a cat but the wider view is unclear, Stillroom checks both views again on a smaller copy. It drops the person box only when both views strongly indicate a cat and no view shows convincing evidence of a person. The same check runs on existing photos at upgrade, skipping drawings and reviewed faces. A cat’s face can still guide framing without appearing as a person in **Subjects**.
+A cat’s face can look like a person to the face detector. If a detected face falls entirely inside a detected cat, Stillroom checks the face up close and with a little more context. When those views disagree on a large face, it checks a smaller copy too, including a closer look at the center. Evidence of a person in any view keeps the box. A cat’s face can still guide framing without appearing as a person in **Subjects**.
+
+The upgrade also checks existing detections. It skips drawings, named faces, rejected names and manually grouped faces. **Keep separate** tells Stillroom not to group two appearances, not whether either is a person. If that’s the only review, the face must look like a cat at both resolutions before Stillroom removes it. Separations between remaining appearances still apply.
 
 For people, Stillroom lines up the eyes, nose and mouth before comparing faces. If it can’t get a usable alignment, it retries the face crop at different sizes and every 45° around the full circle. For cats, it compares the visible body, not just the face. A close-up can make a good portrait without being useful for matching.
 

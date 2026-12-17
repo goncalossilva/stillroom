@@ -1,8 +1,9 @@
 use laravel::db::Transaction;
 
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
-    // The worker seeds this queue on first use. On later upgrades, requeue
-    // enclosed faces for the worker to check against pixels and reviews.
+    // The worker seeds this queue on first use. Revisit completed checks for
+    // large or separated faces without discarding pending work. Only the worker
+    // can check the source pixels and the latest review state.
     if tx
         .query("SELECT 1 FROM sqlite_schema WHERE name='worker_cat_faces'")
         .scalar::<i64>()

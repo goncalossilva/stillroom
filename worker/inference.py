@@ -2,7 +2,7 @@
 
 import math
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
 from itertools import combinations
@@ -380,7 +380,11 @@ class Analyzer:
         return people + cats
 
     def cat_faces(
-        self, image: Image.Image, people: Sequence[Region], cats: Sequence[Region]
+        self,
+        image: Image.Image,
+        people: Sequence[Region],
+        cats: Sequence[Region],
+        separated: Collection[int] = (),
     ) -> dict[int, Box]:
         """Identify cat faces among the final detections, including recovered alignments."""
         return {
@@ -388,7 +392,7 @@ class Analyzer:
             for i, face in enumerate(people)
             if face.model.startswith("yunet")
             and any(cat.model == CAT_MODEL and _contains(cat.box, face.box) for cat in cats)
-            and self._cat_face(image, face.box)
+            and self._cat_face(image, face.box, separated=i in separated)
         }
 
     def cat_face_context(
@@ -641,20 +645,46 @@ class Analyzer:
             if min(box[2:]) > 0:
                 yield box
 
-    def _cat_face(self, image: Image.Image, face: Box) -> bool:
+    def _cat_face(self, image: Image.Image, face: Box, *, separated: bool = False) -> bool:
+        source = self._cat_views(image, face)
+        if not any(source):
+            return False
+        if all(source) and not separated:
+            return True
+        if separated and not all(source):
+            return False  # Never overturn a separation on a disputed source crop.
+
+        extent = max(face[2] * image.width, face[3] * image.height)
+        if round(extent) < RF_DETR_EDGE or max(image.size) <= CAT_FACE_RETRY_EDGE:
+            return False
+        # A wider crop alone can see a cat around a genuine face. If the tight
+        # view was weak, both source crops must pass with pixel averaging too.
+        if not source[0] and self._cat_views(image, face, average=True) != (True, True):
+            return False
+        smaller = image.copy()
+        smaller.thumbnail((CAT_FACE_RETRY_EDGE, CAT_FACE_RETRY_EDGE), Image.Resampling.LANCZOS)
+        # Verify the center independently of the surrounding fur on close calls.
+        return self._cat_views(smaller, face, closer=True) == (True, True, True)
+
+    def _cat_views(
+        self, image: Image.Image, face: Box, *, average: bool = False, closer: bool = False
+    ) -> tuple[bool, ...]:
+        """Cat evidence from tight to wide. A person in any view vetoes the entire check."""
         width, height = image.size
         x, y, w, h = face
         cx, cy = (x + w / 2) * width, (y + h / 2) * height
         extent = max(w * width, h * height)
-        # A wider view alone can detect a cat next to a real face. Require two
-        # distinct views and strong local cat evidence without human support in either.
         tight, wide = round(extent), round(1.25 * extent)
-        if not 0 < tight < wide <= min(width, height):
-            return False
-        for side in (tight, wide):
+        sides = (round(extent / 1.25), tight, wide) if closer else (tight, wide)
+        if sides[0] <= 0 or wide > min(width, height) or len(set(sides)) != len(sides):
+            return ()
+        views = []
+        for side in sides:
             left = max(0, min(width - side, round(cx - side / 2)))
             top = max(0, min(height - side, round(cy - side / 2)))
             crop = image.crop((left, top, left + side, top + side))
+            if average:
+                crop = crop.resize((RF_DETR_EDGE, RF_DETR_EDGE), Image.Resampling.BOX)
             boxes, cats, people = self._object_scores(np.asarray(crop))
             # Only count detections covering at least half the central 30% square.
             # Follow the face center when the crop slides away from an image edge.
@@ -664,18 +694,9 @@ class Analyzer:
             hi = np.minimum(boxes[:, :2] + half, center + 0.15)
             local = np.prod(np.maximum(hi - lo, 0), axis=1) >= 0.5 * 0.30**2
             if not np.all(people[local] < CAT_FACE_PERSON_LIMIT):
-                return False
-            if not np.any(cats[local] >= CAT_FACE_SCORE):
-                # Never retry a weak tight crop: the wider view may just see
-                # the surrounding cat. For large faces with inconclusive
-                # context, check both crops once more on a filtered copy.
-                if side == tight or tight < RF_DETR_EDGE or max(image.size) <= CAT_FACE_RETRY_EDGE:
-                    return False
-                smaller = image.copy()
-                size = (CAT_FACE_RETRY_EDGE, CAT_FACE_RETRY_EDGE)
-                smaller.thumbnail(size, Image.Resampling.LANCZOS)
-                return self._cat_face(smaller, face)
-        return True
+                return ()
+            views.append(bool(np.any(cats[local] >= CAT_FACE_SCORE)))
+        return tuple(views)
 
     def _object_scores(self, rgb: MatLike) -> tuple[Vector, Vector, Vector]:
         tensor = _imagenet_input(cv2.resize(rgb, (RF_DETR_EDGE, RF_DETR_EDGE)))
