@@ -2,7 +2,7 @@
 
 Stillroom is an open source, self-hosted photo scheduler for [BLOOMIN8 Canvas](https://bloomin8.com/). Upload photos from your browser, identify subjects, set a schedule, and preview the next picture for each canvas.
 
-## Use cases
+![Current photos and next wake times for three frames in Stillroom](static/frames.webp)
 
 For a birthday, you can show only photos of that person. For a holiday, describe a theme in your own words, and see related pictures. Stillroom varies the people, scenes and years across frames.
 
