@@ -37,6 +37,8 @@ DETECTION_SCORE = 0.795
 FACE_NMS = 0.30
 SECOND_FACE_EDGE = 640
 CAT_SCORE = 0.412
+RF_DETR_EDGE = 384
+CAT_FACE_RETRY_EDGE = 512
 CAT_FACE_SCORE = 0.80
 CAT_FACE_PERSON_LIMIT = 0.25
 
@@ -661,15 +663,22 @@ class Analyzer:
             lo = np.maximum(boxes[:, :2] - half, center - 0.15)
             hi = np.minimum(boxes[:, :2] + half, center + 0.15)
             local = np.prod(np.maximum(hi - lo, 0), axis=1) >= 0.5 * 0.30**2
-            if not (
-                np.any(cats[local] >= CAT_FACE_SCORE)
-                and np.all(people[local] < CAT_FACE_PERSON_LIMIT)
-            ):
+            if not np.all(people[local] < CAT_FACE_PERSON_LIMIT):
                 return False
+            if not np.any(cats[local] >= CAT_FACE_SCORE):
+                # Never retry a weak tight crop: the wider view may just see
+                # the surrounding cat. For large faces with inconclusive
+                # context, check both crops once more on a filtered copy.
+                if side == tight or tight < RF_DETR_EDGE or max(image.size) <= CAT_FACE_RETRY_EDGE:
+                    return False
+                smaller = image.copy()
+                size = (CAT_FACE_RETRY_EDGE, CAT_FACE_RETRY_EDGE)
+                smaller.thumbnail(size, Image.Resampling.LANCZOS)
+                return self._cat_face(smaller, face)
         return True
 
     def _object_scores(self, rgb: MatLike) -> tuple[Vector, Vector, Vector]:
-        tensor = _imagenet_input(cv2.resize(rgb, (384, 384)))
+        tensor = _imagenet_input(cv2.resize(rgb, (RF_DETR_EDGE, RF_DETR_EDGE)))
         dets, labels = self.rfdetr.run(["dets", "labels"], {"input": tensor})
         # RF-DETR uses independent logits and original COCO IDs (cat = 17, person = 1).
         logits = _float_tensor(labels)[0][:, [17, 1]]

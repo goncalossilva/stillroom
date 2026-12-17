@@ -45,6 +45,34 @@ class FaceRecoveryTest(unittest.TestCase):
                 [call.args[0].shape[:2] for call in score.call_args_list], [(80, 80), (100, 100)]
             )
 
+    def test_inconclusive_cat_face_needs_two_clear_retry_crops_and_no_person(self) -> None:
+        analysis = Analyzer(Path("missing-models"))
+        image = Image.new("RGB", (1600, 1200))
+        cat = Region("cat", (0.1, 0.1, 0.8, 0.8), CAT_MODEL)
+        face = Region("person", (0.3, 0.3, 0.3, 0.4), FACE_ONLY_MODEL)
+        center = np.array([[0.5, 0.5, 0.9, 0.9]])
+        clear = (center, np.array([0.94]), np.array([0.1]))
+        weak = (center, np.array([0.72]), np.array([0.1]))
+        person = (center, np.array([0.91]), np.array([0.4]))
+        scores = [clear, weak, clear, clear]
+        with patch.object(analysis, "_object_scores", side_effect=scores) as score:
+            self.assertEqual(analysis.cat_faces(image, [face], [cat]), {0: face.box})
+            tight, wide, small, expanded = (c.args[0].shape[0] for c in score.call_args_list)
+            self.assertTrue(small < expanded < tight < wide)
+        for views in (
+            [weak],  # The wider view alone could find the surrounding cat.
+            [person],
+            [clear, person],
+            [clear, weak, weak],
+            [clear, weak, clear, weak],
+            [clear, weak, clear, person],
+        ):
+            with patch.object(analysis, "_object_scores", side_effect=views):
+                self.assertFalse(analysis.cat_faces(image, [face], [cat]))
+        small_face = replace(face, box=(0.3, 0.3, 0.05, 0.08))
+        with patch.object(analysis, "_object_scores", side_effect=[clear, weak]):
+            self.assertFalse(analysis.cat_faces(image, [small_face], [cat]))
+
     def test_only_automatic_enclosed_faces_are_checked(self) -> None:
         analysis = Analyzer(Path("missing-models"))
         image = Image.new("RGB", (320, 200))

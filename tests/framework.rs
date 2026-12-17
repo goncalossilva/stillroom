@@ -284,6 +284,41 @@ fn redundant_body_upgrade_keeps_reviews_and_invalidates_future_plans_once() -> T
 }
 
 #[test]
+fn cat_face_upgrade_reopens_enclosed_faces_once_without_dropping_pending_work() -> Test {
+    let data = tempfile::tempdir()?;
+    migrate(data.path())?;
+    let db = Connection::open(data.path().join("stillroom.sqlite3"))?;
+    db.execute_batch(
+        "DELETE FROM migrations WHERE migration LIKE '%recheck_faces_inside_cats';
+         CREATE TABLE worker_cat_faces(photo_id TEXT PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE);
+         INSERT INTO photos(id,width,height,source,thumb,model,excluded)
+         SELECT column1,100,100,'s','t','ready',column1='excluded'
+         FROM (VALUES ('complete'),('excluded'),('drawn'),('overlap'),('pending'));
+         INSERT INTO worker_cat_faces VALUES ('pending');
+         INSERT INTO regions(id,photo_id,kind,x,y,w,h,model)
+         SELECT 'worker:cat:'||id,id,'cat',.1,.1,.8,.8,'yolox22-pet-small-9dd4c91:v1' FROM photos;
+         INSERT INTO regions(id,photo_id,kind,x,y,w,h,model)
+         SELECT 'worker:face:'||id,id,'person',.4,.4,.2,.2,'yunet23:v4' FROM photos WHERE id!='pending';
+         UPDATE regions SET model='yunet23-sface21:v1' WHERE id='worker:face:complete';
+         UPDATE regions SET model='manual' WHERE id='worker:face:drawn';
+         UPDATE regions SET x=.75 WHERE id='worker:face:overlap';",
+    )?;
+    let queued = || {
+        db.query_row(
+            "SELECT group_concat(photo_id ORDER BY photo_id) FROM worker_cat_faces",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+    };
+    migrate(data.path())?;
+    assert_eq!(queued()?, "complete,excluded,pending");
+    db.execute("DELETE FROM worker_cat_faces WHERE photo_id='complete'", [])?;
+    migrate(data.path())?;
+    assert_eq!(queued()?, "excluded,pending");
+    Ok(())
+}
+
+#[test]
 fn lan_dashboard_works_without_a_session_and_shares_the_worker_catalog() -> Test {
     let temp = tempfile::tempdir()?;
     let data = temp.path();
