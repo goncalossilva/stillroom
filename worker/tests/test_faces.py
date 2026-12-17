@@ -72,9 +72,32 @@ class FaceRecoveryTest(unittest.TestCase):
         for views in ([clear, weak], [weak, clear], [clear, clear, weak, clear, clear]):
             with patch.object(analysis, "_object_scores", side_effect=views):
                 self.assertFalse(analysis.cat_faces(image, [face], [cat], {0}))
+        for head in (None, (0.12, 0.18, 0.25, 0.3)):
+            with (
+                patch.object(analysis, "_object_scores", return_value=clear),
+                patch("worker.inference.CatHeadFinder.detect", return_value=head),
+            ):
+                self.assertFalse(analysis.cat_faces(image, [face], [cat], {0}))
         small_face = replace(face, box=(0.3, 0.3, 0.05, 0.08))
         with patch.object(analysis, "_object_scores", side_effect=[clear, weak]):
             self.assertFalse(analysis.cat_faces(image, [small_face], [cat]))
+
+    def test_weak_tight_crop_rechecks_detail_lost_to_point_sampling(self) -> None:
+        analysis = Analyzer(Path("missing-models"))
+        # Every third column is white. At 3:1 reduction, sampling the middle
+        # column loses the stripes entirely. Averaging keeps their brightness.
+        pixels = np.zeros((1536, 1536, 3), dtype=np.uint8)
+        pixels[:, ::3] = 255
+        image = Image.fromarray(pixels)
+        face = Region("person", (0.125, 0.125, 0.75, 0.75), FACE_ONLY_MODEL)
+        cat = Region("cat", (0.0, 0.0, 1.0, 1.0), CAT_MODEL)
+        center = np.array([[0.5, 0.5, 0.9, 0.9]])
+        clear = (center, np.array([0.94]), np.array([0.1]))
+        weak = (center, np.array([0.72]), np.array([0.1]))
+        with patch.object(analysis, "_object_scores", side_effect=[weak] + [clear] * 6) as score:
+            self.assertEqual(analysis.cat_faces(image, [face], [cat]), {0: face.box})
+            averaged = score.call_args_list[2].args[0]
+            self.assertTrue(np.all(averaged == 85))
 
     def test_only_automatic_enclosed_faces_are_checked(self) -> None:
         analysis = Analyzer(Path("missing-models"))

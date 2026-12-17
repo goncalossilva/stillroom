@@ -754,6 +754,7 @@ class ConcurrentEditsTest(unittest.TestCase):
         with (
             patch.object(analysis, "_object_scores", return_value=clear),
             patch.object(analysis, "cat_face_context", return_value=([], None)),
+            patch("worker.inference.CatHeadFinder.detect", return_value=(0.4, 0.4, 0.2, 0.2)),
         ):
             extend_regions(self.db, analysis)
             # Even clear evidence at a single resolution can't retire a separated face.

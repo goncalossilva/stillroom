@@ -28,7 +28,7 @@ On upgrade, the worker redetects people once on previously analyzed photos, with
 
 If the people refresh already ran, the worker instead checks both upright scales and both quarter turns once at the new detection threshold. It adds missed faces and retries missing alignments, including uncontested drawings. The migration and rescan remove unreviewed foreground body boxes that contain the center of a detected foreground face. Existing face boxes, drawings, vectors, names and reviews stay in place.
 
-A migration requeues previously checked photos with automatic faces fully inside automatic cats. The worker skips drawings and faces with confirmations, rejected names or manual groups. If the only review is a separation, **both** original crops and **all three** smaller views must pass. Retiring a false detection removes only its own separation memberships. The worker does not redetect cats or change their recognition crops.
+A migration requeues previously checked photos with automatic faces fully inside automatic cats. The worker skips drawings and faces with confirmations, rejected names or manual groups. If the only review is a separation, **both** original crops and **all three** smaller views must pass. The two cat-face cascades must also independently locate the same head (IoU ≥ 0.50) inside a single enclosing cat. This check never reads saved framing hints or uses a fallback. Retiring a false detection removes only its own separation memberships. The worker does not redetect cats or change their recognition crops.
 
 Each photo and its progress commit together. Excluded photos wait until included again. Drawings added after the upgrade starts aren’t subject to cleanup. Neither people pass reanalyzes themes or dates.
 

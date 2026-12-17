@@ -387,13 +387,17 @@ class Analyzer:
         separated: Collection[int] = (),
     ) -> dict[int, Box]:
         """Identify cat faces among the final detections, including recovered alignments."""
-        return {
-            i: face.box
-            for i, face in enumerate(people)
-            if face.model.startswith("yunet")
-            and any(cat.model == CAT_MODEL and _contains(cat.box, face.box) for cat in cats)
-            and self._cat_face(image, face.box, separated=i in separated)
-        }
+        rejected = {}
+        for i, face in enumerate(people):
+            if not face.model.startswith("yunet"):
+                continue
+            bodies = [c.box for c in cats if c.model == CAT_MODEL and _contains(c.box, face.box)]
+            if not bodies or (i in separated and len(bodies) != 1):
+                continue
+            confirm_in = bodies[0] if i in separated else None
+            if self._cat_face(image, face.box, confirm_in=confirm_in):
+                rejected[i] = face.box
+        return rejected
 
     def cat_face_context(
         self,
@@ -645,13 +649,13 @@ class Analyzer:
             if min(box[2:]) > 0:
                 yield box
 
-    def _cat_face(self, image: Image.Image, face: Box, *, separated: bool = False) -> bool:
+    def _cat_face(self, image: Image.Image, face: Box, *, confirm_in: Box | None = None) -> bool:
         source = self._cat_views(image, face)
         if not any(source):
             return False
-        if all(source) and not separated:
+        if all(source) and confirm_in is None:
             return True
-        if separated and not all(source):
+        if confirm_in is not None and not all(source):
             return False  # Never overturn a separation on a disputed source crop.
 
         extent = max(face[2] * image.width, face[3] * image.height)
@@ -663,8 +667,14 @@ class Analyzer:
             return False
         smaller = image.copy()
         smaller.thumbnail((CAT_FACE_RETRY_EDGE, CAT_FACE_RETRY_EDGE), Image.Resampling.LANCZOS)
-        # Verify the center independently of the surrounding fur on close calls.
-        return self._cat_views(smaller, face, closer=True) == (True, True, True)
+        if self._cat_views(smaller, face, closer=True) != (True, True, True):
+            return False
+        if confirm_in is None:
+            return True
+        # Crop scores can describe the surrounding cat. Before retiring a
+        # separated face, independently locate the head in the whole cat.
+        head = CatHeadFinder().detect(smaller, confirm_in)
+        return head is not None and box_iou(head, face) >= 0.5
 
     def _cat_views(
         self, image: Image.Image, face: Box, *, average: bool = False, closer: bool = False

@@ -1,4 +1,4 @@
-"""Conservative cat face hints for cover crops, not subject recognition."""
+"""Cat face localization and cover-crop hints, independent of subject recognition."""
 
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
@@ -35,6 +35,10 @@ class _Scan:
 
 
 class CatHeadFinder:
+    def detect(self, image: Image.Image, body: Box) -> Box | None:
+        """Require a fresh cascade match, never a saved hint or framing fallback."""
+        return self._scan(np.asarray(image), body, recover=False).head
+
     def locate(
         self,
         image: Image.Image,
