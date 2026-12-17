@@ -1,10 +1,13 @@
 use std::collections::HashSet;
 
-use rusqlite::{Connection, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{ID_LIMIT, NAME_LIMIT, reject_name, rows, save_label, text, thumbnail_badges_sql};
+use super::{
+    ID_LIMIT, NAME_LIMIT, invalidate_library, reject_name, rows, save_label, text,
+    thumbnail_badges_sql,
+};
 use crate::{engine::StoreResult, selection::THEME_FLOOR};
 
 mod matches;
@@ -32,7 +35,9 @@ pub fn list(c: &Connection) -> Result<Value, String> {
                count(*) FILTER (WHERE suggestion IS NULL) AS appearances, count(suggestion),
                count(DISTINCT photo_id) FILTER (WHERE label IS NOT NULL AND recognizable AND NOT excluded),
                max(CASE WHEN suggestion IS NULL THEN recognizable + w*h ELSE -1 END) AS quality,
-               {MATCH_PAIR}, captured_at, body_only
+               {MATCH_PAIR}, captured_at, body_only,
+               coalesce((SELECT preference FROM subject_preferences p
+                         WHERE p.kind=members.kind AND p.name=members.label),'normal') AS preference
         FROM members LEFT JOIN subject_matches ON region_id=id
         GROUP BY subject HAVING count(*) > count(suggestion)
         ORDER BY label IS NULL, appearances DESC, label COLLATE NOCASE, quality DESC, subject");
@@ -42,7 +47,7 @@ pub fn list(c: &Connection) -> Result<Value, String> {
             "kind": row.get::<_, String>(9)?, "name": row.get::<_, Option<String>>(10)?,
             "photos": row.get::<_, i64>(11)?, "count": row.get::<_, i64>(12)?,
             "suggestions": row.get::<_, i64>(13)?, "examples": row.get::<_, i64>(14)?,
-            "match": row.get::<_, Option<i64>>(16)?
+            "match": row.get::<_, Option<i64>>(16)?, "preference": row.get::<_, String>("preference")?
         }))
     })
     .map(Value::Array)
@@ -108,15 +113,17 @@ fn appearance(row: &Row<'_>) -> rusqlite::Result<Value> {
     }))
 }
 
-pub fn edit(c: &Connection, input: &Value) -> StoreResult<()> {
+/// Returns whether the edit needs a worker pass. The caller supplies the transaction.
+pub fn edit(c: &Connection, input: &Value) -> StoreResult<bool> {
     let op = text(input, "op", 16)?;
     match op {
-        "assign" => return naming::edit(c, input),
-        "review" => return review::edit(c, input),
+        "assign" => return naming::edit(c, input).map(|()| true),
+        "review" => return review::edit(c, input).map(|()| true),
+        "edit" => return edit_named(c, input),
         _ => {}
     }
     let key = text(input, "key", ID_LIMIT)?;
-    let group = Group::load(c, key)?;
+    let group = Group::load(c, key, None)?;
     let ids = selection(input, "ids")?;
     match op {
         "confirm" | "reject" => {
@@ -152,19 +159,16 @@ pub fn edit(c: &Connection, input: &Value) -> StoreResult<()> {
             }
             if op == "name" {
                 let name = text(input, "name", NAME_LIMIT)?;
-                if !group
-                    .name
-                    .as_ref()
-                    .is_some_and(|n| n.eq_ignore_ascii_case(name))
-                    && super::exists(c, "SELECT EXISTS(SELECT 1 FROM labels WHERE name=?)", name)?
-                {
-                    return Err("That name is already in use. Merge the subjects instead.".into());
-                }
+                group.validate_name(c, name)?;
+                let preference = group.preference(c)?;
                 group.name_as(c, name)?;
+                if preference != "normal" {
+                    group.save_preference(c, name, &preference)?;
+                }
                 invalidate_matches(c, &group.members)?;
             } else {
                 let target_key = text(input, "target", ID_LIMIT)?;
-                let target = Group::load(c, target_key)?;
+                let target = Group::load(c, target_key, None)?;
                 if group.kind != target.kind
                     || ids == target.members
                     || target.members != selection(input, "target_ids")?
@@ -184,7 +188,38 @@ pub fn edit(c: &Connection, input: &Value) -> StoreResult<()> {
         }
         _ => return Err("Unknown subject operation".into()),
     }
-    Ok(())
+    Ok(true)
+}
+
+fn edit_named(c: &Connection, input: &Value) -> StoreResult<bool> {
+    let key = text(input, "key", ID_LIMIT)?;
+    let previous_name = text(input, "previous_name", NAME_LIMIT)?;
+    if input["key"].as_str() != Some(key) || input["previous_name"].as_str() != Some(previous_name)
+    {
+        return Err(CHANGED.into());
+    }
+    let name = text(input, "name", NAME_LIMIT)?;
+    let preference = preference_input(input, "preference")?;
+    let previous = preference_input(input, "previous_preference")?;
+    let group = Group::load(c, key, Some(previous_name))?;
+    let ids = selection(input, "ids")?;
+    if ids != group.members
+        || input["ids"].as_array().map(Vec::len) != Some(ids.len())
+        || group.preference(c)? != previous
+    {
+        return Err(CHANGED.into());
+    }
+    let renamed = previous_name != name;
+    if renamed {
+        group.validate_name(c, name)?;
+        group.name_as(c, name)?;
+        invalidate_matches(c, &group.members)?;
+    }
+    if renamed || preference != previous {
+        group.save_preference(c, name, preference)?;
+        invalidate_library(c)?;
+    }
+    Ok(renamed)
 }
 
 struct Group {
@@ -195,10 +230,12 @@ struct Group {
 }
 
 impl Group {
-    fn load(c: &Connection, key: &str) -> StoreResult<Self> {
+    fn load(c: &Connection, key: &str, previous_name: Option<&str>) -> StoreResult<Self> {
         let sql = format!("{MEMBERS} SELECT id,kind,label,suggestion FROM members WHERE subject=?");
         let mut stmt = c.prepare(&sql)?;
         let mut rows = stmt.query([key])?;
+        // The cover and other confirmed members can spell the same name differently.
+        let mut name_matches = previous_name.is_none();
         let mut group = Self {
             name: None,
             kind: String::new(),
@@ -212,12 +249,51 @@ impl Group {
                 group.kind = row.get(1)?;
                 group.name = row.get(2)?;
                 group.members.insert(row.get(0)?);
+                name_matches |= group.name.as_deref() == previous_name;
             }
         }
-        if group.members.is_empty() {
+        if group.members.is_empty() || !name_matches {
             return Err(CHANGED.into());
         }
         Ok(group)
+    }
+
+    fn validate_name(&self, c: &Connection, name: &str) -> StoreResult<()> {
+        if !self
+            .name
+            .as_ref()
+            .is_some_and(|n| n.eq_ignore_ascii_case(name))
+            && super::exists(c, "SELECT EXISTS(SELECT 1 FROM labels WHERE name=?)", name)?
+        {
+            return Err("That name is already in use. Merge the subjects instead.".into());
+        }
+        Ok(())
+    }
+
+    fn preference(&self, c: &Connection) -> StoreResult<String> {
+        Ok(c.query_row(
+            "SELECT preference FROM subject_preferences WHERE kind=? AND name=?",
+            params![self.kind, self.name],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+        .unwrap_or_else(|| "normal".into()))
+    }
+
+    fn save_preference(&self, c: &Connection, name: &str, preference: &str) -> StoreResult<()> {
+        if preference == "normal" {
+            c.execute(
+                "DELETE FROM subject_preferences WHERE kind=? AND name=?",
+                params![self.kind, name],
+            )?;
+        } else {
+            c.execute(
+                "INSERT INTO subject_preferences (kind,name,preference) VALUES (?1,?2,?3)
+                 ON CONFLICT (kind,name) DO UPDATE SET name=excluded.name,preference=excluded.preference",
+                params![self.kind, name, preference],
+            )?;
+        }
+        Ok(())
     }
 
     fn name_as(&self, c: &Connection, name: &str) -> StoreResult<()> {
@@ -254,6 +330,13 @@ impl Group {
                    UNION SELECT ?1 WHERE ?1<>?2 COLLATE NOCASE AND EXISTS(SELECT 1 FROM labels WHERE name=?1)))
                    WHERE EXISTS(SELECT 1 FROM json_each(rules.names) WHERE value=?1 COLLATE NOCASE)", [old,name])?;
         Ok(())
+    }
+}
+
+fn preference_input<'a>(input: &'a Value, key: &str) -> StoreResult<&'a str> {
+    match input[key].as_str() {
+        Some(value @ ("normal" | "more_often" | "favorite")) => Ok(value),
+        _ => Err(format!("{key} must be normal, more_often or favorite").into()),
     }
 }
 

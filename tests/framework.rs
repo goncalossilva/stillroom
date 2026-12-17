@@ -52,6 +52,10 @@ fn catalog_upgrade_preserves_photos_and_reviews_without_mount_state() -> Test {
     // Reproduce a populated pre-upgrade catalog with an old plan, not just an empty schema.
     db.execute_batch("
         DELETE FROM migrations WHERE migration LIKE '2026_%';
+        DROP TRIGGER forget_unlabeled_subject;
+        DROP TRIGGER forget_relabeled_subject;
+        DROP INDEX labels_by_name;
+        DROP TABLE subject_preferences;
         DROP VIEW classified_regions;
         DROP TRIGGER invalidate_crop;
         DROP TRIGGER invalidate_suggestion;
@@ -118,6 +122,12 @@ fn catalog_upgrade_preserves_photos_and_reviews_without_mount_state() -> Test {
         [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )?;
     assert_eq!(annotation, (true, "Ana".into(), "CAFE".into(), false));
+    assert!(db.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM subject_preferences)
+            AND (SELECT count(*) FROM sqlite_schema WHERE name IN ('forget_unlabeled_subject','forget_relabeled_subject'))=2",
+        [],
+        |r| r.get::<_, bool>(0),
+    )?);
     assert!(db.query_row(
         "SELECT model='manual' AND manual_model IS NULL AND NOT manual_conflict AND embedding IS NULL AND NOT background
              AND x=.1 AND y=.2 AND w=.3 AND h=.4 AND name='Mittens'

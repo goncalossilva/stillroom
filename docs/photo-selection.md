@@ -16,7 +16,9 @@ If nothing qualifies, the frame keeps its picture. Stillroom doesn’t relax the
 
 Someone in 100 photos has more chances to appear in a different scene, year or combination of people than someone in five. Stillroom doesn’t give them 20 times the weight, nor does it reserve turns for the person with fewer photos. It scores each photo on its own merits.
 
-For example, after a close-up of someone, another portrait of them is less attractive than a portrait of someone new, all else equal. Adding a small companion to the second portrait won’t cancel out the repeated lead. A group shot where the same person is barely visible gets a smaller penalty.
+In **Subjects → Edit → Show on frames**, **More often** and **Favorite** give photos of that person or cat an advantage over **Normal**. A close-up gets more of a boost than a tiny face in a crowd. Someone cropped out of the picture adds nothing. Several preferred subjects can contribute, up to a shared limit. These choices don’t guarantee a particular frequency or override the Calendar.
+
+After a close-up of someone, another portrait of them is less attractive than a portrait of someone new, all else equal. Adding a small companion to the second portrait won’t cancel out the repeated lead. A group shot where the same person is barely visible gets a smaller penalty.
 
 Three distinctions matter:
 
@@ -55,13 +57,13 @@ These are comparison weights, not probabilities. If a person appears in several 
 
 There’s a separate, longer memory for individual photos. With **N** available, non-excluded photos, Stillroom discourages reusing any photo in the last **N** qualifying offers **across the whole household**. With 600 photos and three daily frames, that’s about 200 days. It doesn’t track everyone in those photos for 200 days.
 
-The window counts offers, not distinct photos. A photo offered twice gets twice the household penalty of one offered once. Further offers still take up slots, but the penalty stops growing. That way, if a long-running special date allows only two photos, Stillroom can still favor the one you didn’t just see.
+The window counts offers, not distinct photos. A photo offered twice gets twice the base household penalty of one offered once. Further offers still take up slots, but the penalty stops growing. That way, if a long-running special date allows only two photos, Stillroom can still favor the one you didn’t just see.
 
-This is a preference, not a guarantee that every photo appears before any repeats. A special date doesn’t shrink the household window to its shortlist.
+Once half a rotation has passed since the photo’s last offer, Stillroom gradually reduces this penalty if a preferred subject is visible. The separate penalties for recent repeats and near-duplicates stay in full effect. There’s no guarantee that every photo appears before any repeats. A special date doesn’t shrink the household window to its shortlist.
 
 ## How a preview becomes an offer
 
-Stillroom keeps one next pick per frame. Opening Preview repeatedly doesn’t shuffle the photos. Changes to names, suggestions, photo dates, availability, theme matches, Calendar rules or crops can invalidate saved picks. Rotating one frame can change another frame’s pick because the two crops may now show the same person. Reviewing unnamed pairs doesn’t change picks. If a frame wakes late on a different local day, the new day’s rules apply.
+Stillroom keeps one next pick per frame. Opening Preview repeatedly doesn’t shuffle the photos. Changes to names, display preferences, suggestions, photo dates, availability, theme matches, Calendar rules or crops can invalidate saved picks. Rotating one frame can change another frame’s pick because the two crops may now show the same person. Reviewing unnamed pairs doesn’t change picks. If a frame wakes late on a different local day, the new day’s rules apply.
 
 Stillroom considers saved picks first, then fills missing ones in wake order. Each choice influences the next; it doesn’t try every possible combination. A pull consumes only that frame’s pick. The photo and crop are fixed for that offer, although excluding or deleting the photo can prevent a later download. A frame’s acknowledgement is its report of success, not an independent reading of the screen.
 
@@ -75,7 +77,10 @@ Stillroom considers saved picks first, then fills missing ones in wake order. Ea
 | Named variety | `0.4 × strongest novelty − 0.7 × strongest repetition`, weighted by prominence in the candidate crop. |
 | Scene and year | Reward distance from reference photos. Coefficients are 0.45 and 0.35, or 0.75 and 0.60 for rules with names. Missing dates or incompatible scene vectors aren’t evidence of variety. |
 | Calendar proximity | For rules with names, up to 0.25 for capture month/day near the start of the occasion, falling to zero at 31 days. |
-| Repeat penalty | Subtract the **largest** of `6 × exact-repeat weight`, `3 × near-duplicate weight` (scene cosine ≥ 0.92), or `min(2, household offers of this photo)` in the rotation window. |
+| Subject preference | Add `bonus = 0.9 × min(1, sum of visible preferences)`. Each distinct subject contributes `strength × √(a / max(m, 0.0625))` using their largest visible area `a` and the largest subject area `m`. Strengths are 0, 0.4 and 0.8. |
+| Repeat penalty | Subtract the **largest** of `6 × exact-repeat weight`, `3 × near-duplicate weight` (scene cosine ≥ 0.92), or the household penalty below. |
+
+The household penalty is `min(2, offers of this photo in the rotation) × (1 − bonus × clamp(2 × age − 1, 0, 1))`. Age is the position of its most recent qualifying household offer (newest = 1) divided by **N**.
 
 `References::new` uses `1 / (1 + (i / 3)²)` for this frame’s offers, with `i = 0` for the newest. Other frames’ latest offers, every frame’s latest confirmation and cached plans have weight 0.9. New plans have weight 1.0. Overlapping references keep the maximum. These weights affect names, scenes, years and recent repeats, not Calendar eligibility or the household window.
 

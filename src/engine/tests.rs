@@ -36,6 +36,107 @@ fn import(db: &Path, id: &str) -> Test {
 }
 
 #[test]
+fn subject_preference_edits_invalidate_plans_without_touching_reviews_or_offers() -> Test {
+    let dir = tempdir()?;
+    let db = dir.path().join("db");
+    init(&db)?;
+    register(&db, "hall", "2026-06-24T05:00:00Z")?;
+    let c = connect(&db)?;
+    c.execute_batch(
+        "INSERT INTO photos(id,width,height,thumb,source,captured_at)
+         VALUES ('a',100,100,'','','2026-01-01'),('b',100,100,'','','2026-01-02'),('c',100,100,'','',NULL);
+         INSERT INTO regions(id,photo_id,kind,x,y,w,h,embedding,suggested_name)
+         SELECT id,id,'person',0,0,.2,.3,x'01',CASE WHEN id='c' THEN 'Rosa' END FROM photos;
+         INSERT INTO labels VALUES ('a','Rosa'),('b','ROSA');
+         INSERT INTO subject_matches VALUES ('b',1,1),('c',1,1);
+         INSERT INTO rejections VALUES ('a','Rejected');
+         INSERT INTO subject_separations VALUES ('a','apart',0),('b','apart',1);
+         INSERT INTO plans(frame_id,slot,photo_id,reason) VALUES ('hall','next','b','plan');
+         INSERT INTO deliveries(frame_id,slot,pull_id,photo_id,offered_at,next_wake,expires_at,reason,width,height,orientation)
+         VALUES ('hall','now','offered','a','now','next','later','offer',36,24,'landscape');",
+    )?;
+    let state = || {
+        c.query_row(
+            "SELECT library_revision,(SELECT count(*) FROM plans) FROM config",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        )
+    };
+    let review = || {
+        c.query_row(
+            "SELECT json_array(
+                (SELECT json_group_object(region_id,name) FROM labels),
+                (SELECT json_group_object(id,suggested_name) FROM regions),
+                (SELECT json_group_object(region_id,name) FROM rejections),
+                (SELECT json_group_object(region_id,side) FROM subject_separations),
+                (SELECT json_group_object(region_id,pair) FROM subject_matches),
+                (SELECT json_group_object(pull_id,json_array(photo_id,confirmed,next_wake)) FROM deliveries))",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+    };
+    let before = review()?;
+    let group = &subjects::list(&c)?[0];
+    let edit = json!({"op":"edit","key":group["key"],"ids":["a","b"],"name":group["name"],
+        "previous_name":group["name"],"previous_preference":"normal","preference":"favorite"});
+    let (revision, plans) = state()?;
+    assert_eq!(plans, 1);
+    for (field, invalid) in [
+        ("ids", json!(["a"])),
+        ("ids", json!(["a", "b", "b"])),
+        ("ids", json!(["a", "b", "c"])),
+        ("previous_name", json!("RoSa")),
+        ("previous_preference", json!("more_often")),
+        ("previous_preference", Value::Null),
+        ("preference", json!("often")),
+        ("name", json!(" ")),
+    ] {
+        let mut stale = edit.clone();
+        stale[field] = invalid;
+        assert!(edit_subject(&db, &stale).is_err(), "accepted {stale}");
+    }
+    assert_eq!(state()?, (revision, 1));
+    assert_eq!(review()?, before);
+    assert!(!edit_subject(&db, &edit)?);
+    assert_eq!(state()?, (revision + 1, 0));
+    assert_eq!(review()?, before);
+    assert_eq!(subjects::list(&c)?[0]["preference"], "favorite");
+    assert_eq!(edit_subject(&db, &edit), Err(subjects::CHANGED.into()));
+
+    let mut rename = edit;
+    rename["previous_preference"] = json!("favorite");
+    rename["preference"] = json!("more_often");
+    rename["name"] = json!("Rosie");
+    assert!(edit_subject(&db, &rename)?);
+    let group = &subjects::list(&c)?[0];
+    assert_eq!(group["name"], "Rosie");
+    assert_eq!(group["preference"], "more_often");
+    assert_eq!(edit_subject(&db, &rename), Err(subjects::CHANGED.into()));
+
+    rename["key"] = group["key"].clone();
+    rename["previous_name"] = json!("Rosie");
+    rename["name"] = json!("ROSIE");
+    rename["previous_preference"] = json!("more_often");
+    assert!(edit_subject(&db, &rename)?);
+    let group = &subjects::list(&c)?[0];
+    assert_eq!(group["name"], "ROSIE");
+    assert_eq!(group["key"], rename["key"]);
+    assert_eq!(group["preference"], "more_often");
+
+    rename["preference"] = json!("normal");
+    assert_eq!(edit_subject(&db, &rename), Err(subjects::CHANGED.into()));
+    rename["previous_name"] = json!("ROSIE");
+    assert!(!edit_subject(&db, &rename)?);
+    assert_eq!(subjects::list(&c)?[0]["preference"], "normal");
+    assert_eq!(
+        c.query_row("SELECT count(*) FROM subject_preferences", [], |r| r
+            .get::<_, i64>(0))?,
+        0
+    );
+    Ok(())
+}
+
+#[test]
 fn subject_review_batch_saves_independent_decisions_or_changes_nothing() -> Test {
     let dir = tempdir()?;
     let db = dir.path().join("db");

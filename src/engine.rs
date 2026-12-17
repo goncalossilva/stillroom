@@ -80,6 +80,14 @@ pub(crate) fn init_catalog(c: &mut Connection) -> rusqlite::Result<()> {
     tx.commit()
 }
 
+pub(crate) fn init_subject_preferences(path: &Path) -> Result<()> {
+    transact(path, |tx| {
+        tx.execute_batch(catalog::SUBJECT_PREFERENCES_SCHEMA)?;
+        Ok(())
+    })
+    .map_err(message)
+}
+
 pub fn action(path: &Path, origin: &str, input: &Value) -> Result<Value> {
     match input["op"].as_str() {
         Some("discover") => return device::discover(),
@@ -96,8 +104,7 @@ pub fn action(path: &Path, origin: &str, input: &Value) -> Result<Value> {
     .map_err(message)
 }
 
-pub fn edit_subject(path: &Path, input: &Value) -> Result<()> {
-    // Label and suggestion triggers invalidate plans. Unnamed pairs alone don't affect picks.
+pub fn edit_subject(path: &Path, input: &Value) -> Result<bool> {
     transact(path, |tx| catalog::subjects::edit(tx, input)).map_err(message)
 }
 

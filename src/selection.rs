@@ -604,9 +604,8 @@ impl<'a> References<'a> {
         let quality = 0.55 * matched.subject_prominence
             + 0.35 * matched.theme.map_or(0.0, |(_, score)| score);
         let exact_repeat = self.photos.get(id).copied().unwrap_or_default();
-        // A long special date can fill the window with just a couple of photos.
-        // Keep their counts below the cost of repeating a current photo or near-duplicate.
-        let rotation = f64::from(photo.offers_this_rotation.min(2));
+        let bonus = matched.visible.preference_bonus;
+        let rotation = photo.rotation_penalty(bonus);
         let (mut duplicate, mut scene, mut year) = (0.0_f64, 0.0_f64, 0.0_f64);
         let (mut scene_exposure, mut year_exposure) = (0.0_f64, 0.0_f64);
         for (&other_id, &weight) in &self.photos {
@@ -643,6 +642,7 @@ impl<'a> References<'a> {
                 + scene_variety
                 + year_variety
                 + 0.25 * proximity
+                + bonus
                 - (6.0 * exact_repeat).max(3.0 * duplicate).max(rotation),
             scene_variety,
             year_variety,
@@ -697,6 +697,7 @@ struct Photo {
     vector: Vec<f32>,
     model: String,
     offers_this_rotation: u32,
+    rotation_age: f64,
 }
 
 #[derive(Default)]
@@ -709,9 +710,17 @@ struct Region {
     subject: CropSubject,
     name: Option<String>,
     is_cat: bool,
+    preference: f64,
 }
 
 impl Photo {
+    fn rotation_penalty(&self, bonus: f64) -> f64 {
+        // Only ease the household penalty in the second half of a rotation.
+        // Recent exact and near-duplicate penalties still apply in full.
+        let relaxation = (2.0 * self.rotation_age - 1.0).clamp(0.0, 1.0);
+        f64::from(self.offers_this_rotation.min(2)) * (1.0 - bonus * relaxation)
+    }
+
     fn visible_subjects(&self, panel: &Panel) -> VisibleSubjects<'_> {
         let mut visible = VisibleSubjects::default();
         if self.regions.is_empty() {
@@ -730,6 +739,7 @@ impl Photo {
             w: 1.0,
             h: 1.0,
         });
+        let mut preferred = BTreeMap::new();
         for region in &self.regions {
             let CropRect { x, y, w, h } = region.subject.rect;
             if ![x, y, w, h].into_iter().all(f64::is_finite) {
@@ -749,6 +759,13 @@ impl Photo {
             if area > 0.0 {
                 if let Some(name) = region.name.as_deref() {
                     add_weight(&mut visible.names, name, area);
+                    if region.preference > 0.0 {
+                        // Count each subject once, even in a collage or a reflection.
+                        let (_, largest) = preferred
+                            .entry((name, region.is_cat))
+                            .or_insert((region.preference, area));
+                        *largest = largest.max(area);
+                    }
                 }
                 if area > visible.main_subject {
                     visible.main_subject = area;
@@ -756,6 +773,13 @@ impl Photo {
                 }
             }
         }
+        // A tiny face shouldn't get full credit just because it's the only one.
+        let scale = visible.main_subject.max(0.0625);
+        let preference: f64 = preferred
+            .values()
+            .map(|(strength, area)| strength * (area / scale).sqrt())
+            .sum();
+        visible.preference_bonus = 0.9 * preference.min(1.0);
         visible
     }
 
@@ -782,6 +806,7 @@ struct VisibleSubjects<'a> {
     names: BTreeMap<&'a str, f64>,
     main_subject: f64,
     main_is_cat: bool,
+    preference_bonus: f64,
 }
 
 impl VisibleSubjects<'_> {
@@ -812,17 +837,19 @@ fn load_photos(db: &Connection) -> rusqlite::Result<BTreeMap<String, Photo>> {
     let mut photos = BTreeMap::new();
     // Limit before grouping: every offer takes one slot in the household rotation.
     let mut statement = db.prepare(
-        "WITH rotation AS (
-            SELECT photo_id FROM deliveries WHERE photo_id IS NOT NULL AND confirmed IS NOT 0
-            ORDER BY offered_at DESC, rowid DESC
-            LIMIT (SELECT count(*) FROM photos WHERE available AND NOT excluded)
+        "WITH pool AS (SELECT count(*) AS size FROM photos WHERE available AND NOT excluded),
+         rotation AS (
+            SELECT photo_id,row_number() OVER (ORDER BY offered_at DESC, rowid DESC) AS position
+            FROM deliveries WHERE photo_id IS NOT NULL AND confirmed IS NOT 0
+            ORDER BY offered_at DESC, rowid DESC LIMIT (SELECT size FROM pool)
          ), counts AS (
-            SELECT photo_id,count(*) AS offers FROM rotation GROUP BY photo_id
+            SELECT photo_id,count(*) AS offers,1.0 * min(position) / (SELECT size FROM pool) AS age
+            FROM rotation GROUP BY photo_id
          )
          SELECT id,coalesce(date_override, CASE WHEN date_source IS NULL OR date_source IN ('camera','filename')
                                                 THEN captured_at END),
                 embedding,model,available AND NOT excluded,coalesce(offers,0),width,height,
-                date_override IS NULL AND date_source IS 'filename'
+                date_override IS NULL AND date_source IS 'filename',coalesce(age,0)
          FROM photos LEFT JOIN counts ON photo_id=id",
     )?;
     let mut rows = statement.query([])?;
@@ -842,6 +869,7 @@ fn load_photos(db: &Connection) -> rusqlite::Result<BTreeMap<String, Photo>> {
                 offers_this_rotation: row.get(5)?,
                 size: (row.get(6)?, row.get(7)?),
                 filename_date: row.get(8)?,
+                rotation_age: row.get(9)?,
                 ..Photo::default()
             },
         );
@@ -853,7 +881,8 @@ fn load_photos(db: &Connection) -> rusqlite::Result<BTreeMap<String, Photo>> {
 
 fn load_regions(db: &Connection, photos: &mut BTreeMap<String, Photo>) -> rusqlite::Result<()> {
     let mut statement = db.prepare(&format!(
-        "{} ORDER BY r.photo_id,r.id",
+        "SELECT r.*,p.preference FROM ({}) r LEFT JOIN subject_preferences p
+         ON p.kind=r.kind AND p.name=r.name ORDER BY r.photo_id,r.id",
         catalog::CROP_REGIONS
     ))?;
     let mut rows = statement.query([])?;
@@ -871,6 +900,11 @@ fn load_regions(db: &Connection, photos: &mut BTreeMap<String, Photo>) -> rusqli
                 subject,
                 name,
                 is_cat: row.get("cat")?,
+                preference: match row.get::<_, Option<String>>("preference")?.as_deref() {
+                    Some("more_often") => 0.4,
+                    Some("favorite") => 0.8,
+                    _ => 0.0,
+                },
             });
         }
     }
@@ -1466,6 +1500,40 @@ mod tests {
     }
 
     #[test]
+    fn preferences_count_each_visible_subject_once_and_cap_group_photos() -> TestResult {
+        let db = catalog()?;
+        photo(&db, "group", None, &[], Some("Ana"))?;
+        db.execute_batch(
+            "INSERT INTO regions (id,photo_id,kind,x,y,w,h) VALUES
+                ('reflection','group','person',0.6,0.1,0.3,0.3),
+                ('cat','group','cat',0.1,0.7,0.2,0.2);
+             INSERT INTO labels VALUES ('reflection','ANA'),('cat','Pip');
+             INSERT INTO subject_preferences VALUES ('person','ana','more_often'),('cat','Pip','favorite');",
+        )?;
+        let panel = Panel {
+            size: (480, 800),
+            orientation: "portrait".into(),
+        };
+        let bonus = || -> rusqlite::Result<f64> {
+            Ok(load_photos(&db)?["group"]
+                .visible_subjects(&panel)
+                .preference_bonus)
+        };
+        // The cat covers a quarter of the lead's area, so both contribute equally.
+        assert!((bonus()? - 0.72).abs() < 1e-9);
+        db.execute("UPDATE regions SET w=.4,h=.4,y=.5 WHERE id='cat'", [])?;
+        assert!((bonus()? - 0.9).abs() < 1e-9);
+        db.execute_batch(
+            "UPDATE photos SET width=2400;
+             UPDATE regions SET x=.05,w=.1 WHERE kind='person';
+             UPDATE regions SET x=.85,w=.05,h=.05 WHERE kind='cat';
+             DELETE FROM subject_preferences WHERE kind='person';",
+        )?;
+        assert_eq!(bonus()?, 0.0);
+        Ok(())
+    }
+
+    #[test]
     fn repeat_explanation_distinguishes_offers_from_confirmed_displays() -> TestResult {
         let db = catalog()?;
         let slots = [("hall".into(), at(SLOT)?)];
@@ -1542,6 +1610,10 @@ mod tests {
         frame(&db, "hall")?;
         photo(&db, "first", None, &[1.0, 0.0], None)?;
         photo(&db, "burst", None, &[1.0, 0.0], Some("Ana"))?;
+        db.execute(
+            "INSERT INTO subject_preferences VALUES ('person','Ana','favorite')",
+            [],
+        )?;
         photo(&db, "other", None, &[], None)?;
         delivery(&db, "hall", "first", "2026-06-01T08:00:00Z", Some(true))?;
         let slots = [("hall".into(), at(SLOT)?)];
@@ -1556,6 +1628,55 @@ mod tests {
         }
         let older = plan(&db, &slots)?;
         assert_eq!(older["hall"].photo_id.as_deref(), Some("burst"));
+        Ok(())
+    }
+
+    #[test]
+    fn favorites_can_return_late_in_the_household_rotation_but_not_early() -> TestResult {
+        let db = catalog()?;
+        frame(&db, "kitchen")?;
+        photo(&db, "ana", None, &[], Some("Ana"))?;
+        photo(&db, "favorite", None, &[], Some("Pip"))?;
+        for id in ["1", "2", "3", "4", "5", "6", "excluded"] {
+            photo(&db, id, None, &[], None)?;
+        }
+        db.execute_batch(
+            "INSERT INTO plans(frame_id,slot,local_day,reason)
+                SELECT id,next_wake,'2026-06-24','Hold' FROM frames WHERE id='kitchen';
+             UPDATE photos SET excluded=1 WHERE id='excluded';
+             INSERT INTO rules (title,kind,start,frame_ids,names,themes,priority)
+                VALUES ('Birthday','annual','06-24','[]','[\"Ana\",\"Pip\"]','[]',1);",
+        )?;
+        let pick = || -> Result<Option<String>> {
+            Ok(plan(&db, &[("hall".into(), at(SLOT)?)])?["hall"]
+                .photo_id
+                .clone())
+        };
+        assert_eq!(pick()?.as_deref(), Some("ana"));
+        db.execute(
+            "INSERT INTO subject_preferences VALUES ('person','Pip','favorite')",
+            [],
+        )?;
+        assert_eq!(pick()?.as_deref(), Some("favorite"));
+        delivery(&db, "kitchen", "favorite", "2026-06-01T08:00:00Z", None)?;
+        for day in 2..=6 {
+            let slot = format!("2026-06-{day:02}T08:00:00Z");
+            delivery(&db, "kitchen", &day.to_string(), &slot, Some(true))?;
+            // With eight eligible photos, Pip's advantage overcomes one offer
+            // at position six. Neither the two-photo shortlist nor failures set the pace.
+            let expected = if day == 6 { "favorite" } else { "ana" };
+            assert_eq!(pick()?.as_deref(), Some(expected), "position {day}");
+        }
+        delivery(
+            &db,
+            "kitchen",
+            "favorite",
+            "2026-06-07T08:00:00Z",
+            Some(false),
+        )?;
+        assert_eq!(pick()?.as_deref(), Some("favorite"));
+        db.execute("UPDATE deliveries SET confirmed=1 WHERE confirmed=0", [])?;
+        assert_eq!(pick()?.as_deref(), Some("ana"));
         Ok(())
     }
 

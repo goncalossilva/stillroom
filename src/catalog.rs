@@ -7,9 +7,11 @@ use crate::calendar::{Cadence, RuleDates, parse_times, parse_timezone};
 pub mod subjects;
 pub mod themes;
 
+pub(crate) const SUBJECT_PREFERENCES_SCHEMA: &str = include_str!("catalog/subject_preferences.sql");
 pub(crate) const SCHEMA: &str = concat!(
     include_str!("schema.sql"),
-    include_str!("classified_regions.sql")
+    include_str!("classified_regions.sql"),
+    include_str!("catalog/subject_preferences.sql")
 );
 
 // Score and render the same crop. Keep unlabeled bodies for geometry, and use
@@ -17,7 +19,7 @@ pub(crate) const SCHEMA: &str = concat!(
 pub(crate) const CROP_REGIONS: &str = concat!(
     include_str!("catalog/members.sql"),
     "SELECT r.photo_id,coalesce(r.label,r.suggestion) AS name,r.label IS NOT NULL AS tagged,
-            r.x,r.y,r.w,r.h,r.kind='cat' AS cat,r.face,r.cat_head
+            r.x,r.y,r.w,r.h,r.kind='cat' AS cat,r.face,r.cat_head,r.id,r.kind
      FROM detections r WHERE NOT r.background"
 );
 
@@ -61,12 +63,15 @@ pub fn mutate(c: &Connection, input: &Value) -> Result<(), String> {
         "photo_theme" => set_photo_theme(c, input),
         _ => Err("Unknown catalog operation".into()),
     }?;
+    invalidate_library(c).map_err(db_error)
+}
+
+fn invalidate_library(c: &Connection) -> rusqlite::Result<()> {
     // Notify open dashboards immediately. Only some edits get a later worker pass.
     c.execute_batch(
         "DELETE FROM plans;
          UPDATE config SET library_revision=library_revision+1;",
     )
-    .map_err(db_error)
 }
 
 const PHOTO_COLUMNS: &str =
@@ -1334,13 +1339,16 @@ mod tests {
         c.execute_batch("INSERT INTO regions(id,photo_id,kind,x,y,w,h,embedding,cluster_id)
             SELECT id,id,'person',0,0,.2,.3,x'01',CASE WHEN id IN ('a','b','c') THEN 'auto:1' END FROM photos;
             INSERT INTO labels VALUES('d','Rosa'),('h','Rosa');
+            INSERT INTO subject_preferences VALUES('person','ROSA','favorite');
             UPDATE regions SET suggested_name='Rosa' WHERE id IN ('e','f','g');
             INSERT INTO rules(title,kind,start,frame_ids,names,themes,priority)
                 VALUES('Birthday','annual','06-24','[]','[\"Rosa\",\"Rose\"]','[]',1);")?;
         let groups = subjects::list(&c)?;
         assert_eq!(groups[0]["photos"], 2);
         assert_eq!(groups[0]["suggestions"], 3);
+        assert_eq!(groups[0]["preference"], "favorite");
         assert_eq!(groups[1]["photos"], 3);
+        assert_eq!(groups[1]["preference"], "normal");
         let choices = subjects::unnamed(&c)?;
         assert_eq!(choices.as_array().map(Vec::len), Some(1));
         assert_eq!(choices[0]["key"], groups[1]["key"]);
@@ -1381,6 +1389,10 @@ mod tests {
             &json!({"op":"name","key":unnamed,"ids":["a","b","c"],"name":"Rose"}),
         )?;
         let rose = &subjects::detail(&c, "a")?["key"];
+        c.execute(
+            "INSERT INTO subject_preferences VALUES ('person','Rose','more_often')",
+            [],
+        )?;
         subjects::edit(
             &c,
             &json!({"op":"merge","key":rose,"ids":["a","b","c"],
@@ -1394,6 +1406,15 @@ mod tests {
         let split = subjects::detail(&c, "b")?;
         assert_eq!(split["members"].as_array().map(Vec::len), Some(2));
         assert_eq!(split["key"], subjects::detail(&c, "d")?["key"]);
+        let groups = subjects::list(&c)?;
+        assert_eq!(groups[0]["preference"], "favorite");
+        assert!(
+            groups
+                .as_array()
+                .ok_or("expected groups")?
+                .iter()
+                .any(|g| g["key"] == split["key"] && g["preference"] == "normal")
+        );
         subjects::edit(
             &c,
             &json!({"op":"name","key":rosa,"ids":["a","c","e","f","h"],"name":"Rosie"}),
@@ -1401,6 +1422,17 @@ mod tests {
         let library = library(&c, 0)?;
         assert_eq!(library["names"], json!(["Rosie"]));
         assert_eq!(library["rules"][0]["names"], json!(["Rosie"]));
+        assert_eq!(subjects::list(&c)?[0]["preference"], "favorite");
+        assert_eq!(
+            c.query_row("SELECT name FROM subject_preferences", [], |r| r
+                .get::<_, String>(0))?,
+            "Rosie"
+        );
+        assert_eq!(
+            c.query_row("SELECT count(*) FROM subject_preferences", [], |r| r
+                .get::<_, i64>(0))?,
+            1
+        );
         assert_eq!(library["examples"][0]["count"], 5);
         assert_eq!(
             c.query_row(
@@ -1410,6 +1442,39 @@ mod tests {
             )?,
             3
         );
+        Ok(())
+    }
+
+    #[test]
+    fn reusing_a_name_after_removing_its_last_label_starts_at_normal() -> TestResult {
+        let c = db()?;
+        for id in ["a", "b", "cat"] {
+            insert_photo(&c, id, true)?;
+        }
+        c.execute_batch(
+            "INSERT INTO regions(id,photo_id,kind,x,y,w,h)
+             SELECT id,id,CASE WHEN id='cat' THEN 'cat' ELSE 'person' END,0,0,.2,.3 FROM photos;
+             INSERT INTO labels VALUES ('a','Rosa'),('b','ROSA'),('cat','Rosa');
+             INSERT INTO subject_preferences VALUES ('person','rosa','favorite'),('cat','ROSA','more_often');",
+        )?;
+        let preference = |key: &str| -> Result<Value, String> {
+            Ok(subjects::list(&c)?
+                .as_array()
+                .and_then(|groups| groups.iter().find(|g| g["key"] == key))
+                .ok_or("Missing subject")?["preference"]
+                .clone())
+        };
+        assert_eq!(preference("person:name:rosa")?, "favorite");
+        mutate(&c, &json!({"op":"unlabel","region_id":"a"}))?;
+        assert_eq!(preference("person:name:rosa")?, "favorite");
+        mutate(&c, &json!({"op":"label","region_id":"b","name":"Rose"}))?;
+        mutate(&c, &json!({"op":"label","region_id":"a","name":"Rosa"}))?;
+        assert_eq!(preference("person:name:rosa")?, "normal");
+        assert_eq!(preference("cat:name:rosa")?, "more_often");
+
+        mutate(&c, &json!({"op":"unlabel","region_id":"cat"}))?;
+        mutate(&c, &json!({"op":"label","region_id":"cat","name":"Rosa"}))?;
+        assert_eq!(preference("cat:name:rosa")?, "normal");
         Ok(())
     }
 
