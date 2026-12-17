@@ -135,6 +135,7 @@ export function createThemes(save: Save) {
       const disclosure = key === 'possible' || key === 'rejected';
       const section = document.createElement(disclosure ? 'details' : 'section');
       section.dataset['section'] = key;
+      section.setAttribute('aria-labelledby', `theme-${key}`);
       const before = previous && find(`[data-section="${key}"]`, previous);
       const title = `<h2 id="theme-${key}">${sections[key]} (${theme[key].length})</h2>`;
       const select = button('Select', 'theme-select', {
@@ -192,16 +193,14 @@ export function createThemes(save: Save) {
         : key === 'rejected'
           ? ['reset', 'confirm']
           : ['reject', 'confirm'];
-    const actions = choices.map(decision =>
-      button(decisions[decision], `theme-${decision}`, {
-        id: key,
-        compact: true,
-        primary: decision === 'confirm',
-        plain: decision === 'reset',
-      }),
-    );
+    const toolbar = reviewToolbar({
+      all: 'theme-all',
+      cancel: 'theme-cancel',
+      actions: choices.map(decision => ({ label: decisions[decision], action: `theme-${decision}` })),
+      id: key,
+    });
     matches.innerHTML = `<fieldset class="review-selection theme-selection" aria-labelledby="theme-${key}">
-      ${reviewToolbar('theme', actions.join(''), key)}${grid(selection)}</fieldset>`;
+      <div class="photo-toolbar">${toolbar}</div>${grid(selection)}</fieldset>`;
     const picker = required('.theme-selection', HTMLFieldSetElement, matches);
     bindReviewSelection(picker, selection, select, () => showPhotos(section, theme, key));
     for (const decision of choices) {

@@ -99,6 +99,10 @@ export class PhotoSelection {
     return !this.positions.has(id) || (this.ids.size >= this.limit && !this.ids.has(id));
   }
 
+  get selectAllLabel() {
+    return this.order.length > this.limit ? `Select first ${this.limit}` : 'Select all';
+  }
+
   selectAll() {
     this.clear();
     for (const id of this.order.slice(0, this.limit)) this.ids.add(id);
@@ -123,42 +127,41 @@ export class PhotoSelection {
   }
 }
 
-export function selectionKey(
-  event: KeyboardEvent,
-  {
-    selectAll,
-    toggleSelection,
-  }: {
-    selectAll: () => void;
-    toggleSelection: (input: HTMLInputElement, extend: boolean, checked: boolean) => void;
-  },
-) {
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
-    event.preventDefault();
-    selectAll();
-    return;
-  }
-  const input = event.target;
-  if (
-    input instanceof HTMLInputElement &&
-    input.type === 'checkbox' &&
-    !input.disabled &&
-    (event.key === 'Enter' || (event.shiftKey && event.key === ' '))
-  ) {
-    event.preventDefault();
-    toggleSelection(input, event.shiftKey, !input.checked);
-  }
+export function reviewToolbar({
+  all,
+  cancel,
+  actions,
+  id,
+}: {
+  all?: string;
+  cancel: string;
+  actions: { label: string; action: string; danger?: boolean }[];
+  id?: string;
+}) {
+  const options = { plain: true, ...(id == null ? {} : { id }) };
+  return `<div class="selection-tools">
+    <span role="status" class="muted">0 selected</span>
+    <div class="selection-actions">
+      <div class="actions end">
+        ${all ? button('Select all', all, { ...options, extra: 'data-review-all' }) : ''}
+        ${button('Cancel', cancel, { ...options, extra: 'data-review-cancel' })}
+      </div>
+      <div class="actions end review-decisions">${actions
+        .map(({ label, action, danger = false }) =>
+          button(label, action, { ...options, danger, extra: 'disabled' }),
+        )
+        .join('')}</div>
+    </div>
+  </div>`;
 }
 
-export function reviewToolbar(scope: 'theme' | 'match', decisions: string, id?: string) {
-  const options = { plain: true, ...(id == null ? {} : { id }) };
-  return `<div class="photo-toolbar spread">
-    <div class="spread"><span role="status" class="muted"></span><div class="actions">
-      ${button('Select all', `${scope}-all`, { ...options, extra: 'data-review-all' })}
-      ${button('Cancel', `${scope}-cancel`, { ...options, extra: 'data-review-cancel' })}
-    </div></div>
-    <div class="actions review-decisions">${decisions}</div>
-  </div>`;
+export function bindSelectionCount(root: HTMLElement, limit: number, maxDetail?: string) {
+  const status = $('.selection-tools [role="status"]', root);
+  const label = (count: number, detail?: string) => `${count} selected${detail ? ` (${detail})` : ''}`;
+  status.dataset['reserve'] = label(limit, maxDetail);
+  return (count: number, detail?: string) => {
+    status.textContent = label(count, detail);
+  };
 }
 
 export function bindReviewSelection(
@@ -169,60 +172,80 @@ export function bindReviewSelection(
 ) {
   const grid = $('.theme-photos, .appearance-grid', picker);
   const syncEntry = bindGalleryKeys(grid);
+  bindPhotoSelection(picker, selection, cancel, syncEntry);
+
+  function cancel() {
+    const parent = picker.parentElement;
+    if (!parent) return;
+    const top = grid.getBoundingClientRect().top;
+    const scrolled = top < galleryInset($('.photo-toolbar', picker));
+    const index = find('[tabindex="0"]', grid)?.dataset['photoIndex'];
+    browse();
+    const links = $('[data-gallery]', parent);
+    if (scrolled) window.scrollBy(0, links.getBoundingClientRect().top - top);
+    if (index != null) setGalleryEntry(links, find(`[data-photo-index="${index}"]`, links));
+    select.focus({ preventScroll: true });
+  }
+}
+
+export function bindPhotoSelection(
+  picker: HTMLElement,
+  selection: PhotoSelection,
+  cancel: () => void,
+  syncEntry?: () => void,
+) {
   const all = $('[data-review-all]', picker);
-  const status = $('[role="status"]', picker);
+  const updateCount = bindSelectionCount(picker, selection.limit);
   const decisions = picker.querySelectorAll<HTMLButtonElement>('.review-decisions button');
-  const boxes = picker.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
-  const selectLabel = boxes.length > selection.limit ? `Select first ${selection.limit}` : 'Select all';
+  all.dataset['reserve'] = selection.selectAllLabel;
   const sync = () => {
     const count = selection.ids.size;
-    status.textContent = `${count} selected`;
-    all.textContent = count === selection.limit ? 'Clear' : selectLabel;
+    updateCount(count);
+    all.textContent = count === selection.limit ? 'Clear' : selection.selectAllLabel;
     const focused = document.activeElement;
-    for (const box of boxes) {
+    // The virtual Photos grid replaces checkboxes as it scrolls.
+    for (const box of picker.querySelectorAll<HTMLInputElement>('.photo-choice > input')) {
       box.checked = selection.ids.has(box.value);
       box.disabled = selection.disabled(box.value);
     }
-    syncEntry();
+    syncEntry?.();
     for (const control of decisions) control.disabled = !count;
     // A capped range can disable its own endpoint. Keep keyboard control of the picker.
     if (picker.contains(focused) && focused?.matches(':disabled')) all.focus({ preventScroll: true });
-  };
-  const selectAll = () => {
-    selection.selectAll();
-    sync();
-  };
-  const toggleSelection = (box: HTMLInputElement, extend: boolean, checked: boolean) => {
-    selection.toggle(box.value, extend, checked);
-    sync();
   };
   all.onclick = () => {
     if (selection.ids.size < selection.limit) selection.selectAll();
     else selection.clear();
     sync();
   };
-  const cancel = () => {
-    const parent = picker.parentElement;
-    if (!parent) return;
-    const top = grid.getBoundingClientRect().top;
-    const index = find('[tabindex="0"]', grid)?.dataset['photoIndex'];
-    browse();
-    const links = $('[data-gallery]', parent);
-    if (top < 0) window.scrollBy(0, links.getBoundingClientRect().top - top);
-    if (index != null) setGalleryEntry(links, find(`[data-photo-index="${index}"]`, links));
-    select.focus({ preventScroll: true });
-  };
   $('[data-review-cancel]', picker).onclick = cancel;
   picker.onclick = event => {
     const box = event.target;
-    if (box instanceof HTMLInputElement) toggleSelection(box, event.shiftKey, box.checked);
+    if (!(box instanceof HTMLInputElement)) return;
+    box.focus({ preventScroll: true });
+    selection.toggle(box.value, event.shiftKey, box.checked);
+    sync();
   };
   picker.onkeydown = event => {
-    if (picker.disabled || event.defaultPrevented) return;
+    if (picker.matches(':disabled') || event.defaultPrevented) return;
+    const box = event.target;
     if (event.key === 'Escape') {
       event.preventDefault();
       cancel();
-    } else selectionKey(event, { selectAll, toggleSelection });
+    } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
+      event.preventDefault();
+      selection.selectAll();
+      sync();
+    } else if (
+      box instanceof HTMLInputElement &&
+      box.type === 'checkbox' &&
+      !box.disabled &&
+      (event.key === 'Enter' || (event.shiftKey && event.key === ' '))
+    ) {
+      event.preventDefault();
+      selection.toggle(box.value, event.shiftKey, !box.checked);
+      sync();
+    }
   };
   sync();
 }
@@ -506,7 +529,8 @@ export class PhotoGrid {
   }
 
   private inset(): number {
-    return parseFloat(getComputedStyle(this.toolbar).top) + this.toolbar.offsetHeight;
+    const style = getComputedStyle(this.toolbar);
+    return parseFloat(style.top) + this.toolbar.offsetHeight + parseFloat(style.marginBottom);
   }
 }
 

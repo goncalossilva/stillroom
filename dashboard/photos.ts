@@ -41,7 +41,15 @@ import {
   required,
   value,
 } from './dom.js';
-import { PhotoGrid, PhotoSelection, photoPage, photoTile, selectionKey, type GridPosition } from './grid.js';
+import {
+  bindPhotoSelection,
+  PhotoGrid,
+  PhotoSelection,
+  photoPage,
+  photoTile,
+  reviewToolbar,
+  type GridPosition,
+} from './grid.js';
 import { createPhotoBrowser, type SectionPhotos } from './photo-browser.js';
 import { exampleHint, media, nameInput, portraitImage, sameName, subjectUrl, thumbUrl } from './portraits.js';
 import { pageHash, photoDialogParams, photoHref, route } from './routing.js';
@@ -127,12 +135,6 @@ export function createPhotos({
     fileInput.value = '';
     void uploadPhotos(files);
   });
-  workspace.addEventListener('click', event => {
-    const checkbox = event.target instanceof Element ? event.target.closest('[data-photo-select]') : null;
-    if (!(checkbox instanceof HTMLInputElement) || !photoSelection) return;
-    checkbox.focus({ preventScroll: true });
-    togglePhotoSelection(checkbox, event.shiftKey, checkbox.checked);
-  });
   bindPhotoDrop(canUploadPhotos, uploadPhotos);
   window.addEventListener('scroll', schedule, { passive: true });
   window.addEventListener('resize', schedule);
@@ -185,12 +187,7 @@ export function createPhotos({
     workspace.innerHTML = page('Photos') + renderPhotos();
     syncUploadControls();
     const library = $('#photo-library', workspace);
-    if (photoSelection) {
-      library.onkeydown = event => {
-        if (event.key === 'Escape') setPhotoSelection(undefined);
-        else selectionKey(event, { selectAll: selectAllPhotos, toggleSelection: togglePhotoSelection });
-      };
-    }
+    if (photoSelection) bindPhotoSelection(library, photoSelection, () => setPhotoSelection(undefined));
     photoGrid = new PhotoGrid(
       $('.photo-grid', library),
       library,
@@ -266,15 +263,6 @@ export function createPhotos({
           const order = await getPhotoIds();
           if (control.isConnected && canUploadPhotos()) setPhotoSelection(new PhotoSelection(order));
         });
-        return;
-      case 'photo-select-cancel':
-        setPhotoSelection(undefined);
-        return;
-      case 'photo-select-all':
-        if (photoSelection && photoSelection.ids.size === photoSelection.limit) {
-          photoSelection.clear();
-          syncPhotoSelection(photoSelection);
-        } else selectAllPhotos();
         return;
       case 'photo-delete':
         if (photoSelection) confirmPhotoDeletion(photoSelection);
@@ -619,14 +607,11 @@ export function createPhotos({
 
   function renderPhotos(): string {
     const tools = photoSelection
-      ? `<div class="photo-tools spread">
-    <p id="photo-selection-status" role="status">${photoSelection.ids.size} selected</p>
-    <div class="actions">
-      ${button(photoSelection.ids.size === photoSelection.limit ? 'Clear' : 'Select all', 'photo-select-all', { plain: true })}
-      ${button('Cancel', 'photo-select-cancel', { plain: true })}
-      ${button('Delete', 'photo-delete', { plain: true, danger: true, extra: photoSelection.ids.size ? '' : 'disabled' })}
-    </div>
-  </div>`
+      ? reviewToolbar({
+          all: 'photo-select-all',
+          cancel: 'photo-select-cancel',
+          actions: [{ label: 'Delete', action: 'photo-delete', danger: true }],
+        })
       : `<div class="photo-tools spread">
     <p class="caption">${photoDetail()}</p>
     <p class="help photo-upload"><span class="photo-drop-hint">Drop photos anywhere · </span><span id="photo-upload-formats">${photoFormats}</span></p>
@@ -736,31 +721,6 @@ export function createPhotos({
     render();
     const focus = selection ? 'photo-select-all' : 'photo-select';
     (find(`[data-action="${focus}"]`, workspace) || workspace).focus({ preventScroll: true });
-  }
-
-  function syncPhotoSelection({ ids, limit }: PhotoSelection): void {
-    $('#photo-selection-status', workspace).textContent = `${ids.size} selected`;
-    $('[data-action="photo-select-all"]', workspace).textContent =
-      ids.size === limit ? 'Clear' : 'Select all';
-    required('[data-action="photo-delete"]', HTMLButtonElement, workspace).disabled = !ids.size;
-    for (const input of workspace.querySelectorAll('input[data-photo-select]')) {
-      if (!(input instanceof HTMLInputElement)) continue;
-      const id = input.dataset['photoSelect'];
-      input.checked = id != null && ids.has(id);
-    }
-  }
-
-  function selectAllPhotos(): void {
-    if (!photoSelection) return;
-    photoSelection.selectAll();
-    syncPhotoSelection(photoSelection);
-  }
-
-  function togglePhotoSelection(input: HTMLInputElement, extend: boolean, checked: boolean): void {
-    const id = input.dataset['photoSelect'];
-    if (!photoSelection || id == null) return;
-    photoSelection.toggle(id, extend, checked);
-    syncPhotoSelection(photoSelection);
   }
 
   function confirmPhotoDeletion(target: Photo | PhotoSelection): void {

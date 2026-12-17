@@ -6,15 +6,10 @@
 .subject-name { font: 500 1.075rem/1.35 var(--display); letter-spacing: -.02em; }
 .subject:hover { color: var(--accent); }
 .subject .review-count { color: var(--accent); }
-.subject-selection .photo-toolbar { padding-block: .6rem; margin-top: 0; gap: .5rem; }
-.subject-selection .actions { flex-shrink: 0; gap: clamp(.55rem, 3vw, 1.15rem); }
-.subject-selection [role='status'] { text-wrap: balance; }
 .subject-selection .photo-caption { font-size: .75rem; }
 .subject-selection .capture-stamp span, .subject-selection input:disabled + .photo-checkbox { display: none; }
 .subject-selection .subject-grid { margin-top: .5rem; gap: .85rem; }
 .subject-selection .photo-choice { scroll-margin-top: 5rem; }
-.subject-selection .photo-choice:has(:checked) { outline: 2px solid var(--ink); outline-offset: 2px; }
-.subject-selection .photo-choice:has(:focus-visible) { outline: 3px solid var(--accent); }
 .subject-selection .photo-choice:has(:disabled) img.loaded { opacity: .4; }
 .subject-selection input:disabled { cursor: not-allowed; }
 .assign-name .merge-review { display: flex; flex-wrap: wrap; justify-content: center; }
@@ -53,15 +48,10 @@
 .appearance-grid { gap: .8rem; align-items: start; }
 .appearance-grid.crops .photo-caption { position: static; display: block; max-width: none; padding: .2rem 0 0; background: none; color: var(--muted); text-align: center; font-size: .75rem; }
 .appearance-grid:not(.crops) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.split-selection .photo-choice:has(:checked) { outline: 2px solid var(--ink); outline-offset: 2px; }
-.split-selection .photo-choice:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 3px; }
 .split-selection :is(.subject-head .actions, .matches) { display: none; }
 .split-help { margin-bottom: .65rem; max-width: 64ch; }
 .split-help p + p { margin-top: .35rem; }
-.split-toolbar { margin: 0 0 .6rem; padding-block: .35rem; border-bottom: 1px solid var(--line); }
-.split-toolbar .spread { gap: .55rem; }
-.split-toolbar .actions { flex-shrink: 0; gap: clamp(.55rem, 3vw, 1.15rem); }
-.split-toolbar .form-error { margin-top: .35rem; }
+.members .photo-toolbar .form-error { margin-top: .35rem; }
 .split-selection .photo-choice, .split-selection .photo-choice > input { scroll-margin-top: 4.5rem; }
 /* Scroll the choices without losing the source portrait. */
 dialog[open]:has(.merge-picker) { display: flex; flex-direction: column; }

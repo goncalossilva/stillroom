@@ -43,6 +43,7 @@ import {
 import {
   bindGalleryKeys,
   bindReviewSelection,
+  bindSelectionCount,
   galleryInset,
   PhotoSelection,
   photoThumbnail,
@@ -413,20 +414,28 @@ export function createSubjects({
     previous: ReviewGroup[] = [],
   ) {
     const section = $('.unnamed', root);
-    const select = $('[data-action="subject-select"]', section);
+    const head = $('.spread', section);
+    const select = $('[data-action="subject-select"]', head);
     const list = $('.subject-grid', section);
     const names = groups.filter(hasName).sort((a, b) => a.name.localeCompare(b.name));
     const covers = new Map(groups.map(g => [g.key, g.cover.id]));
     const picker = document.createElement('div');
     picker.className = 'subject-selection';
-    picker.innerHTML = `<div class="photo-toolbar spread"><span role="status" class="muted"></span>
-      <div class="actions">${button('Cancel', 'subject-cancel', { plain: true })}
-        ${button('Assign name', 'subject-assign', { primary: true, compact: true })}</div></div>
+    picker.innerHTML = `<div class="photo-toolbar">${reviewToolbar({
+      cancel: 'subject-cancel',
+      actions: [{ label: 'Assign name', action: 'subject-assign' }],
+    })}</div>
+      <p class="help">Pick the same person or cat</p>
       <div class="subject-grid">${unnamed.map((g, i) => subjectChoice(g, i, covers.get(g.key))).join('')}</div>`;
     const anchor = subjectAnchor(list);
-    select.hidden = true;
+    head.hidden = true;
     list.replaceWith(picker);
     const toolbar = $('.photo-toolbar', picker);
+    const updateCount = bindSelectionCount(
+      toolbar,
+      Math.min(unnamed.length, maxAssignment),
+      unnamed.some(group => group.members.length > 1) ? appearances(maxAssignment) : undefined,
+    );
     const choicesGrid = $('.subject-grid', picker);
     const syncEntry = bindGalleryKeys(choicesGrid);
     const boxes = picker.querySelectorAll('input');
@@ -448,9 +457,7 @@ export function createSubjects({
             (first != null && first.kind !== group.kind) ||
             group.members.some(r => photos.has(r.photo_id)));
       }
-      $('[role="status"]', picker).textContent = choices.length
-        ? `${choices.length} selected${photos.size > choices.length ? ` (${appearances(photos.size)})` : ''}`
-        : 'Pick the same person or cat';
+      updateCount(choices.length, photos.size > choices.length ? appearances(photos.size) : undefined);
       assign.disabled = !choices.length;
       syncEntry();
       return assign.disabled ? cancel : assign;
@@ -465,7 +472,7 @@ export function createSubjects({
       if (modal.open || isUpdating()) return;
       const position = subjectAnchor(choicesGrid, toolbar);
       picker.replaceWith(list);
-      select.hidden = false;
+      head.hidden = false;
       (restoreSubjectAnchor(list, position) ?? select).focus({ preventScroll: true });
     };
     assign.onclick = () => {
@@ -609,7 +616,7 @@ export function createSubjects({
         <div class="match-photos"></div></section>`
           : ''
       }
-      <section class="members" data-section="members"><div class="section-head"><h2>${group.name ? 'Confirmed' : 'Appearances'}</h2>
+      <section class="members" data-section="members" aria-labelledby="members-title"><div class="section-head"><h2 id="members-title">${group.name ? 'Confirmed' : 'Appearances'}</h2>
         ${button(crops ? 'Show photos' : 'Show crops', 'subject-toggle', plain)}</div>${appearanceGrid(members, crops)}</section>`;
 
     bindGalleryKeys($('.members .appearance-grid', root));
@@ -618,7 +625,7 @@ export function createSubjects({
       bindGalleryKeys($('.members .appearance-grid', root));
     };
     const toggle = required('[data-action="subject-toggle"]', HTMLButtonElement, root);
-    const split = members.length > 1 ? splitSubject(root, detail, toggle, drawMembers) : undefined;
+    const split = members.length > 1 ? splitSubject(root, detail, drawMembers) : undefined;
     subjectDialogs.set(root, params => {
       if (params.has('name')) nameSubject(group, others, detail);
       else if (params.has('split') && split) split();
@@ -630,8 +637,7 @@ export function createSubjects({
       crops = !crops;
       preferCrops = crops;
       toggle.textContent = crops ? 'Show photos' : 'Show crops';
-      if (root.classList.contains('split-selection')) drawMembers(new Set(checkedAppearances(root)));
-      else drawMembers();
+      drawMembers();
     };
     if (suggestions.length) reviewMatches(root, detail, checkedMatches);
   }
@@ -648,11 +654,14 @@ export function createSubjects({
       `<p class="help">Suggestions already count for your frames. Only confirmed names help identify more photos.</p>
       ${appearanceGrid(suggestions, true, selected)}`;
     const decisions = ['reject', 'confirm'] as const;
-    const toolbar = reviewToolbar(
-      'match',
-      button('Reject', 'match-reject', { compact: true }) +
-        button('Confirm', 'match-confirm', { compact: true, primary: true }),
-    );
+    const toolbar = reviewToolbar({
+      all: 'match-all',
+      cancel: 'match-cancel',
+      actions: [
+        { label: 'Reject', action: 'match-reject' },
+        { label: 'Confirm', action: 'match-confirm' },
+      ],
+    });
     select.onclick = () => {
       draw(new Set());
       $('[data-action="match-all"]', content).focus({ preventScroll: true });
@@ -669,7 +678,7 @@ export function createSubjects({
       const selection = new PhotoSelection(suggestions.map(item => item.id));
       for (const { id } of suggestions) if (previous.has(id)) selection.ids.add(id);
       content.innerHTML = `<fieldset class="review-selection match-selection" aria-labelledby="suggested-matches-title">
-        ${toolbar}${grid(selection.ids)}</fieldset>`;
+        <div class="photo-toolbar">${toolbar}</div>${grid(selection.ids)}</fieldset>`;
       const picker = required('.match-selection', HTMLFieldSetElement, content);
       // Editing a member photo or retrying a stale review can refresh this
       // section. Keep only the exact suggestions that were already reviewed.
@@ -820,33 +829,31 @@ export function createSubjects({
   function splitSubject(
     root: HTMLElement,
     { key, members }: SubjectDetail,
-    toggle: HTMLButtonElement,
     drawMembers: (selected?: ReadonlySet<string>) => void,
   ) {
     const section = $('.members', root);
-    const heading = $('h2', section);
-    const title = heading.textContent;
+    const head = $('.section-head', section);
     const trigger = $('[data-action="subject-split"]', root);
     let splitHash: string | undefined;
     $('.appearance-grid', section).insertAdjacentHTML(
       'beforebegin',
-      `<div id="subject-split-help" class="split-help help" hidden><p>Select the appearances that belong together in a new, unnamed subject.</p>
-        ${members.some(item => item.body_only) ? '<p>If you split off an appearance without a detected face, its label is removed and it leaves Subjects.</p>' : ''}</div>
-      <div class="split-toolbar photo-toolbar" hidden><div class="spread"><span role="status" class="muted"></span>
-        <div class="actions">${button('Cancel', 'split-cancel', { plain: true })}
-          ${button('Split off', 'split-submit', { primary: true, compact: true })}</div></div>${formErrorMarkup()}</div>`,
+      `<div class="photo-toolbar" hidden>${reviewToolbar({
+        cancel: 'split-cancel',
+        actions: [{ label: 'Split off', action: 'split-submit' }],
+      })}${formErrorMarkup()}</div>
+      <div id="subject-split-help" class="split-help help" hidden><p>Select the appearances that belong together in a new, unnamed subject. Leave at least one appearance.</p>
+        ${members.some(item => item.body_only) ? '<p>If you split off an appearance without a detected face, its label is removed and it leaves Subjects.</p>' : ''}</div>`,
     );
     const help = $('.split-help', section);
-    const toolbar = $('.split-toolbar', section);
-    const status = $('[role="status"]', toolbar);
+    const toolbar = $('.photo-toolbar', section);
+    const updateCount = bindSelectionCount(toolbar, members.length);
     const cancel = required('[data-action="split-cancel"]', HTMLButtonElement, toolbar);
     const submit = required('[data-action="split-submit"]', HTMLButtonElement, toolbar);
     const canSplit = (count: number) => count > 0 && count < members.length;
     const sync = () => {
       const count = checkedAppearances(root).length;
       submit.disabled = !canSplit(count) || submit.hasAttribute('aria-busy');
-      submit.textContent = count ? `Split off ${count}` : 'Split off';
-      status.textContent = count === members.length ? 'Leave at least one appearance.' : `${count} selected`;
+      updateCount(count);
     };
     const leave = () => {
       if (!splitHash || location.hash === splitHash) return;
@@ -855,9 +862,7 @@ export function createSubjects({
       const anchor = subjectAnchor($('.appearance-grid', section), toolbar, 'data-photo-index');
       splitHash = undefined;
       root.classList.remove('split-selection');
-      heading.textContent = title;
-      heading.removeAttribute('aria-describedby');
-      heading.removeAttribute('tabindex');
+      head.hidden = false;
       help.hidden = toolbar.hidden = true;
       drawMembers();
       if (!restoreFocus) return;
@@ -880,16 +885,15 @@ export function createSubjects({
       if (!location.hash.includes('?')) history.pushState({ split: true }, '', splitHash);
       else if (location.hash !== splitHash) history.replaceState(history.state, '', splitHash);
       root.classList.add('split-selection');
-      heading.textContent = 'Split subject';
-      heading.setAttribute('aria-describedby', help.id);
-      heading.tabIndex = -1;
+      head.hidden = true;
       help.hidden = toolbar.hidden = false;
       formError(toolbar);
       drawMembers(new Set());
       sync();
-      heading.focus();
+      cancel.focus();
     };
     splitRoutes.set(root, leave);
+    cancel.setAttribute('aria-describedby', help.id);
     cancel.onclick = dismiss;
     root.onkeydown = event => {
       if (!splitHash || modal.open || event.key !== 'Escape') return;
@@ -915,7 +919,7 @@ export function createSubjects({
       void run(
         submit,
         async () => {
-          grid.inert = toggle.disabled = cancel.disabled = true;
+          grid.inert = cancel.disabled = true;
           try {
             await saveSubjects(
               { op: 'split', key, ids, member_ids: appearanceIds(members) },
@@ -925,7 +929,7 @@ export function createSubjects({
               },
             );
           } finally {
-            grid.inert = toggle.disabled = cancel.disabled = false;
+            grid.inert = cancel.disabled = false;
           }
         },
         error => formError(toolbar, error.message),
@@ -1086,7 +1090,7 @@ function subjectGallery(groups: Group[], picking = false, matches: string[] = []
         })
         .join('')}</div>`;
       if (picking || items !== unnamed) return `<section><h2>${title}</h2>${grid}</section>`;
-      return `<section class="unnamed"><div class="spread"><h2>${title}</h2>
+      return `<section class="unnamed" aria-labelledby="unnamed-title"><div class="spread"><h2 id="unnamed-title">${title}</h2>
         ${button('Select', 'subject-select', { plain: true })}</div>${grid}</section>`;
     })
     .join('');

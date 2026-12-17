@@ -204,10 +204,15 @@ check(
   'Deselecting a range did not free the other choices',
 );
 selection.selectAll();
-check([...selection.ids].join('') === 'abc', 'Select first included photos outside the batch');
+check(
+  selection.selectAllLabel === 'Select first 3' && [...selection.ids].join('') === 'abc',
+  'Bulk selection should advertise and select only the first batch',
+);
 selection.clear();
 selection.toggle('b', true, true);
 check([...selection.ids].join('') === 'b', 'Clear left a stale selection anchor');
+const exactBatch = new PhotoSelection(['a', 'b', 'c'], 3);
+check(exactBatch.selectAllLabel === 'Select all', 'A section that fits in one batch should offer Select all');
 check(photoNeighbor(overlap, 47, { id, index: 47 }, 1)?.id === secondId, 'Lost the next page');
 check(photoNeighbor(overlap, 47, { id: secondId, index: 48 }, -1)?.id === id, 'Lost the previous page');
 check(!photoNeighbor(overlap, 47, { id: secondId, index: 47 }, 1), 'Followed a stale gallery offset');
