@@ -42,7 +42,9 @@ Open a photo to see its filename. Browse with the arrow keys, **Previous** and *
 
 ## Subjects
 
-**Named** and **Unnamed** show people and cats with the most appearances first. Naming a group confirms all its appearances. Use **Split** first if someone doesn’t belong. Renaming a subject also updates calendar rules.
+**Named** and **Unnamed** show people and cats with the most appearances first. Naming a group confirms all its appearances. Use **Split** first if someone doesn’t belong.
+
+Open a named person or cat and choose **Edit** to change their name or how often they appear. Under **Show on frames**, choose **Normal** (default), **More often** or **Favorite**. This [favors photos where they’re visible](photo-selection.md#why-do-i-see-some-people-more-often) on all frames without reserving turns. Renaming updates calendar rules. Merging into another named subject keeps that subject’s setting.
 
 - Open a portrait or photo to browse that section with **Previous** and **Next**, the arrow keys or a horizontal swipe. A photo with several appearances is shown only once.
 - **Suggested merges:** **Merge** groups appearances without naming them. **Separate** remembers that they’re different. **Skip** leaves the decision for later. With several pairs, choose **Review all** to save multiple decisions together. Unmarked pairs stay undecided.

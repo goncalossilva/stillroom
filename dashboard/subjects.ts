@@ -2,12 +2,14 @@ import { ApiError, editSubject, getMatches, getSubject, getSubjects, getUnnamedS
 import type { Assignment, PairChoice, SubjectCommand } from './api.js';
 import {
   isRecord,
+  subjectPreference,
   type Appearance,
   type Group,
   type Kind,
   type MatchPair,
   type ReviewGroup,
   type SubjectDetail,
+  type SubjectPreference,
 } from './contracts.js';
 import {
   bindForm,
@@ -54,6 +56,11 @@ import { exampleHint, nameInput, portraitImage, sameName, subjectUrl } from './p
 import { dialogHref, pageHash, photoHref, route } from './routing.js';
 
 const maxAssignment = 1000;
+const preferenceLabels = {
+  normal: 'Normal',
+  more_often: 'More often',
+  favorite: 'Favorite',
+} satisfies Record<SubjectPreference, string>;
 type GroupPair = [Group, Group];
 type PairOp = PairChoice['op'];
 type NamedGroup = Group & { name: string };
@@ -598,7 +605,7 @@ export function createSubjects({
           : '';
     const plain = { plain: true };
     const primary = { compact: true, primary: true };
-    const nameAction = button(group.name ? 'Rename' : 'Name subject', 'subject-name', {
+    const nameAction = button(group.name ? 'Edit' : 'Name subject', 'subject-name', {
       ...(group.name ? plain : primary),
       href: dialogHref('name'),
     });
@@ -735,33 +742,63 @@ export function createSubjects({
     }
   }
 
-  function nameSubject(group: Group, others: Group[], detail: SubjectDetail) {
+  function nameSubject(
+    group: Group,
+    others: Group[],
+    detail: SubjectDetail,
+    draft?: { name: string; preference: SubjectPreference },
+  ) {
     linkDialog('name');
     const impact = group.name
-      ? 'This also updates calendar rules that use this name.'
+      ? 'Changing the name also updates calendar rules that use it.'
       : `This confirms the name for ${appearances(group.count)}.`;
     dialog(
-      group.name ? `Rename ${group.name}` : `Name this ${kindLabel(group.kind).toLowerCase()}`,
+      group.name ? `Edit ${group.name}` : `Name this ${kindLabel(group.kind).toLowerCase()}`,
       `<form class="stack">
       <p>${impact}</p>${nameInput(
-        group.name,
+        draft?.name ?? group.name,
         others.filter(hasName).map(g => g.name),
       )}
-      ${formEnd(group.name ? 'Rename' : 'Confirm name')}</form>`,
+      ${group.name ? preferenceSelect(draft?.preference ?? group.preference) : ''}
+      ${formEnd(group.name ? 'Save' : 'Confirm name')}</form>`,
     );
     const form = required('.dialog-body form', HTMLFormElement, modal);
     const input = required('input[name="name"]', HTMLInputElement, form);
     input.focus();
     input.select();
-    bindForm(form, () => {
+    bindForm(form, async () => {
       const name = value(form, 'name');
       const target = others.find(g => g.name && sameName(g.name, name));
-      return target
-        ? confirmMerge(form, group, target, detail)
-        : saveSubjects(
-            { op: 'name', key: detail.key, ids: appearanceIds(detail.members), name },
-            'Name saved.',
+      const fields = { key: detail.key, ids: appearanceIds(detail.members), name };
+      if (!group.name) {
+        return target
+          ? confirmMerge(form, group, target, detail)
+          : saveSubjects({ op: 'name', ...fields }, 'Name saved.');
+      }
+      const select = required('select[name="preference"]', HTMLSelectElement, form);
+      const preference = subjectPreference(select.value);
+      const editDraft = { name: input.value, preference };
+      input.readOnly = select.disabled = true;
+      try {
+        if (target) {
+          await confirmMerge(form, group, target, detail, () =>
+            nameSubject(group, others, detail, editDraft),
           );
+        } else {
+          await saveSubjects(
+            {
+              op: 'edit',
+              ...fields,
+              previous_name: group.name,
+              preference,
+              previous_preference: group.preference,
+            },
+            'Subject saved.',
+          );
+        }
+      } finally {
+        input.readOnly = select.disabled = false;
+      }
     });
   }
 
@@ -803,7 +840,13 @@ export function createSubjects({
     if (linkedTarget) formError(picker, 'This match is no longer available.');
   }
 
-  async function confirmMerge(source: HTMLElement, group: Group, target: Group, detail: SubjectDetail) {
+  async function confirmMerge(
+    source: HTMLElement,
+    group: Group,
+    target: Group,
+    detail: SubjectDetail,
+    backToEdit?: () => void,
+  ) {
     const other = await getSubject(target.cover.id);
     if (!source.isConnected || !modal.open) return;
     if (other.key !== target.key || other.members.length !== target.count)
@@ -812,18 +855,31 @@ export function createSubjects({
     const name = target.name || group.name;
     const message =
       group.name && target.name
-        ? `Merge ${html(group.name)} into ${html(name)} across photos and calendar rules.`
+        ? `Merge ${html(group.name)} into ${html(target.name)} across photos and calendar rules. The merged subject keeps the “Show on frames” setting for ${html(target.name)}.`
         : name
           ? `Confirm ${html(name)} for ${appearances(group.name ? target.count : group.count)}.`
           : 'Keep these appearances together as one unnamed subject.';
+    const footer = backToEdit
+      ? `${formErrorMarkup()}<div class="form-footer">${button('Back to edit', 'subject-edit-back')}<button type="submit" class="button primary">Merge</button></div>`
+      : formEnd('Merge');
     dialog(
       'Merge subjects?',
       `<form class="stack"><div class="merge-pair">${reviewPortrait(group.cover)}${icon('arrow')}${reviewPortrait(target.cover)}</div><p>${message}</p>
-      ${!target.name && target.count > 1 ? `<div class="merge-review">${other.members.map(reviewPortrait).join('')}</div>` : ''}${formEnd('Merge')}</form>`,
+      ${!target.name && target.count > 1 ? `<div class="merge-review">${other.members.map(reviewPortrait).join('')}</div>` : ''}${footer}</form>`,
     );
-    bindForm(required('.dialog-body form', HTMLFormElement, modal), () =>
-      saveSubjects({ op: 'merge', ...pairFields(detail, other) }, 'Subjects merged.'),
-    );
+    const form = required('.dialog-body form', HTMLFormElement, modal);
+    const back = backToEdit
+      ? required('[data-action="subject-edit-back"]', HTMLButtonElement, form)
+      : undefined;
+    if (back && backToEdit) back.onclick = backToEdit;
+    bindForm(form, async () => {
+      if (back) back.disabled = true;
+      try {
+        await saveSubjects({ op: 'merge', ...pairFields(detail, other) }, 'Subjects merged.');
+      } finally {
+        if (back) back.disabled = false;
+      }
+    });
   }
 
   function splitSubject(
@@ -985,7 +1041,8 @@ export function createSubjects({
         if (pageHash() !== routeBefore) return;
         if (
           command.op === 'assign' ||
-          ((command.op === 'confirm' || command.op === 'reject') && location.hash === hashBefore)
+          ((command.op === 'edit' || command.op === 'confirm' || command.op === 'reject') &&
+            location.hash === hashBefore)
         ) {
           const root = find('.subjects', workspace);
           const subjects = await fetchSubjects();
@@ -1026,6 +1083,15 @@ const pairKey = (pair: GroupPair) =>
     .sort()
     .join(' ');
 const hasName = (group: Group): group is NamedGroup => !!group.name;
+
+function preferenceSelect(preference: SubjectPreference) {
+  return `<label>Show on frames<select name="preference">${Object.entries(preferenceLabels)
+    .map(
+      ([value, label]) =>
+        `<option value="${value}"${value === preference ? ' selected' : ''}>${label}</option>`,
+    )
+    .join('')}</select></label>`;
+}
 
 function recommendedMerges(groups: Group[]): GroupPair[] {
   const ranks = new Map<number, Group[]>();

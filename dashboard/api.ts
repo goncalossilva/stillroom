@@ -20,6 +20,7 @@ import {
   type ThemeSection,
   type Rule,
   type Settings,
+  type SubjectPreference,
   type Unit,
 } from './contracts.js';
 
@@ -101,6 +102,13 @@ export type Assignment = Target | { name: string };
 export type PairChoice = { op: 'merge' | 'separate' } & Selection & Target;
 export type SubjectCommand =
   | ({ op: 'name'; name: string } & Selection)
+  | ({
+      op: 'edit';
+      name: string;
+      previous_name: string;
+      preference: SubjectPreference;
+      previous_preference: SubjectPreference;
+    } & Selection)
   | ({ op: 'confirm' | 'reject' } & Selection)
   | ({ op: 'split'; member_ids: string[] } & Selection)
   | (PairChoice & { recommended?: true })

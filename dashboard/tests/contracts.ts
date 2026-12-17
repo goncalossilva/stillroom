@@ -9,6 +9,7 @@ import {
   decodeTheme,
   decodeUnnamedSubjects,
   parseUpdate,
+  type Group,
 } from '../contracts.js';
 import { PhotoLayout, PhotoSelection, photoNeighbor, photoStatus } from '../grid.js';
 import { dialogHref, dialogParams, frameDialogHash, photoDialogParams, photoHref } from '../routing.js';
@@ -297,21 +298,29 @@ check(
 );
 invalid(() => decodeSubject({ ...subject, members: [member] }));
 invalid(() => decodeSubject({ ...subject, suggestions: [member, null] }));
-invalid(() =>
-  decodeSubjects([
-    {
-      key: left.key,
-      kind: 'person',
-      name: null,
-      photos: 1,
-      count: 1,
-      examples: 0,
-      suggestions: 0,
-      match: null,
-      cover: { ...member, body_only: undefined },
-    },
-  ]),
-);
+const group = {
+  key: left.key,
+  kind: 'person',
+  name: null,
+  photos: 1,
+  count: 1,
+  examples: 0,
+  suggestions: 0,
+  match: null,
+  cover: member,
+} satisfies Omit<Group, 'preference'>;
+const unnamed = { ...group, preference: 'normal' } satisfies Group;
+const named = { ...group, key: 'person:name:ana', name: 'Ana', preference: 'more_often' } satisfies Group;
+const [normal, moreOften, favorite] = decodeSubjects([
+  unnamed,
+  named,
+  { ...named, key: 'person:name:bea', name: 'Bea', preference: 'favorite' } satisfies Group,
+]);
+check(normal?.preference === 'normal', 'Unnamed subject lost its normal preference');
+check(moreOften?.preference === 'more_often' && favorite?.preference === 'favorite', 'Named preference lost');
+invalid(() => decodeSubjects([group]));
+for (const preference of ['sometimes', 2, null]) invalid(() => decodeSubjects([{ ...named, preference }]));
+invalid(() => decodeSubjects([{ ...unnamed, cover: { ...member, body_only: undefined } }]));
 
 const update = { library: 7, frames: 2, pending: 0, extra: true };
 check(parseUpdate(JSON.stringify(update))?.pending === 0, 'Zero is not idle');

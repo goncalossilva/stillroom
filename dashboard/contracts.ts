@@ -21,6 +21,7 @@ export type PhotoDay = { date: string | null; count: number };
 export type Region = Photo['regions'][number];
 export type Crop = ReturnType<typeof crop>;
 export type Kind = 'person' | 'cat';
+export type SubjectPreference = 'normal' | 'more_often' | 'favorite';
 export type Group = ReturnType<typeof decodeSubjects>[number];
 export type Appearance = ReturnType<typeof appearance>;
 export type SubjectDetail = ReturnType<typeof decodeSubject>;
@@ -208,6 +209,7 @@ export function decodeSubjects(input: unknown) {
     return {
       key: text(group['key']),
       name: nullable(group['name'], text),
+      preference: subjectPreference(group['preference']),
       kind: kind(group['kind']),
       photos: count(group['photos']),
       count: count(group['count']),
@@ -421,6 +423,11 @@ export function orientation(input: unknown): Orientation {
 export function kind(input: unknown): Kind {
   if (input === 'person' || input === 'cat') return input;
   throw new Error('Invalid subject kind.');
+}
+
+export function subjectPreference(input: unknown): SubjectPreference {
+  if (input === 'normal' || input === 'more_often' || input === 'favorite') return input;
+  throw new Error('Invalid subject preference.');
 }
 
 export function unit(input: unknown): Unit {
