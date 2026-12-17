@@ -25,7 +25,6 @@ static PORTRAIT_RENDER: Mutex<()> = Mutex::const_new(());
 
 pub fn public_routes(router: &mut Router) {
     router.get("/", index);
-    router.get("/logs", logs);
     router.get("/static/{asset}", asset);
     router.get("/eink_pull", pull);
     router.get("/eink_signal", signal);
@@ -481,24 +480,6 @@ fn jpeg(path: Result<PathBuf, String>) -> Response {
         // Laravel's file responder streams with Content-Length and never compresses the JPEG.
         Ok(path) => File::new(path).content_type("image/jpeg").into_response(),
         Err(_) => failure(StatusCode::NOT_FOUND, "Image not available"),
-    }
-}
-
-// Only the anonymous worker report, never raw logs. Consume the transfer file
-// once and keep the result in memory until this process exits.
-async fn logs() -> Response {
-    static REPORT: Mutex<Option<Value>> = Mutex::const_new(None);
-    let mut report = REPORT.lock().await;
-    let path = database_path().with_file_name("cat-face-report.json");
-    if let Ok(bytes) = tokio::fs::read(&path).await
-        && let Ok(data) = serde_json::from_slice(&bytes)
-        && tokio::fs::remove_file(path).await.is_ok()
-    {
-        *report = Some(data);
-    }
-    match report.as_ref() {
-        Some(data) => Json(data).into_response(),
-        None => failure(StatusCode::SERVICE_UNAVAILABLE, "Report not available"),
     }
 }
 

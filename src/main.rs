@@ -63,15 +63,6 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 jobs::enqueue().await?;
             } else if working {
                 laravel::db::table("jobs").exists().await?;
-                // Temporary read-only report. Never fail the queue on a diagnostic error.
-                let mut report = tokio::process::Command::new("python3");
-                report
-                    .args(["-m", "worker.diagnostics"])
-                    .stdin(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .kill_on_drop(true);
-                let _ =
-                    tokio::time::timeout(std::time::Duration::from_secs(30), report.status()).await;
             }
             Ok(())
         });

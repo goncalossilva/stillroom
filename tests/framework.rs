@@ -357,23 +357,6 @@ fn lan_dashboard_works_without_a_session_and_shares_the_worker_catalog() -> Test
         thread::sleep(Duration::from_millis(50));
     }
 
-    let logs = || {
-        agent
-            .get(format!("{backend}/logs"))
-            .header("host", HOST)
-            .call()
-    };
-    assert_eq!(logs()?.status(), 503);
-    let path = data.join("cat-face-report.json");
-    std::fs::write(&path, r#"{"enclosed_faces":[]}"#)?;
-    for _ in 0..2 {
-        let response = logs()?;
-        assert_eq!(response.headers()["cache-control"], "private, no-store");
-        let report: serde_json::Value = response.into_body().read_json()?;
-        assert_eq!(report, json!({"enclosed_faces": []}));
-        assert!(!path.exists());
-    }
-
     // A module missed by the asset route breaks the entire dashboard at import time.
     for entry in std::fs::read_dir("dist")? {
         let path = entry?.path();
