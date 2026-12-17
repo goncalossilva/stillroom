@@ -12,7 +12,7 @@ If **Add frame** doesn’t find your Canvas, keep the frame awake and choose **A
 
 Select the frame’s name for its last contact, battery, firmware and [display history](frame-delivery.md#from-preview-to-current). A battery icon appears at 20% or less. Stillroom flags a wake that’s more than five minutes late.
 
-**Preview** shows the next crop for each frame. Switch between views without sending anything. Use **?** to see why Stillroom picked a photo, or open a current, upcoming or past photo to see its details.
+**Preview** shows the next crop for each frame. Switch between views without sending anything. The e-ink effect plays only on the first switch after you open or reload the dashboard. Use **?** to see why Stillroom picked a photo, or open a current, upcoming or past photo to see its details.
 
 - **Show now** sends the preview to an awake frame’s gallery without moving its next wake. An accepted upload doesn’t confirm that the screen changed.
 - **Sync now** reads an awake frame’s status without changing its settings.

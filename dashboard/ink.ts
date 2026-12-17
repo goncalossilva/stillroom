@@ -4,18 +4,18 @@ type InkPanel = {
 };
 type Pixels = Uint8ClampedArray;
 
-// Only a deliberate change of view refreshes the ink. The real pictures stay in
-// place underneath, so an interrupted animation needs no image or state restore.
+let played = false;
+
+// Always clean up an interrupted switch, even when the ink has already played.
 export function refreshFramePictures(gallery: HTMLElement, preview: boolean): void {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const panels: (InkPanel & { show: HTMLButtonElement | null })[] = [];
   for (const pair of gallery.querySelectorAll('.frame-pair')) {
     const control = pair.closest('article')?.querySelector('[data-action="frame-show"]');
     const show = control instanceof HTMLButtonElement ? control : null;
-    const previous = pair.querySelector('canvas');
-    previous?.remove();
+    pair.querySelector('canvas')?.remove();
     if (show) show.disabled = false;
-    if (previous || reduced.matches || document.hidden) continue;
+    if (played || reduced.matches || document.hidden) continue;
 
     const [current, next] = pair.children;
     const from = (preview ? current : next)?.querySelector('.frame-picture');
@@ -45,6 +45,8 @@ export function refreshFramePictures(gallery: HTMLElement, preview: boolean): vo
   }
   const first = panels[0];
   if (!first) return;
+  // Count the whole gallery once, and only if a panel can actually animate.
+  played = true;
   const start = performance.now();
   const update = (now: number) => {
     if (!first.canvas.isConnected) return;
