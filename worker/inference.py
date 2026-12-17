@@ -641,7 +641,9 @@ class Analyzer:
             if min(box[2:]) > 0:
                 yield box
 
-    def _cat_face(self, image: Image.Image, face: Box) -> bool:
+    def _cat_face(
+        self, image: Image.Image, face: Box, trace: list[dict[str, object]] | None = None
+    ) -> bool:
         width, height = image.size
         x, y, w, h = face
         cx, cy = (x + w / 2) * width, (y + h / 2) * height
@@ -650,6 +652,8 @@ class Analyzer:
         # distinct views and strong local cat evidence without human support in either.
         tight, wide = round(extent), round(1.25 * extent)
         if not 0 < tight < wide <= min(width, height):
+            if trace is not None:
+                trace.append({"result": "invalid_crop_sizes"})
             return False
         for side in (tight, wide):
             left = max(0, min(width - side, round(cx - side / 2)))
@@ -663,9 +667,21 @@ class Analyzer:
             lo = np.maximum(boxes[:, :2] - half, center - 0.15)
             hi = np.minimum(boxes[:, :2] + half, center + 0.15)
             local = np.prod(np.maximum(hi - lo, 0), axis=1) >= 0.5 * 0.30**2
-            if not np.all(people[local] < CAT_FACE_PERSON_LIMIT):
+            person = not np.all(people[local] < CAT_FACE_PERSON_LIMIT)
+            cat = np.any(cats[local] >= CAT_FACE_SCORE)
+            if trace is not None:
+                trace.append(
+                    {
+                        "view": "tight" if side == tight else "wide",
+                        "side": side,
+                        "cat": round(float(cats[local].max()), 5) if local.any() else None,
+                        "person": round(float(people[local].max()), 5) if local.any() else None,
+                        "result": "person" if person else "cat" if cat else "insufficient_cat",
+                    }
+                )
+            if person:
                 return False
-            if not np.any(cats[local] >= CAT_FACE_SCORE):
+            if not cat:
                 # Never retry a weak tight crop: the wider view may just see
                 # the surrounding cat. For large faces with inconclusive
                 # context, check both crops once more on a filtered copy.
@@ -674,7 +690,7 @@ class Analyzer:
                 smaller = image.copy()
                 size = (CAT_FACE_RETRY_EDGE, CAT_FACE_RETRY_EDGE)
                 smaller.thumbnail(size, Image.Resampling.LANCZOS)
-                return self._cat_face(smaller, face)
+                return self._cat_face(smaller, face, trace)
         return True
 
     def _object_scores(self, rgb: MatLike) -> tuple[Vector, Vector, Vector]:
