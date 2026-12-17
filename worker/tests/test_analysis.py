@@ -936,8 +936,9 @@ class ConcurrentEditsTest(unittest.TestCase):
             self.db.execute(
                 """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,manual_model) VALUES
                    ('face','a','person',.1,.2,.04,.04,?,NULL),
-                   ('drawn','a','person',.5,.1,.4,.4,'manual',?)""",
-                (FACE_ONLY_MODEL, PERSON_MODEL),
+                   ('drawn','a','person',.5,.1,.4,.4,'manual',?),
+                   ('worker:body','a','person',.2,.05,.2,.6,?,NULL)""",
+                (FACE_ONLY_MODEL, PERSON_MODEL, BODY_MODEL),
             )
             self.db.execute("INSERT INTO labels VALUES('face','Rose'),('drawn','Fern')")
             self.db.execute("INSERT INTO rejections VALUES('face','Sam')")
@@ -966,9 +967,10 @@ class ConcurrentEditsTest(unittest.TestCase):
         )
         extend_regions(self.db, self.analysis)
         self.assertEqual(self.analysis.retry_faces.call_count, 2)
-        additions = """SELECT photo_id,x,y,w,h FROM regions
+        # Only the new face remains, not the body fallback from before the rescan.
+        automatic = """SELECT photo_id,x,y,w,h FROM regions
                        WHERE id GLOB 'worker:*' ORDER BY photo_id"""
-        self.assertEqual(self.db.execute(additions).fetchall(), [("a", *added.box)])
+        self.assertEqual(self.db.execute(automatic).fetchall(), [("a", *added.box)])
         self.assertEqual(
             self.db.execute("""SELECT id,model,x,y,w,h,embedding,background
                 FROM classified_regions WHERE id IN ('drawn','face') ORDER BY id""").fetchall(),
@@ -994,7 +996,7 @@ class ConcurrentEditsTest(unittest.TestCase):
         self.analysis.recognize_drawing.assert_called_once()
         self.assertEqual(self.analysis.retry_faces.call_count, 4)
         self.assertEqual(
-            self.db.execute(additions).fetchall(), [("a", *added.box), ("b", *large.box)]
+            self.db.execute(automatic).fetchall(), [("a", *added.box), ("b", *large.box)]
         )
 
     def test_new_drawings_supply_confirmed_evidence_once_and_yield_to_edits(self) -> None:

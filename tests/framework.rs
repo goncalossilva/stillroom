@@ -226,6 +226,64 @@ fn background_upgrade_removes_only_ineligible_labels_and_their_dependent_plans()
 }
 
 #[test]
+fn redundant_body_upgrade_keeps_reviews_and_invalidates_future_plans_once() -> Test {
+    let data = tempfile::tempdir()?;
+    migrate(data.path())?;
+    let db = Connection::open(data.path().join("stillroom.sqlite3"))?;
+    let upgrade = "DELETE FROM migrations WHERE migration LIKE '%remove_redundant_bodies'";
+    db.execute(upgrade, [])?;
+    db.execute_batch(
+        "INSERT INTO photos(id,width,height,source,thumb,model,excluded)
+         SELECT column1,100,100,'s','t','ready',column1='excluded'
+         FROM (VALUES ('face'),('aligned'),('confirmed'),('rejected'),('pinned'),('split'),
+                      ('drawing'),('excluded'),('overlap'),('background'));
+         INSERT INTO regions(id,photo_id,kind,x,y,w,h,model)
+         SELECT 'worker:'||id,id,'person',.2,.1,.3,.7,'yolox22-person:v3' FROM photos;
+         INSERT INTO regions(id,photo_id,kind,x,y,w,h,model)
+         SELECT id,id,'person',.15,.1,.2,.2,'yunet23:v4' FROM photos;
+         UPDATE regions SET model='yunet23-sface21:v1',embedding=zeroblob(512) WHERE id='aligned';
+         UPDATE regions SET model='manual' WHERE id='drawing';
+         UPDATE regions SET x=.09 WHERE id='overlap';
+         UPDATE regions SET x=.25,w=.04,h=.04 WHERE id='background';
+         INSERT INTO regions(id,photo_id,kind,x,y,w,h,model)
+             VALUES('lead','background','person',.6,.1,.3,.3,'yunet23:v4');
+         UPDATE regions SET cluster_id='manual:merge:pin' WHERE id='worker:pinned';
+         INSERT INTO labels VALUES('worker:confirmed','Ana'),('drawing','Rose');
+         INSERT INTO rejections VALUES('worker:rejected','Ana');
+         INSERT INTO subject_separations VALUES('worker:split','apart',0),('aligned','apart',1);
+         INSERT INTO frames(id,name,host,orientation,width,height,token,next_wake)
+             VALUES('f','Hall','host','portrait',10,20,'token','next');",
+    )?;
+    let plan =
+        "INSERT INTO plans(frame_id,slot,photo_id,reason) VALUES('f','next','face','chosen')";
+    let state = || {
+        db.query_row(
+            "SELECT library_revision,(SELECT count(*) FROM plans) FROM config",
+            [],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        )
+    };
+    let region_ids = |sql| db.query_row(sql, [], |row| row.get::<_, String>(0));
+    let all_regions = "SELECT group_concat(id ORDER BY id) FROM regions";
+    let survivors = region_ids(
+        "SELECT group_concat(id ORDER BY id) FROM regions
+         WHERE id NOT IN ('worker:face','worker:aligned')",
+    )?;
+    db.execute(plan, [])?;
+    let (before, _) = state()?;
+    migrate(data.path())?;
+    assert_eq!(region_ids(all_regions)?, survivors);
+    assert_eq!(state()?, (before + 1, 0));
+
+    // A catalog with no redundant bodies must keep its plans and revision.
+    db.execute(upgrade, [])?;
+    db.execute(plan, [])?;
+    migrate(data.path())?;
+    assert_eq!(state()?, (before + 1, 1));
+    Ok(())
+}
+
+#[test]
 fn lan_dashboard_works_without_a_session_and_shares_the_worker_catalog() -> Test {
     let temp = tempfile::tempdir()?;
     let data = temp.path();

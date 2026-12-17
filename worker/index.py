@@ -42,6 +42,7 @@ from .subjects import Group, identity_groups, possible_merges
 ASCII_LOWER = str.maketrans(ascii_uppercase, ascii_lowercase)
 NAME_FLOORS = {PERSON_MODEL: 0.52, CAT_MODEL: 0.80}
 
+REMOVE_REDUNDANT_BODIES = Path(__file__).with_name("remove_redundant_bodies.sql").read_text()
 AUTOMATIC_CAT = "r.kind='cat' AND r.model=? AND r.id GLOB 'worker:*'"
 
 
@@ -371,7 +372,11 @@ def extend_regions(db: sqlite3.Connection, analysis: Analyzer) -> None:
                         discard_region(db, rid)
                     db.executemany("UPDATE regions SET model=?,embedding=? WHERE id=?", evidence)
                     if people:
-                        save_detections(db, pid, people, remaining)
+                        written = save_detections(db, pid, people, remaining)
+                        if rescan and written:
+                            # On upgrades that skipped the previous release, the migration
+                            # ran before this photo gained its missing face.
+                            db.execute(REMOVE_REDUNDANT_BODIES, (pid,))
                     if rescan:
                         db.execute("DELETE FROM worker_face_rescan WHERE photo_id=?", (pid,))
                 if head is not None:

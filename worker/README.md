@@ -26,7 +26,7 @@ The importer reads [date evidence](dates.py) before stripping metadata. On upgra
 
 On upgrade, the worker redetects people once on previously analyzed photos, without using old boxes to guide detection. An old face keeps its ID and reviews only for a unique match in both directions (IoU ≥ 0.50, no competing overlap above 0.30). A drawing must also cover at least 75% of the face and have no competing claim. A previously disputed drawing needs the crop check to confirm the same face. The worker uses the new box and prefers the new vector. It removes unmatched and ambiguous old regions, including drawn people, and never transfers reviews from a body. Faces that become background lose their labels.
 
-If the people refresh already ran, the worker instead checks both upright scales and both quarter turns once at the new detection threshold. It adds missed faces and retries missing alignments, including uncontested drawings. Existing boxes, vectors, names and reviews stay in place.
+If the people refresh already ran, the worker instead checks both upright scales and both quarter turns once at the new detection threshold. It adds missed faces and retries missing alignments, including uncontested drawings. The migration and rescan remove unreviewed foreground body boxes that contain the center of a detected foreground face. Existing face boxes, drawings, vectors, names and reviews stay in place.
 
 A separate one-time check applies the same two-crop test to saved automatic faces inside automatic cats, including unnamed matches and suggestions. It skips drawings and faces with confirmations, rejections, manual groups or separation decisions. It does not redetect cats or change their recognition crops.
 

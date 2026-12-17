@@ -21,6 +21,7 @@ RUN mkdir src && echo 'fn main() {}' > src/main.rs && cargo fetch --locked
 FROM scratch AS rust-source
 COPY src/ /src/
 COPY database/ /database/
+COPY worker/*.sql /worker/
 COPY static/ /static/
 COPY --from=dashboard-build /app/dist/*.js /dist/
 
@@ -92,7 +93,7 @@ RUN groupadd --system --gid 10001 stillroom && \
     install -d -m 0700 -o stillroom -g stillroom /data
 COPY --link --from=model-download /models /models
 COPY --from=python-deps /opt/venv /opt/venv
-COPY worker/*.py ./worker/
+COPY worker/*.py worker/*.sql ./worker/
 COPY LICENSE static/fonts/OFL.txt /usr/share/doc/stillroom/
 COPY worker/licenses/ /usr/share/doc/stillroom/models/
 COPY --from=rust-build /usr/local/bin/stillroom /usr/local/bin/stillroom
