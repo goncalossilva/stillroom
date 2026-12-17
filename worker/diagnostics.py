@@ -10,7 +10,7 @@ from pathlib import Path
 from PIL import Image
 
 from .index import SavedRegion, saved_regions
-from .inference import CAT_FACE_RETRY_EDGE, CAT_MODEL, Analyzer
+from .inference import CAT_FACE_RETRY_EDGE, CAT_MODEL, RF_DETR_EDGE, Analyzer, Box
 from .models import MODEL_DIR, atomic_output
 
 RECHECK = "2026_12_17_000000_recheck_faces_inside_cats"
@@ -107,19 +107,42 @@ def check(analysis: Analyzer, face: SavedRegion, source: str) -> dict[str, objec
                 "source_cat": cat,
                 "views": views,
             }
-            if not cat and len(views) <= 2 and max(image.size) > CAT_FACE_RETRY_EDGE:
-                # Independently compare the preview scale, not a production decision.
-                image.thumbnail(
-                    (CAT_FACE_RETRY_EDGE, CAT_FACE_RETRY_EDGE), Image.Resampling.LANCZOS
-                )
-                comparison: list[dict[str, object]] = []
-                analysis._cat_face(image, face.region.box, comparison)
-                result["comparison_512"] = comparison
+            if max(image.size) > CAT_FACE_RETRY_EDGE:
+                # Independent comparisons, including views the production check short-circuits.
+                result["source_detail"] = compare(analysis, image, face.region.box, filtered=True)
+                for edge in (1280, 640, CAT_FACE_RETRY_EDGE):
+                    small = image.copy()
+                    small.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+                    result[f"comparison_{edge}"] = compare(analysis, small, face.region.box)
             return result
     except FileNotFoundError:
         return {"decision": "missing_model" if Path(source).is_file() else "missing_source"}
     except Exception:
         return {"decision": "check_failed"}
+
+
+def compare(
+    analysis: Analyzer, image: Image.Image, face: Box, *, filtered: bool = False
+) -> list[dict[str, object]]:
+    x, y, w, h = face
+    cx, cy = (x + w / 2) * image.width, (y + h / 2) * image.height
+    extent = max(w * image.width, h * image.height)
+    results = []
+    for scale in (0.8, 1.0, 1.25):
+        side = round(extent * scale)
+        if not 0 < side <= min(image.size):
+            continue
+        left = max(0, min(image.width - side, round(cx - side / 2)))
+        top = max(0, min(image.height - side, round(cy - side / 2)))
+        crop = image.crop((left, top, left + side, top + side))
+        center = ((cx - left) / side, (cy - top) / side)
+        scores: dict[str, object] = {"scale": scale, "scores": analysis.local_scores(crop, center)}
+        if filtered and side > RF_DETR_EDGE:
+            for method in (Image.Resampling.LANCZOS, Image.Resampling.BOX):
+                resized = crop.resize((RF_DETR_EDGE, RF_DETR_EDGE), method)
+                scores[method.name] = analysis.local_scores(resized, center)
+        results.append(scores)
+    return results
 
 
 if __name__ == "__main__":

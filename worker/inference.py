@@ -693,6 +693,19 @@ class Analyzer:
                 return self._cat_face(smaller, face, trace)
         return True
 
+    def local_scores(
+        self, crop: Image.Image, center: tuple[float, float]
+    ) -> dict[str, float | None]:
+        boxes, cats, people = self._object_scores(np.asarray(crop))
+        half = boxes[:, 2:] / 2
+        lo = np.maximum(boxes[:, :2] - half, np.asarray(center) - 0.15)
+        hi = np.minimum(boxes[:, :2] + half, np.asarray(center) + 0.15)
+        local = np.prod(np.maximum(hi - lo, 0), axis=1) >= 0.5 * 0.30**2
+        return {
+            "cat": round(float(cats[local].max()), 5) if local.any() else None,
+            "person": round(float(people[local].max()), 5) if local.any() else None,
+        }
+
     def _object_scores(self, rgb: MatLike) -> tuple[Vector, Vector, Vector]:
         tensor = _imagenet_input(cv2.resize(rgb, (RF_DETR_EDGE, RF_DETR_EDGE)))
         dets, labels = self.rfdetr.run(["dets", "labels"], {"input": tensor})
