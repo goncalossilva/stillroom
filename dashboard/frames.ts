@@ -413,6 +413,7 @@ function frameCard(
   occasion?: State['rules'][number],
 ) {
   const { panel, src, crop, label, missing } = current;
+  const previewStatus = !next.src ? 'No new photo' : shared ? 'Shared pick' : '';
   const battery =
     frame.battery != null && frame.battery >= 0 && frame.battery <= 20
       ? helpButton(
@@ -434,10 +435,10 @@ function frameCard(
     </div>
     <div>
       <p class="caption"><span>${html(panel.orientation)}<span data-picture-status>${src ? label : missing}</span></span>
-        <span>${html(frame.orientation)}<span data-preview-status>${next.src ? '' : 'No new photo'}</span></span></p>
+        <span>${html(frame.orientation)}<span data-preview-status>${previewStatus}</span></span></p>
       ${frameTitle(frame)}
       <div class="spread preview-status">
-        <p class="help" role="status">${frameWake(frame, timezone)}${shared ? '<span class="on-preview"> · Shared pick</span>' : ''}</p>
+        <p class="help" role="status">${frameWake(frame, timezone)}</p>
         ${next.src ? button('Show now', 'frame-show', { id: frame.id, plain: true, extra: `aria-label="Show now on ${html(frame.name)}"` }) : ''}
       </div>
       ${occasion ? `<a class="on-preview frame-occasion" href="${html(dialogHref({ date: occasion.id }, '#calendar'))}" aria-label="Special date: ${html(occasion.title)}">${icon('calendar')}${html(occasion.title)}</a>` : ''}
