@@ -31,6 +31,7 @@ export type MatchPair = [ReviewGroup, ReviewGroup];
 export function decodeState(input: unknown) {
   const data = record(input);
   const settings = record(data['settings']);
+  const calculated = record(data['calculated']);
   const cadence_unit = unit(settings['cadence_unit']);
   const { photos, photo_total, photo_days, library_revision } = decodePhotos(data, 0);
   if (!photo_days) throw new Error('The server did not send a photo date index.');
@@ -38,6 +39,12 @@ export function decodeState(input: unknown) {
     library_revision,
     frame_revision: count(data['frame_revision']),
     analysis_pending: count(data['analysis_pending']),
+    today: calendarDay(data['today']),
+    calculated: {
+      easter: list(calculated['easter'], calendarDay),
+      carnival: list(calculated['carnival'], calendarDay),
+      first_sunday_of_may: list(calculated['first_sunday_of_may'], calendarDay),
+    },
     settings: {
       timezone: text(settings['timezone']),
       cadence: count(settings['cadence']),
@@ -308,9 +315,10 @@ function panel(p: Record<string, unknown>) {
 
 function preview(input: unknown) {
   const p = record(input);
+  const rule_id = nullable(p['rule_id'], integer);
   const reason = text(p['reason']);
-  if (p['photo_id'] === null && p['crop'] === null) return { photo_id: null, crop: null, reason };
-  return { photo_id: text(p['photo_id']), crop: crop(p['crop']), reason };
+  if (p['photo_id'] === null && p['crop'] === null) return { photo_id: null, crop: null, reason, rule_id };
+  return { photo_id: text(p['photo_id']), crop: crop(p['crop']), reason, rule_id };
 }
 
 function rule(input: unknown) {
@@ -346,20 +354,24 @@ function localTimes(input: unknown, cadenceUnit: Unit) {
   return times;
 }
 
+// Round-trip to catch rollover (e.g. February 30) without applying the browser's timezone.
+export function validDay(iso: string): boolean {
+  const date = new Date(`${iso}T00:00:00Z`);
+  return date.getUTCFullYear() >= 1 && date.toISOString().slice(0, 10) === iso;
+}
+
+function calendarDay(input: unknown) {
+  const value = text(input);
+  if (!validDay(value)) throw new Error('Invalid calendar date.');
+  return value;
+}
+
 function dates(r: Record<string, unknown>) {
   const kind = dateKind(r['kind']);
   if (kind === 'once' || kind === 'annual') {
     const day = (input: unknown) => {
       const value = text(input);
-      // Annual dates can omit the year. Round-trip to catch rollover (e.g. February 30).
-      const iso = kind === 'annual' && value.length === 5 ? `2000-${value}` : value;
-      const date = new Date(`${iso}T00:00:00Z`);
-      if (
-        Number.isNaN(date.valueOf()) ||
-        date.getUTCFullYear() < 1 ||
-        date.toISOString().slice(0, 10) !== iso
-      )
-        throw new Error('Invalid calendar date.');
+      calendarDay(kind === 'annual' && value.length === 5 ? `2000-${value}` : value);
       return value;
     };
     return { kind, start: day(r['start']), end: nullable(r['end'], day) };

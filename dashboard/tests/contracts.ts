@@ -51,7 +51,12 @@ const delivery = {
   crop: null,
   immediate: false,
 };
-const preview = { photo_id: id, reason: 'Household rotation', crop: { x: 0, y: 0, w: 1, h: 0.75 } };
+const preview = {
+  photo_id: id,
+  reason: 'Household rotation',
+  rule_id: null,
+  crop: { x: 0, y: 0, w: 1, h: 0.75 },
+};
 const frame = {
   ...panel,
   id: 'hall',
@@ -83,6 +88,12 @@ const state = {
   library_revision: 0,
   frame_revision: 1,
   analysis_pending: 1,
+  today: '2026-07-13',
+  calculated: {
+    easter: ['2026-04-05', '2027-03-28', '2028-04-16'],
+    carnival: ['2026-02-17', '2027-02-09', '2028-02-29'],
+    first_sunday_of_may: ['2026-05-03', '2027-05-02', '2028-05-07'],
+  },
   settings: { timezone: 'Europe/Lisbon', cadence: 1, cadence_unit: 'days', times: ['05:00'] },
   photos: [photo],
   photo_total: 1,
@@ -223,6 +234,7 @@ check(exactBatch.selectAllLabel === 'Select all', 'A section that fits in one ba
 check(photoNeighbor(overlap, 47, { id, index: 47 }, 1)?.id === secondId, 'Lost the next page');
 check(photoNeighbor(overlap, 47, { id: secondId, index: 48 }, -1)?.id === id, 'Lost the previous page');
 check(!photoNeighbor(overlap, 47, { id: secondId, index: 47 }, 1), 'Followed a stale gallery offset');
+invalid(() => decodeState({ ...state, today: '2026-02-29' }));
 invalid(() => decodeState({ ...state, photo_days: [] }));
 invalid(() => decodeState({ ...state, photo_days: [{ date: 'not a day', count: 1 }] }));
 check(workspace.photo_days[0]?.date === null, 'Undated photos lost');

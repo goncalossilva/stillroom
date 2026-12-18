@@ -6,7 +6,7 @@ use jiff::Timestamp;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use serde_json::{Value, json};
 
-use crate::{catalog, device, selection};
+use crate::{calendar, catalog, device, selection};
 
 mod frames;
 pub use frames::{CHANGED as PREVIEW_CHANGED, snapshot};
@@ -116,13 +116,18 @@ pub fn read_library(path: &Path, read: impl FnOnce(&Connection) -> Result<Value>
 }
 
 pub fn state_page(path: &Path, offset: usize) -> Result<Value> {
-    transact(path, |tx| {
-        selection::Planner::new(tx)?.ensure_plans(Timestamp::now())?;
-        let mut state = catalog::library(tx, offset)?;
-        state["frames"] = Value::Array(frames::list(tx)?);
-        Ok(state)
-    })
-    .map_err(message)
+    transact(path, |tx| state_page_at(tx, offset, Timestamp::now())).map_err(message)
+}
+
+fn state_page_at(c: &Connection, offset: usize, now: Timestamp) -> StoreResult<Value> {
+    let mut planner = selection::Planner::new(c)?;
+    planner.ensure_plans(now)?;
+    let today = planner.local_date(now);
+    let mut state = catalog::library(c, offset)?;
+    state["today"] = json!(today.to_string());
+    state["calculated"] = json!(calendar::calculated_dates(today.year()));
+    state["frames"] = Value::Array(frames::list(c, &mut planner)?);
+    Ok(state)
 }
 
 pub fn thumb(path: &Path, id: &str) -> Result<PathBuf> {

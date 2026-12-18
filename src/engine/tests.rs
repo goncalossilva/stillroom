@@ -548,6 +548,26 @@ fn default_refresh_time_applies_only_to_new_catalogs() -> Test {
 }
 
 #[test]
+fn calendar_state_uses_the_local_year_for_calculated_dates() -> Test {
+    let dir = tempdir()?;
+    let db = dir.path().join("db");
+    init(&db)?;
+    let c = connect(&db)?;
+    c.execute("UPDATE config SET timezone='Asia/Tokyo'", [])?;
+    let state = super::state_page_at(&c, 0, parse("2026-12-31T15:00:00Z")?)?;
+    assert_eq!(state["today"], "2027-01-01");
+    assert_eq!(
+        state["calculated"],
+        json!({
+            "easter": ["2027-03-28", "2028-04-16", "2029-04-01"],
+            "carnival": ["2027-02-09", "2028-02-29", "2029-02-13"],
+            "first_sunday_of_may": ["2027-05-02", "2028-05-07", "2029-05-06"],
+        })
+    );
+    Ok(())
+}
+
+#[test]
 fn frame_links_follow_the_registration_when_rooms_are_reordered() -> Test {
     let dir = tempdir()?;
     let db = dir.path().join("db");
@@ -793,23 +813,40 @@ fn cached_preview_does_not_apply_yesterdays_birthday_to_a_late_frame() -> Test {
     register(&db, "kitchen", &stamp(after))?;
     import(&db, "ordinary")?;
     import(&db, "other")?;
-    let c = connect(&db)?;
-    c.execute("INSERT INTO rules(title,kind,start,frame_ids,names,themes,priority) VALUES('Birthday','annual','06-23','[\"hall\"]','[\"Ana\"]','[]',1)", [])?;
-    Planner::new(&c)?.ensure_plans(before)?;
-    let chosen = |frame: &str| {
-        c.query_row(
-            "SELECT photo_id FROM plans WHERE frame_id=?",
-            [frame],
-            |r| r.get::<_, Option<String>>(0),
-        )
-    };
-    assert_eq!(chosen("hall")?, None, "no confirmed birthday photos");
-    let reserved = chosen("kitchen")?.ok_or("missing kitchen preview")?;
+    connect(&db)?.execute_batch(
+        "INSERT INTO rules(id,title,kind,start,frame_ids,names,themes,priority) VALUES
+         (1,'Household occasion','annual','06-23','[]','[]','[]',0),
+         (2,'Birthday','annual','06-23','[\"hall\"]','[\"Ana\"]','[]',1),
+         (3,'Kitchen occasion','annual','06-24','[\"kitchen\"]','[]','[]',1);",
+    )?;
+    let state = |now| super::transact(&db, |tx| super::state_page_at(tx, 0, now));
+    let first = state(before)?;
+    let hall = &first["frames"][0]["preview"];
+    let kitchen = &first["frames"][1]["preview"];
+    assert_eq!(hall["rule_id"], 2);
+    assert_eq!(
+        hall["photo_id"],
+        Value::Null,
+        "no confirmed birthday photos"
+    );
+    assert_eq!(
+        kitchen["rule_id"], 3,
+        "its scheduled day is already tomorrow"
+    );
+    let reserved = kitchen["photo_id"]
+        .as_str()
+        .ok_or("missing kitchen preview")?;
 
     // Both frames are due now. Replanning both would give hall the kitchen's photo.
-    Planner::new(&c)?.ensure_plans(after)?;
-    assert_ne!(chosen("hall")?.ok_or("missing hall preview")?, reserved);
-    assert_eq!(chosen("kitchen")?, Some(reserved));
+    let late = state(after)?;
+    let hall = &late["frames"][0]["preview"];
+    assert_eq!(hall.get("rule_id"), Some(&Value::Null));
+    assert_ne!(
+        hall["photo_id"].as_str().ok_or("missing hall preview")?,
+        reserved
+    );
+    assert_eq!(&late["frames"][1]["preview"], kitchen);
+    assert_eq!(state(after)?["frames"], late["frames"]);
     Ok(())
 }
 

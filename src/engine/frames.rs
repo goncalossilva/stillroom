@@ -11,12 +11,12 @@ use crate::selection::Planner;
 use crate::timestamps::stamp;
 use crate::{catalog, device};
 
-pub(super) fn list(c: &Connection) -> StoreResult<Vec<Value>> {
+pub(super) fn list(c: &Connection, planner: &mut Planner<'_>) -> StoreResult<Vec<Value>> {
     // Registrations are updated in place. Link to the registration, not its serial,
     // current IP address or position in the alphabetical list.
     let mut query = c.prepare(
         "SELECT f.id,f.name,f.host,f.orientation,f.width,f.height,f.battery,f.last_seen,f.next_wake,
-                p.photo_id,p.reason,f.version,f.snapshot IS NOT NULL,f.rowid,f.smart_enhance
+                p.photo_id,p.reason,f.version,f.snapshot IS NOT NULL,f.rowid,f.smart_enhance,p.local_day
          FROM frames f JOIN plans p ON p.frame_id=f.id ORDER BY f.name,f.id",
     )?;
     let mut history = c.prepare(
@@ -36,6 +36,8 @@ pub(super) fn list(c: &Connection) -> StoreResult<Vec<Value>> {
         let orientation: String = r.get(3)?;
         let (width, height) = (r.get(4)?, r.get(5)?);
         let photo: Option<String> = r.get(9)?;
+        let day: String = r.get(15)?;
+        let rule_id = planner.rule_id(&id, day.parse()?)?;
         let crop = photo
             .as_deref()
             .map(|p| photo_crop(c, p, width, height, &orientation))
@@ -53,7 +55,7 @@ pub(super) fn list(c: &Connection) -> StoreResult<Vec<Value>> {
             "battery": r.get::<_,Option<u8>>(6)?, "last_seen": r.get::<_,Option<String>>(7)?, "next_wake":r.get::<_,String>(8)?,
             "version": r.get::<_,Option<String>>(11)?, "snapshot": r.get::<_,bool>(12)?,
             "link_id": r.get::<_,i64>(13)?, "smart_enhance": r.get::<_,bool>(14)?,
-            "preview": {"photo_id": photo, "reason": r.get::<_,String>(10)?, "crop": crop}, "history": history
+            "preview": {"photo_id": photo, "reason": r.get::<_,String>(10)?, "crop": crop, "rule_id": rule_id}, "history": history
         }));
     }
     Ok(frames)

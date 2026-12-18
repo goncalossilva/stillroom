@@ -1,4 +1,6 @@
 //! Calendar values shared by catalog writes and planner reads.
+use std::collections::BTreeMap;
+
 use jiff::{
     ToSpan,
     civil::{Date, Time, Weekday},
@@ -22,6 +24,12 @@ pub(crate) enum RuleDates {
     FirstSundayOfMay,
 }
 
+const CALCULATED: [(&str, RuleDates); 3] = [
+    ("easter", RuleDates::Easter { days_before: 0 }),
+    ("carnival", RuleDates::Easter { days_before: 47 }),
+    ("first_sunday_of_may", RuleDates::FirstSundayOfMay),
+];
+
 impl RuleDates {
     pub(crate) fn parse(
         kind: &str,
@@ -31,13 +39,16 @@ impl RuleDates {
         let annual = match kind {
             "once" => false,
             "annual" => true,
-            "easter" | "carnival" | "first_sunday_of_may" if start.is_some() || end.is_some() => {
-                return Err("This date is calculated automatically".into());
+            _ => {
+                let (_, dates) = CALCULATED
+                    .into_iter()
+                    .find(|(name, _)| *name == kind)
+                    .ok_or("Choose a valid date type")?;
+                if start.is_some() || end.is_some() {
+                    return Err("This date is calculated automatically".into());
+                }
+                return Ok(dates);
             }
-            "easter" => return Ok(Self::Easter { days_before: 0 }),
-            "carnival" => return Ok(Self::Easter { days_before: 47 }),
-            "first_sunday_of_may" => return Ok(Self::FirstSundayOfMay),
-            _ => return Err("Choose a valid date type".into()),
         };
         let start = parse_date(start.ok_or("Enter a start date")?, annual, "start")?;
         let end = end
@@ -80,16 +91,36 @@ impl RuleDates {
                     (a <= date && date <= b).then_some(a)
                 })
             }
-            Self::Easter { days_before } => {
-                let event = easter(date.year())?.checked_sub(days_before.days()).ok()?;
-                (date == event).then_some(event)
-            }
-            Self::FirstSundayOfMay => {
-                (date.month() == 5 && date.day() <= 7 && date.weekday() == Weekday::Sunday)
-                    .then_some(date)
-            }
+            Self::Easter { .. } | Self::FirstSundayOfMay => self
+                .calculated_in(date.year())
+                .filter(|&event| date == event),
         }
     }
+
+    fn calculated_in(&self, year: i16) -> Option<Date> {
+        match *self {
+            Self::Easter { days_before } => easter(year)?.checked_sub(days_before.days()).ok(),
+            Self::FirstSundayOfMay => Date::new(year, 5, 1)
+                .ok()?
+                .nth_weekday_of_month(1, Weekday::Sunday)
+                .ok(),
+            Self::Once { .. } | Self::Annual { .. } => None,
+        }
+    }
+}
+
+pub(crate) fn calculated_dates(year: i16) -> BTreeMap<&'static str, Vec<String>> {
+    // These three local calendar years cover the planner's 730-day search.
+    CALCULATED
+        .into_iter()
+        .map(|(name, dates)| {
+            let events = (year..=year + 2)
+                .filter_map(|year| dates.calculated_in(year))
+                .map(|date| date.to_string())
+                .collect();
+            (name, events)
+        })
+        .collect()
 }
 
 pub(crate) fn parse_timezone(name: &str) -> Result<TimeZone, &'static str> {

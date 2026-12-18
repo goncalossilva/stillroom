@@ -18,8 +18,8 @@ pub(crate) const THEME_FLOOR: f64 = 0.65;
 const RECENT_OFFERS: i64 = 12;
 const NEAR_DUPLICATE: f64 = 0.92;
 
-/// Coordinate previews and wakes using one calendar per transaction. A cache hit on the
-/// dashboard needs the time zone, but doesn't need to decode the rules or read the library.
+/// Coordinate previews and wakes using one calendar per transaction. Cached previews
+/// still use the calendar for diagnostics but don't need to rerank the library.
 pub(crate) struct Planner<'db> {
     db: &'db Connection,
     zone: TimeZone,
@@ -45,6 +45,14 @@ impl<'db> Planner<'db> {
             return Ok(());
         }
         batch.save(db, self.calendar()?)
+    }
+
+    pub(crate) fn local_date(&self, at: Timestamp) -> Date {
+        self.zone.to_datetime(at).date()
+    }
+
+    pub(crate) fn rule_id(&mut self, frame: &str, day: Date) -> Result<Option<i64>> {
+        Ok(self.calendar()?.active(frame, day).map(|(rule, _)| rule.id))
     }
 
     pub(crate) fn next(&mut self, frame: &str, after: Timestamp) -> Result<Timestamp> {
@@ -190,6 +198,7 @@ struct Calendar {
 }
 
 struct Rule {
+    id: i64,
     title: String,
     dates: RuleDates,
     frames: Vec<String>,
@@ -215,7 +224,7 @@ impl Calendar {
             Cadence::Hours(_) => anchor.ok_or("Missing hourly start date")?.parse()?,
         };
         let mut statement = db.prepare(&format!(
-            "SELECT title,kind,start,end,frame_ids,names,themes,cadence,times,cadence_unit
+            "SELECT title,kind,start,end,frame_ids,names,themes,cadence,times,cadence_unit,id
              FROM rules {RULE_ORDER}",
         ))?;
         let mut rows = statement.query([])?;
@@ -238,6 +247,7 @@ impl Calendar {
                 times.as_ref().map_or(0, Vec::len),
             )?;
             rules.push(Rule {
+                id: row.get(10)?,
                 title,
                 dates,
                 frames: string_list(row, 4)?,
