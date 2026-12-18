@@ -165,8 +165,7 @@ export function createCalendar({ state, save }: { state: () => State; save: Save
       )}
     </div>
     ${scheduleFields(settings, { rule })}
-    <p class="help">If nothing matches, the frame keeps its picture.</p>
-    ${formErrorMarkup()}<div class="form-footer">${rule ? button('Delete rule', 'rule-delete', { danger: true, id: rule.id }) : ''}<button type="submit" class="button primary">Save</button></div>
+    ${formErrorMarkup()}<div class="form-footer">${rule ? button('Delete', 'rule-delete', { danger: true, id: rule.id }) : ''}<button type="submit" class="button primary">Save</button></div>
   </form>`,
       true,
     );
@@ -213,7 +212,7 @@ export function createCalendar({ state, save }: { state: () => State; save: Save
   function confirmDelete(rule: Rule): void {
     dialog(
       'Delete special date?',
-      `<form class="stack"><p>“${html(rule.title)}” will no longer affect your frames. Your photos and themes are not changed.</p>${formErrorMarkup()}<div class="form-footer">${button('Keep rule', 'rule-edit', { id: rule.id })}<button type="submit" class="button danger">Delete rule</button></div></form>`,
+      `<form class="stack"><p>“${html(rule.title)}” will no longer affect your frames. Your photos and themes are not changed.</p>${formErrorMarkup()}<div class="form-footer">${button('Keep date', 'rule-edit', { id: rule.id })}<button type="submit" class="button danger">Delete</button></div></form>`,
     );
     bindForm(required('.dialog-body form', HTMLFormElement, modal), () =>
       save({ op: 'rule_delete', id: rule.id, previous: rule }, 'Special date deleted.', { close: true }),
