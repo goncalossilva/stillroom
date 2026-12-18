@@ -535,7 +535,7 @@ fn default_refresh_time_applies_only_to_new_catalogs() -> Test {
     let dir = tempdir()?;
     let db = dir.path().join("db");
     init(&db)?;
-    assert_eq!(state_page(&db, 0)?["settings"]["times"], json!(["05:00"]));
+    assert_eq!(state_page(&db, 0)?["settings"]["times"], json!(["04:00"]));
 
     connect(&db)?.execute("UPDATE config SET times='[\"09:00\"]'", [])?;
     let wake = "2027-06-24T08:00:00Z";

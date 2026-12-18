@@ -27,7 +27,7 @@ Run `docker compose up -d`, then open that address.
 ## Your first frame
 
 1. **Photos → Upload photos.** Choose JPEG, PNG, HEIC or HEIF files. Keep your originals. Stillroom saves a resized JPEG and a thumbnail.
-2. **Calendar → Default schedule.** Check the timezone and refresh times. The default is daily at 05:00 in `Europe/Lisbon`.
+2. **Calendar → Default schedule.** Check the timezone and refresh times. The default is daily at 04:00 in `Europe/Lisbon`.
 3. **Frames → Add frame.** Wake your Canvas, then confirm the device and orientation. Registration replaces the frame’s existing schedule.
 4. **Frames → Preview.** See what’s coming at the next wake. If the frame is awake, **Show now** sends the photo without changing the schedule.
 

@@ -1068,7 +1068,7 @@ mod tests {
         );
         assert_eq!(
             calendar.next("kitchen", at("2027-01-03T11:00:00Z")?)?,
-            at("2027-01-04T05:00:00Z")?
+            at("2027-01-04T04:00:00Z")?
         );
         Ok(())
     }
@@ -1141,7 +1141,7 @@ mod tests {
         let before = at("2026-12-30T23:00:00Z")?;
         assert_eq!(
             planner.next("kitchen", before)?,
-            at("2026-12-31T05:00:00Z")?
+            at("2026-12-31T04:00:00Z")?
         );
         assert_eq!(planner.next("hall", before)?, at("2026-12-31T21:15:00Z")?);
         assert_eq!(
@@ -1150,7 +1150,7 @@ mod tests {
         );
         assert_eq!(
             planner.next("hall", at("2027-01-01T22:15:00Z")?)?,
-            at("2027-01-02T05:00:00Z")?
+            at("2027-01-02T04:00:00Z")?
         );
         Ok(())
     }
