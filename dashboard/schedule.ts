@@ -10,7 +10,14 @@ export function scheduleLabel(
   return `${cadenceLabel(cadence, cadenceUnit)}${cadenceUnit === 'hours' ? ' from ' : daySeparator}${times.join(', ')}`;
 }
 
-export function cadenceLabel(cadence: number, cadenceUnit: Unit = 'days'): string {
+export function ruleScheduleLabel(rule: Rule): string {
+  if (rule.cadence_unit === 'hours') return scheduleLabel(rule);
+  const repeats = rule.end && rule.end !== rule.start && rule.cadence;
+  const interval = repeats ? cadenceLabel(repeats) : '';
+  return [interval, rule.times?.join(', ')].filter(Boolean).join(' at ');
+}
+
+function cadenceLabel(cadence: number, cadenceUnit: Unit = 'days'): string {
   if (cadenceUnit === 'hours') return cadence === 1 ? 'Every hour' : `Every ${cadence} hours`;
   return cadence === 1 ? 'Daily' : `Every ${cadence} days`;
 }
@@ -87,12 +94,14 @@ export function setupSchedule(
     if (mode === 'default') return { cadence_unit: 'days', cadence: null, times: null };
     if (mode === 'hours') return { cadence_unit: mode, cadence: Number(hours.value), times: [start.value] };
     const times = [...new Set(values(form, 'times'))].sort();
-    const cadence = days.disabled ? (saved?.cadence ?? null) : Number(days.value);
-    // Editing a name or filter must not freeze an inherited interval or time.
+    // A one-day date has no repeat interval. Keep a day-only override distinct
+    // from Default: it can inherit a start time without inheriting hourly repeats.
+    const inheritTimes = saved?.cadence && !saved.times && times.join() === defaults.times.join();
+    const cadence = days.disabled ? (inheritTimes ? 1 : null) : Number(days.value);
     return {
       cadence_unit: 'days',
       cadence: saved?.cadence === null && cadence === defaultDays ? null : cadence,
-      times: saved?.cadence && !saved.times && times.join() === defaults.times.join() ? null : times,
+      times: inheritTimes ? null : times,
     };
   };
 }

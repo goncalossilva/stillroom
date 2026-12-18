@@ -13,6 +13,7 @@ import {
 } from '../contracts.js';
 import { PhotoLayout, PhotoSelection, photoNeighbor, photoStatus } from '../grid.js';
 import { dialogHref, dialogParams, frameDialogHash, photoDialogParams, photoHref } from '../routing.js';
+import { ruleScheduleLabel } from '../schedule.js';
 
 // A small household in the shape returned by engine::state_page. Older confirmed
 // deliveries lack a crop; the next scheduled pick always has one if there's a photo.
@@ -115,6 +116,12 @@ function invalid(decode: () => unknown) {
 }
 
 const workspace = decodeState(state);
+const [single, range] = decodeState({
+  ...state,
+  rules: [null, '06-28'].map(end => ({ ...rule, end, cadence: 2, times: ['09:00'] })),
+}).rules;
+check(!!single && ruleScheduleLabel(single) === '09:00', 'A single day cannot repeat every two days');
+check(!!range && ruleScheduleLabel(range) === 'Every 2 days at 09:00', 'Missing repeat interval');
 check(workspace.frames[0]?.preview.crop?.h === 0.75, 'Scheduled crop lost');
 check(workspace.frames[0]?.history[0]?.crop === null, 'Legacy delivery rejected');
 check(

@@ -3,7 +3,7 @@ import { dateKind, type DateKind, type Rule, type State } from './contracts.js';
 import { bindForm, dialog, formEnd, formErrorMarkup, linkDialog, modal, workspace } from './dialogs.js';
 import { $, button, formatDate, html, icon, itemById, page, required, value, values } from './dom.js';
 import { dialogHref } from './routing.js';
-import { cadenceLabel, scheduleFields, scheduleLabel, setupSchedule } from './schedule.js';
+import { ruleScheduleLabel, scheduleFields, scheduleLabel, setupSchedule } from './schedule.js';
 
 const dateKinds: Record<DateKind, string> = {
   once: 'One-off',
@@ -255,10 +255,7 @@ function ruleTarget(rule: Rule, frames: State['frames']): string {
 }
 
 function renderRule(rule: Rule, frames: State['frames']): string {
-  const schedule =
-    rule.cadence_unit === 'hours'
-      ? scheduleLabel(rule)
-      : [rule.cadence ? cadenceLabel(rule.cadence) : '', ...(rule.times ?? [])].filter(Boolean).join(' · ');
+  const schedule = ruleScheduleLabel(rule);
   const filter = [
     rule.names.length ? `Photos of ${rule.names.join(' or ')}` : '',
     rule.themes.length ? `Theme: ${rule.themes.join(' or ')}` : '',
