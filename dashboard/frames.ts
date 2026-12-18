@@ -441,7 +441,7 @@ function frameCard(
         <p class="help" role="status">${frameWake(frame, timezone)}</p>
         ${next.src ? button('Show now', 'frame-show', { id: frame.id, plain: true, extra: `aria-label="Show now on ${html(frame.name)}"` }) : ''}
       </div>
-      ${occasion ? `<a class="on-preview frame-occasion" href="${html(dialogHref({ date: occasion.id }, '#calendar'))}" aria-label="Special date: ${html(occasion.title)}">${icon('calendar')}${html(occasion.title)}</a>` : ''}
+      ${occasion ? `<a class="on-preview frame-occasion" id="frame-occasion-${frame.link_id}" href="${html(dialogHref({ date: occasion.id }, '#calendar'))}" aria-label="Special date: ${html(occasion.title)}">${icon('calendar')}${html(occasion.title)}</a>` : ''}
     </div>
   </article>`;
 }

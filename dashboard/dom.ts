@@ -135,6 +135,7 @@ export function formatDate(
 
 export function replacementControl(trigger: Element | null | undefined) {
   if (trigger instanceof HTMLAnchorElement) {
+    if (trigger.matches('.frame-occasion')) return document.getElementById(trigger.id);
     const { href, dataset } = trigger;
     const source = dataset['photoSource'];
     if (!source)
