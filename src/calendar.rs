@@ -1,7 +1,7 @@
 //! Calendar values shared by catalog writes and planner reads.
 use jiff::{
     ToSpan,
-    civil::{Date, Time},
+    civil::{Date, Time, Weekday},
     tz::TimeZone,
 };
 
@@ -19,6 +19,7 @@ pub(crate) enum RuleDates {
     Easter {
         days_before: i64,
     },
+    FirstSundayOfMay,
 }
 
 impl RuleDates {
@@ -30,15 +31,13 @@ impl RuleDates {
         let annual = match kind {
             "once" => false,
             "annual" => true,
-            "easter" | "carnival" if start.is_none() && end.is_none() => {
-                return Ok(Self::Easter {
-                    days_before: if kind == "carnival" { 47 } else { 0 },
-                });
+            "easter" | "carnival" | "first_sunday_of_may" if start.is_some() || end.is_some() => {
+                return Err("This date is calculated automatically".into());
             }
-            "easter" | "carnival" => {
-                return Err("Easter and Carnival dates are calculated automatically".into());
-            }
-            _ => return Err("Rule kind must be once, annual, easter, or carnival".into()),
+            "easter" => return Ok(Self::Easter { days_before: 0 }),
+            "carnival" => return Ok(Self::Easter { days_before: 47 }),
+            "first_sunday_of_may" => return Ok(Self::FirstSundayOfMay),
+            _ => return Err("Choose a valid date type".into()),
         };
         let start = parse_date(start.ok_or("Enter a start date")?, annual, "start")?;
         let end = end
@@ -64,7 +63,7 @@ impl RuleDates {
                 let format = |(month, day)| format!("{month:02}-{day:02}");
                 (Some(format(start)), end.map(format))
             }
-            Self::Easter { .. } => (None, None),
+            Self::Easter { .. } | Self::FirstSundayOfMay => (None, None),
         }
     }
 
@@ -84,6 +83,10 @@ impl RuleDates {
             Self::Easter { days_before } => {
                 let event = easter(date.year())?.checked_sub(days_before.days()).ok()?;
                 (date == event).then_some(event)
+            }
+            Self::FirstSundayOfMay => {
+                (date.month() == 5 && date.day() <= 7 && date.weekday() == Weekday::Sunday)
+                    .then_some(date)
             }
         }
     }

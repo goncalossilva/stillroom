@@ -11,7 +11,7 @@ export type ThemeDetail = ReturnType<typeof decodeTheme>;
 export type ThemePhoto = ReturnType<typeof themePhoto>;
 export type ThemeSection = (typeof themeSections)[number];
 export type Rule = ReturnType<typeof rule>;
-export type DateKind = 'once' | 'annual' | 'easter' | 'carnival';
+export type DateKind = 'once' | 'annual' | 'easter' | 'carnival' | 'first_sunday_of_may';
 export type Unit = 'days' | 'hours';
 export type Frame = ReturnType<typeof frame>;
 export type Delivery = Frame['history'][number];
@@ -436,7 +436,14 @@ export function unit(input: unknown): Unit {
 }
 
 export function dateKind(input: unknown): DateKind {
-  if (input === 'once' || input === 'annual' || input === 'easter' || input === 'carnival') return input;
+  if (
+    input === 'once' ||
+    input === 'annual' ||
+    input === 'easter' ||
+    input === 'carnival' ||
+    input === 'first_sunday_of_may'
+  )
+    return input;
   throw new Error('Invalid date type.');
 }
 

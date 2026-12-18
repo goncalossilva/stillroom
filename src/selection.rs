@@ -1074,7 +1074,7 @@ mod tests {
     }
 
     #[test]
-    fn easter_carnival_and_february_29_use_real_calendar_dates() -> TestResult {
+    fn recurring_dates_follow_the_calendar_each_year() -> TestResult {
         let anchor = |kind, start, day| -> Result<_> {
             Ok(RuleDates::parse(kind, start, None)?.anchor(Date::strptime("%F", day)?))
         };
@@ -1082,9 +1082,14 @@ mod tests {
             ("easter", "2026-04-05"),
             ("easter", "2027-03-28"),
             ("carnival", "2026-02-17"),
+            ("first_sunday_of_may", "2022-05-01"),
+            ("first_sunday_of_may", "2023-05-07"),
+            ("first_sunday_of_may", "2026-05-03"),
         ] {
             assert!(anchor(kind, None, day)?.is_some());
         }
+        assert!(anchor("first_sunday_of_may", None, "2026-05-10")?.is_none());
+        assert!(anchor("first_sunday_of_may", None, "2027-05-03")?.is_none());
         assert!(anchor("easter", None, "2027-04-05")?.is_none());
         assert!(anchor("annual", Some("02-29"), "2027-02-28")?.is_none());
         assert!(anchor("annual", Some("02-29"), "2028-02-29")?.is_some());

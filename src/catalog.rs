@@ -354,7 +354,7 @@ fn save_rule(c: &Connection, input: &Value) -> Result<(), String> {
         check_rule(c, id, &input["previous"])?;
     }
     let title = text(input, "title", NAME_LIMIT)?;
-    let kind = text(input, "kind", 8)?;
+    let kind = text(input, "kind", 32)?;
     let start = optional_text(input, "start", 10)?;
     let end = optional_text(input, "end", 10)?;
     let (start, end) = RuleDates::parse(kind, start, end)?.storage_dates();

@@ -10,6 +10,7 @@ const dateKinds: Record<DateKind, string> = {
   annual: 'Every year',
   easter: 'Western Easter',
   carnival: 'Carnival Tuesday',
+  first_sunday_of_may: 'First Sunday of May',
 };
 
 export function createCalendar({ state, save }: { state: () => State; save: Save }) {
