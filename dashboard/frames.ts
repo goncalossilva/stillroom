@@ -385,11 +385,9 @@ function renderFrames(state: State, preview: boolean) {
     current: currentPicture(frame),
     next: nextPicture(frame),
   }));
-  const picks = state.frames.map(frame => frame.preview.photo_id).filter(id => id != null);
   const cards = views.map(({ frame, current, next }) => {
-    const shared = picks.filter(id => id === frame.preview.photo_id).length > 1;
     const occasion = state.rules.find(rule => rule.id === frame.preview.rule_id);
-    return frameCard(frame, current, next, shared, state.settings.timezone, occasion);
+    return frameCard(frame, current, next, state.settings.timezone, occasion);
   });
   const timezone = html(state.settings.timezone);
   return `<section class="frame-gallery${preview ? ' previewing' : ''}">
@@ -408,12 +406,10 @@ function frameCard(
   frame: Frame,
   current: CurrentPicture,
   next: FramePicture,
-  shared: boolean,
   timezone: string,
   occasion?: State['rules'][number],
 ) {
   const { panel, src, crop, label, missing } = current;
-  const previewStatus = !next.src ? 'No new photo' : shared ? 'Shared pick' : '';
   const battery =
     frame.battery != null && frame.battery >= 0 && frame.battery <= 20
       ? helpButton(
@@ -435,7 +431,7 @@ function frameCard(
     </div>
     <div>
       <p class="caption"><span>${html(panel.orientation)}<span data-picture-status>${src ? label : missing}</span></span>
-        <span>${html(frame.orientation)}<span data-preview-status>${previewStatus}</span></span></p>
+        <span>${html(frame.orientation)}<span data-preview-status>${next.src ? '' : 'No new photo'}</span></span></p>
       ${frameTitle(frame)}
       <div class="spread preview-status">
         <p class="help" role="status">${frameWake(frame, timezone)}</p>
