@@ -144,19 +144,23 @@ async fn updates() -> EventStream {
                     "SELECT library_revision, frame_revision,
                     CASE WHEN EXISTS(SELECT 1 FROM jobs WHERE queue='analysis') THEN
                         (SELECT count(*) FROM photos WHERE available AND embedding IS NULL)
-                    END FROM config WHERE id=1",
+                    END, timezone FROM config WHERE id=1",
                 )
-                .select_one_as::<(i64, i64, Option<i64>)>()
+                .select_one_as::<(i64, i64, Option<i64>, String)>()
                 .await?;
-            if let Some((library, frames, pending)) = current
-                && current != last
-            {
-                events
-                    .send(Json(
-                        json!({"library":library,"frames":frames,"pending":pending}),
-                    ))
-                    .await?;
-                last = current;
+            if let Some((library, frames, pending, timezone)) = current {
+                // A sleeping frame's preview can change at midnight without a write.
+                let today = jiff::Timestamp::now().in_tz(&timezone)?.date();
+                let revision = (library, frames, pending, today);
+                if last != Some(revision) {
+                    events
+                        .send(Json(json!({
+                            "library":library, "frames":frames, "pending":pending,
+                            "today":today.to_string()
+                        })))
+                        .await?;
+                    last = Some(revision);
+                }
             }
             laravel::task::sleep(2.seconds()).await;
         }

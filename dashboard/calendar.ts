@@ -61,7 +61,9 @@ export function createCalendar({ state, save }: { state: () => State; save: Save
   // Refresh rule changes, including theme renames, without replacing a schedule draft.
   function refreshRules(before: State): void {
     const current = state();
-    if (JSON.stringify(before.rules) !== JSON.stringify(current.rules)) {
+    const inputs = ({ today, rules, frames }: State) =>
+      JSON.stringify([today, rules, frames.map(({ id, name }) => [id, name])]);
+    if (inputs(before) !== inputs(current)) {
       $('#special-dates', workspace).innerHTML = renderRules(current);
     }
   }

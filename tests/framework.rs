@@ -512,6 +512,11 @@ fn lan_dashboard_works_without_a_session_and_shares_the_worker_catalog() -> Test
     let payload = lines.next().ok_or("missing update")??;
     let update: serde_json::Value = serde_json::from_str(payload.trim_start_matches("data: "))?;
     assert_eq!(update["library"], edited + 1);
+    assert!(
+        update["today"]
+            .as_str()
+            .is_some_and(|day| day.parse::<jiff::civil::Date>().is_ok())
+    );
     assert!(update["pending"].is_null());
     verify_theme_dispatch(&agent, &backend, &db)?;
     verify_image_origin(&agent, &backend, &db)?;

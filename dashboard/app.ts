@@ -333,7 +333,10 @@ function openDashboard(initial: State) {
     let timer: number | undefined;
     let syncing = false;
     const behind = () =>
-      latest && (latest.library > data.library_revision || latest.frames > data.frame_revision);
+      latest &&
+      (latest.library > data.library_revision ||
+        latest.frames > data.frame_revision ||
+        (latest.library === data.library_revision && latest.today > data.today));
     const busy = () =>
       isUpdating() ||
       photos.busy() ||

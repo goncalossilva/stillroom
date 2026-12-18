@@ -340,7 +340,7 @@ invalid(() => decodeSubjects([group]));
 for (const preference of ['sometimes', 2, null]) invalid(() => decodeSubjects([{ ...named, preference }]));
 invalid(() => decodeSubjects([{ ...unnamed, cover: { ...member, body_only: undefined } }]));
 
-const update = { library: 7, frames: 2, pending: 0, extra: true };
+const update = { library: 7, frames: 2, today: state.today, pending: 0, extra: true };
 check(parseUpdate(JSON.stringify(update))?.pending === 0, 'Zero is not idle');
 check(parseUpdate(JSON.stringify({ ...update, pending: null }))?.pending === null, 'Missing idle update');
 for (const value of [-1, 0.5, '1', true, undefined, Number.MAX_SAFE_INTEGER + 1]) {

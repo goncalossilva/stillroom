@@ -121,6 +121,7 @@ function decodeUpdate(input: unknown) {
   return {
     library: count(data['library']),
     frames: count(data['frames']),
+    today: calendarDay(data['today']),
     pending: nullable(data['pending'], count),
   };
 }
