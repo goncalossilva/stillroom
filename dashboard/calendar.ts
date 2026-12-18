@@ -242,7 +242,12 @@ function renderCalendar(snapshot: State): string {
 function renderRules({ frames, rules }: State): string {
   const reorder =
     rules.length > 1 ? button('Reorder', 'rule-order', { href: dialogHref('order'), plain: true }) : '';
-  return `<div class="section-head"><h2 id="rule-list-title">Special dates</h2><div class="spread">${reorder}${button('Add date', 'rule-add', { href: dialogHref({ date: 'new' }), icon: 'plus', plain: true })}</div></div>${rules.length ? '' : '<p class="help">Choose different photos or times for a birthday or holiday.</p>'}
+  const add = button('Add date', 'rule-add', {
+    href: dialogHref({ date: 'new' }),
+    plain: true,
+    ...(!reorder && { icon: 'plus' }),
+  });
+  return `<div class="section-head"><h2 id="rule-list-title">Special dates</h2><div class="actions">${reorder}${add}</div></div>${rules.length ? '' : '<p class="help">Choose different photos or times for a birthday or holiday.</p>'}
     ${rules.map(rule => renderRule(rule, frames)).join('')}`;
 }
 
