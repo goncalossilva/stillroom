@@ -14,6 +14,7 @@ import {
 import { PhotoLayout, PhotoSelection, photoNeighbor, photoStatus } from '../grid.js';
 import { dialogHref, dialogParams, frameDialogHash, photoDialogParams, photoHref } from '../routing.js';
 import { ruleScheduleLabel } from '../schedule.js';
+import './occasions.js';
 
 // A small household in the shape returned by engine::state_page. Older confirmed
 // deliveries lack a crop; the next scheduled pick always has one if there's a photo.

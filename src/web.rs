@@ -508,6 +508,7 @@ async fn asset(Params(name): Params<String>) -> Response {
         "frames.js" => ("text/javascript", include_bytes!("../dist/frames.js")),
         "grid.js" => ("text/javascript", include_bytes!("../dist/grid.js")),
         "ink.js" => ("text/javascript", include_bytes!("../dist/ink.js")),
+        "occasions.js" => ("text/javascript", include_bytes!("../dist/occasions.js")),
         "photo-browser.js" => (
             "text/javascript",
             include_bytes!("../dist/photo-browser.js"),

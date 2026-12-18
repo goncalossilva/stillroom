@@ -360,6 +360,19 @@ a.region-box:focus-visible { outline: 2px solid white; box-shadow: 0 0 0 6px var
 .rule-card .icon-button { flex: none; }
 .rule-card .icon-button::after { content: ''; position: absolute; inset: 0; }
 .rule-card:hover h3 { color: var(--accent); }
+.order-note { margin: -.5rem 0 1rem; }
+.occasion-heading, [data-conflicts] { display: flex; align-items: center; }
+.occasion-heading > :is(h3, label) { margin-right: .18rem; }
+.date-type > select { margin-top: .4rem; }
+[data-calculated] { margin-top: -.6rem; grid-column: -2 / -1; }
+.frame-help.date-help { position: relative; inset: auto; display: block; flex: none; width: 28px; margin-block: -.5rem; pointer-events: auto; }
+.date-help:has([role='tooltip']:not([hidden])) { z-index: 2; }
+.date-help button { width: 28px; height: 32px; }
+.date-help.active button { color: var(--accent); }
+.date-help.active button .icon { width: 18px; height: 18px; color: inherit; stroke-width: 1.45; }
+.date-help.overlap button { color: #915821; }
+.date-help button span { width: 16px; height: 16px; font-weight: 500; }
+.date-help [role='tooltip'] { position: absolute; width: max-content; max-width: min(19rem, var(--help-max-width)); max-height: var(--help-max-height); overflow: auto; white-space: pre-line; line-height: 1.5; }
 .rule-order li { flex-wrap: nowrap; }
 .rule-order li > :last-child { display: flex; flex: none; }
 [data-move='up'] .icon { transform: rotate(-90deg); }
@@ -487,11 +500,15 @@ dialog::backdrop { background: #211d196b; }
   .region-index { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .form-grid:not(.paired-fields) { grid-template-columns: minmax(0, 1fr); }
   .schedule-choices { flex-direction: column; }
+  .rule-card { gap: .4rem; }
+  .rule-card .icon-button { width: 35px; }
+  .calendar .section-head { gap: .25rem; }
   .photo-detail li { gap: .2rem .8rem; }
   .button.compact { padding-inline: .75rem; font-size: .7rem; }
 }
 @media (max-width: 370px) {
-  .selection-tools { --action-gap: 1rem; }
+  .selection-tools, .calendar .section-head { --action-gap: 1rem; }
+  .calendar .section-head h2 { font-size: 1.26rem; }
   .form-grid.paired-fields { grid-template-columns: minmax(0, 1fr); }
   .theme-separator { display: block; font-size: 0; }
 }

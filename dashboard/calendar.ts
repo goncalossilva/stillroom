@@ -1,7 +1,18 @@
 import type { Save } from './api.js';
 import { dateKind, type DateKind, type Rule, type State } from './contracts.js';
-import { bindForm, dialog, formEnd, formErrorMarkup, linkDialog, modal, workspace } from './dialogs.js';
+import {
+  bindForm,
+  bindHelp,
+  dialog,
+  formEnd,
+  formErrorMarkup,
+  helpButton,
+  linkDialog,
+  modal,
+  workspace,
+} from './dialogs.js';
 import { $, button, formatDate, html, icon, itemById, page, required, value, values } from './dom.js';
+import { dateStatus, type Occasion } from './occasions.js';
 import { dialogHref } from './routing.js';
 import { ruleScheduleLabel, scheduleFields, scheduleLabel, setupSchedule } from './schedule.js';
 
@@ -20,6 +31,7 @@ export function createCalendar({ state, save }: { state: () => State; save: Save
   function mount(): void {
     const snapshot = state();
     workspace.innerHTML = renderCalendar(snapshot);
+    bindHelp(workspace);
     const section = required('.schedule', HTMLDetailsElement, workspace);
     section.open = expanded;
     section.ontoggle = () => {
@@ -64,7 +76,9 @@ export function createCalendar({ state, save }: { state: () => State; save: Save
     const inputs = ({ today, rules, frames }: State) =>
       JSON.stringify([today, rules, frames.map(({ id, name }) => [id, name])]);
     if (inputs(before) !== inputs(current)) {
-      $('#special-dates', workspace).innerHTML = renderRules(current);
+      const list = $('#special-dates', workspace);
+      list.innerHTML = renderRules(current);
+      bindHelp(list);
     }
   }
 
@@ -127,15 +141,16 @@ export function createCalendar({ state, save }: { state: () => State; save: Save
       rule ? 'Edit special date' : 'New special date',
       `<form class="stack">
     <div class="form-grid"><label>Name<input required maxlength="120" name="title" placeholder="São João in the kitchen" value="${html(rule?.title)}"></label>
-      <label>Date type<select name="kind">${Object.entries(dateKinds)
+      <div class="date-type"><div class="occasion-heading"><label for="date-kind">Date type</label><div data-conflicts hidden></div></div>
+      <select id="date-kind" name="kind">${Object.entries(dateKinds)
         .map(
           ([kind, label]) =>
             `<option value="${kind}"${ruleKind === kind ? ' selected' : ''}>${label}</option>`,
         )
-        .join('')}</select></label>
+        .join('')}</select></div>
       <div class="form-grid full" data-date="once"><label>Start date<input type="date" name="once_start" required value="${ruleKind === 'once' ? html(rule?.start) : ''}"></label><label>End date (optional)<input type="date" name="once_end" value="${ruleKind === 'once' ? html(rule?.end) : ''}"></label></div>
       <div class="form-grid full paired-fields" data-date="annual"><label>Start (MM-DD)<input name="annual_start" required maxlength="5" pattern="[0-9]{2}-[0-9]{2}" placeholder="06-23" value="${rule?.kind === 'annual' ? html(rule.start.slice(-5)) : ''}"></label><label>End (MM-DD, optional)<input name="annual_end" maxlength="5" pattern="[0-9]{2}-[0-9]{2}" placeholder="06-24" value="${rule?.kind === 'annual' ? html(rule.end?.slice(-5)) : ''}"></label></div>
-      <p class="full help" data-date="easter">Uses the date of Western Easter Sunday each year.</p><p class="full help" data-date="carnival">Uses Carnival Tuesday, 47 days before Western Easter Sunday.</p></div>
+      <p class="help" data-calculated hidden></p></div>
     <div class="rule-options">
       ${filterDisclosure(
         'Frames',
@@ -172,35 +187,20 @@ export function createCalendar({ state, save }: { state: () => State; save: Save
       true,
     );
     const form = required('.dialog-body form', HTMLFormElement, modal);
-    const kind = required('select[name="kind"]', HTMLSelectElement, form);
-    function updateDates(): void {
-      for (const group of form.querySelectorAll('[data-date]')) {
-        if (!(group instanceof HTMLElement)) continue;
-        group.hidden = group.dataset['date'] !== kind.value;
-        for (const input of group.querySelectorAll('input')) input.disabled = group.hidden;
-      }
-    }
-    kind.addEventListener('change', updateDates);
-    updateDates();
+    const readDates = setupDates(form, state(), rule);
     setupRuleSummaries(form);
     const readSchedule = setupSchedule(form, settings, { rule });
     bindForm(form, () => {
-      const selectedKind = dateKind(kind.value);
-      const dated = selectedKind === 'once' || selectedKind === 'annual';
-      const start = dated ? value(form, `${selectedKind}_start`) : null;
-      const end = dated ? value(form, `${selectedKind}_end`) || null : null;
-      if (selectedKind === 'once' && end && start !== null && end < start) {
+      const dates = readDates();
+      if (dates.kind === 'once' && dates.end && dates.start && dates.end < dates.start) {
         throw new Error('End date must be on or after the start date.');
       }
       return save(
         {
           op: 'rule_save',
-          ...(rule && { id: rule.id, previous: rule }),
+          ...dates,
+          ...(rule && { previous: rule }),
           title: value(form, 'title'),
-          kind: selectedKind,
-          start,
-          end,
-          frame_ids: values(form, 'frame_ids'),
           names: values(form, 'names'),
           themes: values(form, 'themes'),
           ...readSchedule(),
@@ -241,7 +241,8 @@ function renderCalendar(snapshot: State): string {
     <section id="special-dates" aria-labelledby="rule-list-title">${renderRules(snapshot)}</section></div>`;
 }
 
-function renderRules({ frames, rules }: State): string {
+function renderRules(state: State): string {
+  const { rules } = state;
   const reorder =
     rules.length > 1 ? button('Reorder', 'rule-order', { href: dialogHref('order'), plain: true }) : '';
   const add = button('Add date', 'rule-add', {
@@ -249,8 +250,14 @@ function renderRules({ frames, rules }: State): string {
     plain: true,
     ...(!reorder && { icon: 'plus' }),
   });
-  return `<div class="section-head"><h2 id="rule-list-title">Special dates</h2><div class="actions">${reorder}${add}</div></div>${rules.length ? '' : '<p class="help">Choose different photos or times for a birthday or holiday.</p>'}
-    ${rules.map(rule => renderRule(rule, frames)).join('')}`;
+  const hint = reorder
+    ? 'Each frame uses the first matching date in this list.'
+    : rules.length
+      ? ''
+      : 'Choose different photos or times for a birthday or holiday.';
+  return `<div class="section-head"><h2 id="rule-list-title">Special dates</h2><div class="actions">${reorder}${add}</div></div>
+    ${hint ? `<p class="help order-note">${hint}</p>` : ''}
+    ${rules.map(rule => renderRule(rule, state)).join('')}`;
 }
 
 function ruleTarget(rule: Rule, frames: State['frames']): string {
@@ -260,7 +267,8 @@ function ruleTarget(rule: Rule, frames: State['frames']): string {
   return `${describeDates(rule)} · ${target}`;
 }
 
-function renderRule(rule: Rule, frames: State['frames']): string {
+function renderRule(rule: Rule, state: State): string {
+  const indicators = dateIndicators(dateStatus(rule, state), state, rule.id);
   const schedule = ruleScheduleLabel(rule);
   const filter = [
     rule.names.length ? `Photos of ${rule.names.join(' or ')}` : '',
@@ -268,9 +276,89 @@ function renderRule(rule: Rule, frames: State['frames']): string {
   ]
     .filter(Boolean)
     .join(' · ');
-  return `<article class="rule-card"><div><h3>${html(rule.title)}</h3><p class="help">${html(ruleTarget(rule, frames))}</p>
+  return `<article class="rule-card"><div><div class="occasion-heading"><h3>${html(rule.title)}</h3>${indicators}</div><p class="help">${html(ruleTarget(rule, state.frames))}</p>
     <p class="help">${html([filter, schedule].filter(Boolean).join(' · '))}</p></div>
     <a class="icon-button" href="${html(dialogHref({ date: rule.id }))}" data-action="rule-edit" data-id="${html(rule.id)}" aria-label="Edit ${html(rule.title)}">${icon('chevron')}</a></article>`;
+}
+
+function dateIndicators(
+  { active, overrides, conflict }: ReturnType<typeof dateStatus>,
+  state: State,
+  id: number | 'draft',
+) {
+  const join = new Intl.ListFormat('en');
+  let indicators = '';
+  if (active.length) {
+    const where = active.length === state.frames.length ? 'all frames' : join.format(active);
+    const extra =
+      id === 'draft' && overrides.length ? ` Takes precedence over ${join.format(overrides)}.` : '';
+    indicators += helpButton(
+      `date-${id}-active`,
+      icon('calendar'),
+      'Active today',
+      `Active today on ${where}.${extra}`,
+      'date-help active',
+    );
+  }
+  if (conflict) {
+    const when = conflict.day === state.today ? 'Today' : formatDate(conflict.day);
+    const details = [...conflict.winners].map(
+      ([title, frames]) => `${join.format(frames)} will use ${title} instead.`,
+    );
+    const hint = id === 'draft' ? '\nReorder special dates to change which date takes precedence.' : '';
+    indicators += helpButton(
+      `date-${id}-overlap`,
+      '<span aria-hidden="true">!</span>',
+      'Overlapping dates',
+      `${when}: ${details.join(' ')}${hint}`,
+      'date-help overlap',
+    );
+  }
+  return indicators;
+}
+
+function setupDates(form: HTMLFormElement, state: State, rule?: Rule) {
+  const indicators = $('[data-conflicts]', form);
+  const calculated = $('[data-calculated]', form);
+  function read(): Occasion {
+    const kind = dateKind(value(form, 'kind'));
+    const custom = kind === 'once' || kind === 'annual';
+    return {
+      ...(rule && { id: rule.id }),
+      kind,
+      start: custom ? value(form, `${kind}_start`) : null,
+      end: custom ? value(form, `${kind}_end`) || null : null,
+      frame_ids: values(form, 'frame_ids'),
+    };
+  }
+  function update() {
+    const dates = read();
+    for (const group of form.querySelectorAll<HTMLElement>('[data-date]')) {
+      group.hidden = group.dataset['date'] !== dates.kind;
+      for (const input of group.querySelectorAll('input')) input.disabled = group.hidden;
+    }
+    const status = dateStatus(dates, state);
+    indicators.innerHTML = dateIndicators(status, state, 'draft');
+    indicators.hidden = !indicators.childElementCount;
+    bindHelp(indicators);
+    const { next } = status;
+    calculated.hidden = !next;
+    if (next) {
+      const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeZone: 'UTC' }).format(
+        new Date(next),
+      );
+      calculated.textContent = `${next === state.today ? 'Today' : 'Next'}: ${date}`;
+    }
+  }
+  form.addEventListener('input', event => {
+    if (
+      event.target instanceof Element &&
+      event.target.matches('[name="kind"], [data-date] input, [name="frame_ids"]')
+    )
+      update();
+  });
+  update();
+  return read;
 }
 
 function describeDates(rule: Rule): string {
