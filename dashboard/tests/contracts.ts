@@ -74,7 +74,6 @@ const rule = {
   frame_ids: [],
   names: [],
   themes: [],
-  priority: -1,
   cadence: null,
   cadence_unit: 'days',
   times: null,

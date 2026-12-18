@@ -1,6 +1,6 @@
 import type { Save } from './api.js';
 import { dateKind, type DateKind, type Rule, type State } from './contracts.js';
-import { bindForm, dialog, formErrorMarkup, linkDialog, modal, workspace } from './dialogs.js';
+import { bindForm, dialog, formEnd, formErrorMarkup, linkDialog, modal, workspace } from './dialogs.js';
 import { $, button, formatDate, html, icon, itemById, page, required, value, values } from './dom.js';
 import { dialogHref } from './routing.js';
 import { cadenceLabel, scheduleFields, scheduleLabel, setupSchedule } from './schedule.js';
@@ -47,6 +47,10 @@ export function createCalendar({ state, save }: { state: () => State; save: Save
   }
 
   function openLinked(params: URLSearchParams): boolean {
+    if (params.has('order') && state().rules.length > 1) {
+      orderDates();
+      return true;
+    }
     const id = params.get('date');
     const rule = itemById(state().rules, id);
     if (!rule && id !== 'new') return false;
@@ -60,6 +64,55 @@ export function createCalendar({ state, save }: { state: () => State; save: Save
     if (JSON.stringify(before.rules) !== JSON.stringify(current.rules)) {
       $('#special-dates', workspace).innerHTML = renderRules(current);
     }
+  }
+
+  function orderDates(): void {
+    const { rules, frames } = state();
+    const previous = rules.map(rule => rule.id);
+    linkDialog('order');
+    dialog(
+      'Reorder special dates',
+      `<form class="stack">
+      <p>When dates overlap, each frame uses the first matching date in this list.</p>
+      <ol class="rule-order">${rules
+        .map(
+          rule => `<li data-id="${rule.id}">
+        <div><h3>${html(rule.title)}</h3><p class="help">${html(ruleTarget(rule, frames))}</p></div>
+        <div>${['up', 'down'].map(direction => `<button type="button" class="icon-button" data-move="${direction}" aria-label="Move ${html(rule.title)} ${direction}">${icon('arrow')}</button>`).join('')}</div>
+      </li>`,
+        )
+        .join('')}</ol>
+      <p class="loading-status" role="status"></p>${formEnd('Save order')}</form>`,
+    );
+    const form = required('.dialog-body form', HTMLFormElement, modal);
+    const list = $('ol', form);
+    const rows = () => [...list.querySelectorAll('li')];
+    function update(): void {
+      for (const row of rows()) {
+        required('[data-move="up"]', HTMLButtonElement, row).disabled = !row.previousElementSibling;
+        required('[data-move="down"]', HTMLButtonElement, row).disabled = !row.nextElementSibling;
+      }
+    }
+    update();
+    list.onclick = event => {
+      if (!(event.target instanceof Element)) return;
+      const button = event.target.closest('button');
+      const row = button?.closest('li');
+      if (!button || !row) return;
+      if (button.dataset['move'] === 'up') row.previousElementSibling?.before(row);
+      else row.nextElementSibling?.after(row);
+      update();
+      (button.disabled ? $('button:enabled', row) : button).focus();
+      $('[role="status"]', form).textContent =
+        `${$('h3', row).textContent}, ${rows().indexOf(row) + 1} of ${rules.length}`;
+    };
+    bindForm(form, () =>
+      save(
+        { op: 'rule_order', previous, ids: rows().map(row => Number(row.dataset['id'])) },
+        'Special dates reordered.',
+        { close: true },
+      ),
+    );
   }
 
   function ruleEditor(rule?: Rule): void {
@@ -110,10 +163,6 @@ export function createCalendar({ state, save }: { state: () => State; save: Save
           ? 'Optional. When you select both names and themes, the photo must match both groups.'
           : 'No themes yet. Create one in Themes.',
       )}
-      <details>
-        <summary class="section-summary"><span>Advanced settings <span class="muted" data-priority-summary></span></span>${icon('chevron')}</summary>
-        <div class="form-grid"><label>Priority (highest wins)<input type="number" required name="priority" min="-2147483648" max="2147483647" step="1" value="${html(rule?.priority ?? 10)}"></label></div>
-      </details>
     </div>
     ${scheduleFields(settings, { rule })}
     <p class="help">If nothing matches, the frame keeps its picture.</p>
@@ -153,7 +202,6 @@ export function createCalendar({ state, save }: { state: () => State; save: Save
           frame_ids: values(form, 'frame_ids'),
           names: values(form, 'names'),
           themes: values(form, 'themes'),
-          priority: Number(value(form, 'priority')),
           ...readSchedule(),
         },
         'Special date saved.',
@@ -193,26 +241,31 @@ function renderCalendar(snapshot: State): string {
 }
 
 function renderRules({ frames, rules }: State): string {
-  return `<div class="section-head"><h2 id="rule-list-title">Special dates</h2>${button('Add date', 'rule-add', { href: dialogHref({ date: 'new' }), icon: 'plus', plain: true })}</div>${rules.length ? '' : '<p class="help">Choose different photos or times for a birthday or holiday.</p>'}
+  const reorder =
+    rules.length > 1 ? button('Reorder', 'rule-order', { href: dialogHref('order'), plain: true }) : '';
+  return `<div class="section-head"><h2 id="rule-list-title">Special dates</h2><div class="actions">${reorder}${button('Add date', 'rule-add', { href: dialogHref({ date: 'new' }), icon: 'plus', plain: true })}</div></div>${rules.length ? '' : '<p class="help">Choose different photos or times for a birthday or holiday.</p>'}
     ${rules.map(rule => renderRule(rule, frames)).join('')}`;
 }
 
-function renderRule(rule: Rule, frames: State['frames']): string {
+function ruleTarget(rule: Rule, frames: State['frames']): string {
   const target = rule.frame_ids.length
     ? rule.frame_ids.map(id => itemById(frames, id)?.name || 'Unknown frame').join(', ')
     : 'All frames';
+  return `${describeDates(rule)} · ${target}`;
+}
+
+function renderRule(rule: Rule, frames: State['frames']): string {
   const schedule =
     rule.cadence_unit === 'hours'
       ? scheduleLabel(rule)
       : [rule.cadence ? cadenceLabel(rule.cadence) : '', ...(rule.times ?? [])].filter(Boolean).join(' · ');
-  const date = describeDates(rule);
   const filter = [
     rule.names.length ? `Photos of ${rule.names.join(' or ')}` : '',
     rule.themes.length ? `Theme: ${rule.themes.join(' or ')}` : '',
   ]
     .filter(Boolean)
     .join(' · ');
-  return `<article class="rule-card"><div><h3>${html(rule.title)}</h3><p class="help">${html(date)} · ${html(target)}</p>
+  return `<article class="rule-card"><div><h3>${html(rule.title)}</h3><p class="help">${html(ruleTarget(rule, frames))}</p>
     <p class="help">${html([filter, schedule].filter(Boolean).join(' · '))}</p></div>
     <a class="icon-button" href="${html(dialogHref({ date: rule.id }))}" data-action="rule-edit" data-id="${html(rule.id)}" aria-label="Edit ${html(rule.title)}">${icon('chevron')}</a></article>`;
 }
@@ -246,13 +299,6 @@ function setupRuleSummaries(form: HTMLFormElement): void {
     details.addEventListener('change', update);
     update();
   }
-  const priority = required('input[name="priority"]', HTMLInputElement, form);
-  const summary = $('[data-priority-summary]', form);
-  const update = () => {
-    summary.textContent = priority.validity.valid ? `Priority ${priority.value}` : 'Priority';
-  };
-  priority.addEventListener('input', update);
-  update();
 }
 
 function filterDisclosure(

@@ -66,6 +66,7 @@ export type Action =
   | ({ op: 'settings' } & Settings)
   | { op: 'theme_save'; id?: number; name: string; description: string }
   | { op: 'rule_delete'; id: number; previous: Rule }
+  | { op: 'rule_order'; previous: number[]; ids: number[] }
   | {
       op: 'rule_save';
       id?: number;
@@ -77,7 +78,6 @@ export type Action =
       frame_ids: string[];
       names: string[];
       themes: string[];
-      priority: number;
       cadence: number | null;
       cadence_unit: Unit;
       times: string[] | null;

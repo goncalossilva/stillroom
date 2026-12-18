@@ -4,7 +4,7 @@ Stillroom chooses **photos, not people**. It first finds the photos allowed by t
 
 ## Which photos can win?
 
-Only available photos that aren’t excluded can win. The highest-priority special date matching the frame and local day takes precedence. Rules don’t stack.
+Only available photos that aren’t excluded can win. Stillroom uses the first special date in Calendar that matches the frame and local day. Rules don’t stack.
 
 - A list of names requires **at least one** confirmed or suggested name. Unnamed groups and possible merges don’t count.
 - A list of themes requires **at least one** confirmed or suggested theme. Your choices override automatic matches. Photos under **More possible matches** don’t count.

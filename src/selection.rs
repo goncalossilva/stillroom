@@ -9,7 +9,7 @@ use jiff::{
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::calendar::{Cadence, RuleDates, parse_times, parse_timezone};
-use crate::catalog;
+use crate::catalog::{self, RULE_ORDER};
 use crate::device::{CropRect, CropSubject, cover_crop};
 use crate::engine::StoreResult as Result;
 
@@ -214,10 +214,10 @@ impl Calendar {
             Cadence::Days(_) => date(0, 12, 31),
             Cadence::Hours(_) => anchor.ok_or("Missing hourly start date")?.parse()?,
         };
-        let mut statement = db.prepare(
+        let mut statement = db.prepare(&format!(
             "SELECT title,kind,start,end,frame_ids,names,themes,cadence,times,cadence_unit
-             FROM rules ORDER BY priority DESC,id",
-        )?;
+             FROM rules {RULE_ORDER}",
+        ))?;
         let mut rows = statement.query([])?;
         let mut rules = Vec::new();
         while let Some(row) = rows.next()? {
@@ -1045,31 +1045,57 @@ mod tests {
     }
 
     #[test]
-    fn priority_applies_only_to_selected_frames_and_annual_ranges_wrap() -> TestResult {
+    fn rule_order_preserves_legacy_ties_and_changes_the_winning_rule() -> TestResult {
         let db = catalog()?;
         frame(&db, "hall")?;
-        mutate(
-            &db,
-            &json!({"op":"rule_save", "title":"Holidays", "kind":"annual",
-                "start":"2026-12-30", "end":"01-03", "frame_ids":[], "names":[], "themes":[],
-                "priority":1, "cadence":2, "times":["10:00"]}),
+        db.execute_batch(
+            r#"INSERT INTO rules (id,title,kind,start,end,frame_ids,names,themes,priority,cadence,times)
+               VALUES (1,'Holidays','annual','12-30','01-03','[]','[]','[]',1,2,'["10:00"]'),
+                      (2,'Hall lunch','once','2027-01-01',NULL,'["hall"]','["Ana"]','[]',9,NULL,'["12:00"]'),
+                      (3,'Hall afternoon','once','2027-01-01',NULL,'["hall"]','["Pip"]','[]',9,NULL,'["13:00"]');"#,
         )?;
-        mutate(
-            &db,
-            &json!({"op":"rule_save", "title":"Hall lunch", "kind":"once", "start":"2027-01-01",
-                "frame_ids":["hall"], "names":[], "themes":[], "priority":9, "times":["12:00"]}),
-        )?;
-        let mut calendar = Planner::new(&db)?;
+        photo(&db, "ana", None, &[1.0, 0.0], Some("Ana"))?;
+        photo(&db, "pip", None, &[0.0, 1.0], Some("Pip"))?;
+        let mut planner = Planner::new(&db)?;
         let jan_1 = at("2027-01-01T00:00:00Z")?;
-        assert_eq!(calendar.next("hall", jan_1)?, at("2027-01-01T12:00:00Z")?);
+        assert_eq!(planner.next("hall", jan_1)?, at("2027-01-01T12:00:00Z")?);
+        assert_eq!(planner.next("kitchen", jan_1)?, at("2027-01-01T10:00:00Z")?);
         assert_eq!(
-            calendar.next("kitchen", jan_1)?,
-            at("2027-01-01T10:00:00Z")?
-        );
-        assert_eq!(
-            calendar.next("kitchen", at("2027-01-03T11:00:00Z")?)?,
+            planner.next("kitchen", at("2027-01-03T11:00:00Z")?)?,
             at("2027-01-04T04:00:00Z")?
         );
+        planner.ensure_plans(jan_1)?;
+        assert_eq!(saved_pick(&db, "hall")?.photo_id.as_deref(), Some("ana"));
+
+        mutate(
+            &db,
+            &json!({"op":"rule_order", "previous":[2,3,1], "ids":[3,1,2]}),
+        )?;
+        let mut planner = Planner::new(&db)?;
+        assert_eq!(planner.next("hall", jan_1)?, at("2027-01-01T13:00:00Z")?);
+        assert_eq!(planner.next("kitchen", jan_1)?, at("2027-01-01T10:00:00Z")?);
+        planner.ensure_plans(jan_1)?;
+        assert_eq!(saved_pick(&db, "hall")?.photo_id.as_deref(), Some("pip"));
+
+        let state = catalog::library(&db, 0)?;
+        assert_eq!(
+            mutate(
+                &db,
+                &json!({"op":"rule_order", "previous":[2,3,1], "ids":[1,2,3]})
+            ),
+            Err(catalog::RULE_CHANGED.into())
+        );
+        for ids in [
+            json!([3, 1, 1]),
+            json!([3, 1]),
+            json!([3, 1, 4]),
+            json!([3, 1, "2"]),
+        ] {
+            let input = json!({"op":"rule_order", "previous":[3,1,2], "ids":ids});
+            assert!(matches!(mutate(&db, &input), Err(error) if error != catalog::RULE_CHANGED));
+        }
+        assert_eq!(catalog::library(&db, 0)?, state);
+        assert_eq!(saved_pick(&db, "hall")?.photo_id.as_deref(), Some("pip"));
         Ok(())
     }
 
@@ -1140,7 +1166,7 @@ mod tests {
             &db,
             &json!({"op":"rule_save", "title":"Holidays", "kind":"annual",
             "start":"12-31", "end":"01-01", "frame_ids":["hall"], "names":[], "themes":[],
-            "priority":1, "cadence":5, "cadence_unit":"hours", "times":["21:15"]}),
+            "cadence":5, "cadence_unit":"hours", "times":["21:15"]}),
         )?;
         let mut planner = Planner::new(&db)?;
         let before = at("2026-12-30T23:00:00Z")?;

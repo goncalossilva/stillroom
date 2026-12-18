@@ -321,7 +321,6 @@ function rule(input: unknown) {
   const base = {
     id: integer(r['id']),
     title: text(r['title']),
-    priority: integer(r['priority']),
     frame_ids: list(r['frame_ids'], text),
     names: list(r['names'], text),
     themes: list(r['themes'], text),

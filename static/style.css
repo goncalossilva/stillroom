@@ -357,6 +357,10 @@ a.region-box:focus-visible { outline: 2px solid white; box-shadow: 0 0 0 6px var
 .rule-card .icon-button { flex: none; }
 .rule-card .icon-button::after { content: ''; position: absolute; inset: 0; }
 .rule-card:hover h3 { color: var(--accent); }
+.rule-order li { flex-wrap: nowrap; }
+.rule-order li > :last-child { display: flex; flex: none; }
+[data-move='up'] .icon { transform: rotate(-90deg); }
+[data-move='down'] .icon { transform: rotate(90deg); }
 .schedule form { margin-top: 1rem; }
 .calendar .section-head { margin-bottom: .75rem; }
 .settings-form { display: grid; grid-template-columns: 1.3fr .85fr 1fr; gap: 1.25rem; align-items: start; }

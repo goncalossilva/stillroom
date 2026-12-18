@@ -69,4 +69,4 @@ In **Default schedule**, choose days and one or more local times, or hours and o
 
 Under **Special dates**, choose **Add date** to set different photos or times for one or more frames. Keep **Default**, refresh **Every few hours** starting on the first day, or pick **Specific times**. For a date range, you can also choose how many days to wait between repeats.
 
-The highest-priority date wins. If you choose both names and themes, a photo must match at least one of each. See [How Stillroom picks the next photo](photo-selection.md) for examples and details on rotation across frames.
+If dates overlap, each frame uses the first matching date in the list. Choose **Reorder** to change which comes first. If you choose both names and themes, a photo must match at least one of each. See [How Stillroom picks the next photo](photo-selection.md) for examples and details on rotation across frames.

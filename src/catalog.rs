@@ -54,6 +54,7 @@ pub fn mutate(c: &Connection, input: &Value) -> Result<(), String> {
         "theme_review" => themes::review(c, input),
         "photo_date" => set_photo_date(c, input),
         "rule_save" => save_rule(c, input),
+        "rule_order" => order_rules(c, input),
         "rule_delete" => delete_rule(c, input),
         "label" => label(c, input),
         "unlabel" => unlabel(c, input),
@@ -158,12 +159,7 @@ pub fn library(c: &Connection, offset: usize) -> Result<Value, String> {
         },
     )?;
     let themes = themes::summaries(c).map_err(db_error)?;
-    let rules = rows(
-        c,
-        &format!("{RULES} ORDER BY priority DESC, id"),
-        [],
-        read_rule,
-    )?;
+    let rules = rows(c, &format!("{RULES} {RULE_ORDER}"), [], read_rule)?;
     let (settings, frame_revision) = c
         .query_row(
             "SELECT timezone, cadence, times, frame_revision, cadence_unit FROM config WHERE id = 1",
@@ -333,8 +329,10 @@ fn save_theme(c: &Connection, input: &Value) -> Result<(), String> {
     Ok(())
 }
 
-const RULES: &str = "SELECT id, title, kind, start, end, frame_ids, names, themes, priority,
+const RULES: &str = "SELECT id, title, kind, start, end, frame_ids, names, themes,
                      cadence, times, cadence_unit FROM rules";
+// Keep the effective order of existing rules, including ties, without exposing priority.
+pub(crate) const RULE_ORDER: &str = "ORDER BY priority DESC, id";
 
 fn check_rule(c: &Connection, id: i64, previous: &Value) -> Result<(), String> {
     // Subject and theme renames can rewrite filters while the editor is open.
@@ -361,7 +359,6 @@ fn save_rule(c: &Connection, input: &Value) -> Result<(), String> {
     let frame_ids = string_list(input, "frame_ids", ID_LIMIT)?;
     let names = string_list(input, "names", NAME_LIMIT)?;
     let themes = string_list(input, "themes", NAME_LIMIT)?;
-    let priority = integer(input, "priority", i32::MIN.into(), i32::MAX.into())?;
     let schedule = schedule(input)?;
     for id in &frame_ids {
         if !exists(c, "SELECT EXISTS(SELECT 1 FROM frames WHERE id = ?1)", id)? {
@@ -380,19 +377,45 @@ fn save_rule(c: &Connection, input: &Value) -> Result<(), String> {
         frame_ids,
         names,
         themes,
-        priority,
         schedule.cadence,
         schedule.times,
         schedule.unit
     ];
     let sql = if id.is_some() {
         "UPDATE rules SET title = ?2, kind = ?3, start = ?4, end = ?5, frame_ids = ?6,
-         names = ?7, themes = ?8, priority = ?9, cadence = ?10, times = ?11, cadence_unit = ?12 WHERE id = ?1"
+         names = ?7, themes = ?8, cadence = ?9, times = ?10, cadence_unit = ?11 WHERE id = ?1"
     } else {
-        "INSERT INTO rules (id, title, kind, start, end, frame_ids, names, themes, priority, cadence, times, cadence_unit)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
+        "INSERT INTO rules (id, title, kind, start, end, frame_ids, names, themes, cadence, times, cadence_unit, priority)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
+                 (SELECT coalesce(min(priority) - 1, 0) FROM rules))"
     };
     require_change(c.execute(sql, args), "Rule")
+}
+
+fn order_rules(c: &Connection, input: &Value) -> Result<(), String> {
+    let mut current = rows(
+        c,
+        &format!("SELECT id FROM rules {RULE_ORDER}"),
+        [],
+        |row| row.get::<_, i64>(0),
+    )?;
+    if input["previous"] != json!(current) {
+        return Err(RULE_CHANGED.into());
+    }
+    let mut ids: Vec<i64> = serde_json::from_value(input["ids"].clone())
+        .map_err(|_| "Expected a list of special date IDs")?;
+    ids.sort_unstable();
+    current.sort_unstable();
+    if ids != current {
+        return Err("Include each special date exactly once".into());
+    }
+    c.execute(
+        "UPDATE rules SET priority = -ordered.key FROM json_each(?1) AS ordered
+         WHERE rules.id = ordered.value",
+        [input["ids"].to_string()],
+    )
+    .map(|_| ())
+    .map_err(db_error)
 }
 
 fn delete_rule(c: &Connection, input: &Value) -> Result<(), String> {
@@ -698,10 +721,9 @@ fn read_rule(row: &Row<'_>) -> rusqlite::Result<Value> {
         "frame_ids": read_json(row, 5)?,
         "names": read_json(row, 6)?,
         "themes": read_json(row, 7)?,
-        "priority": row.get::<_, i64>(8)?,
-        "cadence": row.get::<_, Option<i64>>(9)?,
-        "cadence_unit": row.get::<_, String>(11)?,
-        "times": read_json(row, 10)?,
+        "cadence": row.get::<_, Option<i64>>(8)?,
+        "cadence_unit": row.get::<_, String>(10)?,
+        "times": read_json(row, 9)?,
     }))
 }
 
@@ -969,7 +991,7 @@ mod tests {
     fn calendar_validates_dates_and_round_trips_rule_identity() -> TestResult {
         let c = db()?;
         let mut rule = json!({"op":"rule_save", "title":"Birthday", "kind":"once", "start":"2025-02-29",
-            "end":null, "frame_ids":[], "names":["Mittens"], "themes":[], "priority":4,
+            "end":null, "frame_ids":[], "names":["Mittens"], "themes":[],
             "cadence":null, "times":null});
         assert!(mutate(&c, &rule).is_err());
         rule["start"] = json!("2026-03-01");
@@ -990,6 +1012,7 @@ mod tests {
         assert_eq!(saved["start"], "02-29");
         assert_eq!(saved["end"], "03-01");
         assert_eq!(saved["names"], json!(["Mittens"]));
+        assert!(saved.get("priority").is_none());
         let id = saved["id"].as_i64().ok_or("expected integer rule ID")?;
         rule["id"] = json!(id);
         rule["previous"] = saved;
@@ -1014,6 +1037,32 @@ mod tests {
         mutate(&c, &delete)?;
         assert_eq!(library(&c, 0)?["rules"], json!([]));
         assert!(mutate(&c, &delete).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn saving_rules_appends_new_ones_and_keeps_edit_positions() -> TestResult {
+        let c = db()?;
+        let mut rule = json!({"op":"rule_save", "title":"First", "kind":"annual",
+            "start":"06-24", "frame_ids":[], "names":[], "themes":[]});
+        mutate(&c, &rule)?;
+        rule["title"] = json!("Second");
+        mutate(&c, &rule)?;
+        let previous = library(&c, 0)?["rules"][0].clone();
+        mutate(
+            &c,
+            &json!({"op":"rule_order", "previous":[1,2], "ids":[2,1]}),
+        )?;
+        rule["title"] = json!("Third");
+        mutate(&c, &rule)?;
+        rule["id"] = json!(1);
+        rule["previous"] = previous;
+        rule["title"] = json!("Renamed");
+        mutate(&c, &rule)?;
+        let state = library(&c, 0)?;
+        assert_eq!(state["rules"][0]["title"], "Second");
+        assert_eq!(state["rules"][1]["title"], "Renamed");
+        assert_eq!(state["rules"][2]["title"], "Third");
         Ok(())
     }
 
@@ -1142,7 +1191,7 @@ mod tests {
         mutate(
             &c,
             &json!({"op":"rule_save", "title":"Tofu's birthday", "kind":"annual",
-            "start":"06-24", "frame_ids":[], "names":["Tofu"], "themes":[], "priority":1}),
+            "start":"06-24", "frame_ids":[], "names":["Tofu"], "themes":[]}),
         )?;
         let slots = [("hall".to_owned(), "2026-06-24T08:00:00Z".parse()?)];
         assert_eq!(
@@ -1759,7 +1808,7 @@ mod tests {
         mutate(
             &c,
             &json!({"op":"rule_save", "title":"Party", "kind":"annual", "start":"06-23",
-            "end":"06-24", "frame_ids":[], "names":[], "themes":["São João outdoors"], "priority":4}),
+            "end":"06-24", "frame_ids":[], "names":[], "themes":["São João outdoors"]}),
         )?;
         mutate(
             &c,
