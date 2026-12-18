@@ -277,9 +277,9 @@ function setupControls(stage: HTMLElement) {
   nav.className = 'photo-browse';
   nav.setAttribute('aria-label', 'Browse photos');
   nav.innerHTML = `<div class="photo-browse-controls">
-    <button type="button" class="button photo-previous" aria-label="Previous photo" aria-keyshortcuts="ArrowLeft" aria-describedby="modal-title photo-browse-position">${icon('chevron')}Previous</button>
+    <button type="button" class="text-button photo-previous" aria-label="Previous photo" aria-keyshortcuts="ArrowLeft" aria-describedby="modal-title photo-browse-position">${icon('chevron')}Previous</button>
     <span class="help" id="photo-browse-position"></span>
-    <button type="button" class="button photo-next" aria-label="Next photo" aria-keyshortcuts="ArrowRight" aria-describedby="modal-title photo-browse-position">Next${icon('chevron')}</button>
+    <button type="button" class="text-button photo-next" aria-label="Next photo" aria-keyshortcuts="ArrowRight" aria-describedby="modal-title photo-browse-position">Next${icon('chevron')}</button>
   </div><p class="help photo-browse-status" role="status"></p>`;
   stage.before(nav);
   const previous = required('.photo-previous', HTMLButtonElement, nav);

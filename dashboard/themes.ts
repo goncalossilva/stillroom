@@ -9,7 +9,6 @@ import {
   find,
   html,
   icon,
-  link,
   loadingSkeleton,
   page,
   required,
@@ -57,7 +56,11 @@ export function createThemes(save: Save) {
     }
     const theme = themes.find(item => String(item.id) === id);
     if (!theme) {
-      workspace.innerHTML = empty('Theme not found', '', link('All themes', '#themes'));
+      workspace.innerHTML = empty(
+        'Theme not found',
+        '',
+        '<a class="text-button" href="#themes">All themes</a>',
+      );
       return;
     }
     let root = find(`.theme-library[data-theme="${theme.id}"]`, workspace);
@@ -81,7 +84,7 @@ export function createThemes(save: Save) {
       root.innerHTML = empty(
         'Could not open theme',
         html(asError(error).message),
-        button('Try again', 'theme-retry'),
+        button('Try again', 'theme-retry', { primary: true }),
       );
       $('[data-action="theme-retry"]', root).onclick = () => {
         void mount(themes, id);
@@ -124,7 +127,7 @@ export function createThemes(save: Save) {
     const previous = find('.theme-review', root);
     root.innerHTML = `<a class="subjects-back" href="#themes">${icon('arrow')} All themes</a>
       <div class="subject-head"><div><h1>${html(theme.name)}</h1><p class="help">${html(theme.description)}</p></div>
-      ${button('Edit theme', 'theme-edit', { plain: true, href: dialogHref('edit') })}</div>
+      ${button('Edit theme', 'theme-edit', { href: dialogHref('edit') })}</div>
       <div class="theme-review"></div>`;
     const review = $('.theme-review', root);
     if (!theme.suggested.length && !theme.confirmed.length) {
@@ -140,7 +143,6 @@ export function createThemes(save: Save) {
       const title = `<h2 id="theme-${key}">${sections[key]} (${theme[key].length})</h2>`;
       const select = button('Select', 'theme-select', {
         id: key,
-        plain: true,
         extra: `aria-describedby="theme-${key}"`,
       });
       if (section instanceof HTMLDetailsElement) {

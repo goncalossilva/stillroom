@@ -174,11 +174,11 @@ function openDashboard(initial: State) {
     }
     $('#tools').innerHTML =
       main === 'frames' && data.frames.length
-        ? button('Add frame', 'discover', { href: dialogHref('add-frame'), icon: 'plus', plain: true })
+        ? button('Add frame', 'discover', { href: dialogHref('add-frame'), icon: 'plus' })
         : main === 'photos'
           ? photos.uploadButton()
           : main === 'themes' && !themeId
-            ? button('Add theme', 'theme-add', { href: dialogHref('new'), icon: 'plus', plain: true })
+            ? button('Add theme', 'theme-add', { href: dialogHref('new'), icon: 'plus' })
             : '';
     switch (main) {
       case 'frames':

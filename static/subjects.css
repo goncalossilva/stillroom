@@ -29,7 +29,6 @@
 .subjects > .recommended-merge + section { margin-top: 1.65rem; }
 .recommended-merge h2 { font-size: 1.35rem; }
 .recommended-merge .caption { margin-bottom: .35rem; }
-.recommended-merge [data-action='recommended-skip'] { border-color: transparent; }
 .recommended-merge > .text-button { text-decoration: underline; text-underline-offset: .2em; }
 .recommended-portraits { display: flex; gap: .85rem; }
 .recommended-portraits > div { display: grid; justify-items: center; gap: .25rem; text-align: center; font-size: .8rem; }
@@ -79,7 +78,6 @@ dialog[open]:has(.pair-review) { display: flex; flex-direction: column; }
 .review-pair .section-head { margin-bottom: .35rem; gap: .5rem; }
 .review-pair .actions { margin-left: auto; }
 .review-pair .button { min-height: 44px; font-size: .75rem; }
-.review-pair .button[aria-pressed='true'] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
 .review-pair .recommended-review { text-align: center; }
 .review-pair .recommended-review:not(:has(p)) { max-width: 24rem; margin-inline: auto; }
 .review-pair .recommended-review > div { display: flex; flex-direction: column; }
@@ -102,7 +100,6 @@ dialog[open]:has(.pair-review) { display: flex; flex-direction: column; }
   .subject-head .actions { width: 100%; }
   .subjects .button.compact, .subjects-back { min-height: 42px; }
   .subjects .section-head { gap: .7rem; }
-  .subjects .recommended-merge .actions { gap: .4rem; }
   .recommended-merge { padding-top: .25rem; row-gap: .35rem; }
   .recommended-merge > .text-button { flex-basis: 100%; }
   .recommended-pair { flex-direction: column; }

@@ -243,11 +243,9 @@ function renderCalendar(snapshot: State): string {
 
 function renderRules(state: State): string {
   const { rules } = state;
-  const reorder =
-    rules.length > 1 ? button('Reorder', 'rule-order', { href: dialogHref('order'), plain: true }) : '';
+  const reorder = rules.length > 1 ? button('Reorder', 'rule-order', { href: dialogHref('order') }) : '';
   const add = button('Add date', 'rule-add', {
     href: dialogHref({ date: 'new' }),
-    plain: true,
     ...(!reorder && { icon: 'plus' }),
   });
   const hint = reorder

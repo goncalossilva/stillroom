@@ -67,7 +67,6 @@ type ButtonOptions = {
   icon?: string;
   primary?: boolean;
   compact?: boolean;
-  plain?: boolean;
   danger?: boolean;
   id?: string | number;
   extra?: string;
@@ -76,14 +75,9 @@ type ButtonOptions = {
 export function button(
   label: string,
   event: string,
-  { href, icon: glyph, primary, compact, plain, danger, id, extra = '' }: ButtonOptions = {},
+  { href, icon: glyph, primary, compact, danger, id, extra = '' }: ButtonOptions = {},
 ) {
-  const cls = [
-    plain ? 'text-button' : 'button',
-    primary && 'primary',
-    compact && 'compact',
-    danger && 'danger',
-  ]
+  const cls = [primary ? 'button primary' : 'text-button', compact && 'compact', danger && 'danger']
     .filter(Boolean)
     .join(' ');
   const attrs = `class="${cls}" data-action="${event}"${id == null ? '' : ` data-id="${html(id)}"`} ${extra}`;
@@ -91,10 +85,6 @@ export function button(
   return href == null
     ? `<button type="button" ${attrs}>${content}</button>`
     : `<a href="${html(href)}" ${attrs}>${content}</a>`;
-}
-
-export function link(label: string, href: string, glyph?: string) {
-  return `<a class="button" href="${href}">${html(label)}${glyph ? icon(glyph) : ''}</a>`;
 }
 
 export function page(title: string, detail = '') {

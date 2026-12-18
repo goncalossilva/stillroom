@@ -176,7 +176,6 @@ export function createPhotos({
       ? ''
       : button('Upload photos', 'photo-upload', {
           icon: 'plus',
-          plain: true,
           extra: 'aria-describedby="photo-upload-formats"',
         });
   }
@@ -450,9 +449,9 @@ export function createPhotos({
       photo.filename || 'Photo details',
       `<div class="stack photo-detail" data-photo="${html(photo.id)}">
     <div class="spread"><div class="spread photo-date-summary"><p class="help">${photoSummary(photo)}</p>
-      ${button('Edit date', 'photo-date-edit', { plain: true })}</div>
-      <div class="actions">${button(photo.excluded ? 'Restore to rotation' : 'Exclude from frames', 'photo-exclude', { id: photo.id, plain: true })}
-        ${button('Delete photo', 'photo-delete-one', { id: photo.id, plain: true, danger: true })}</div></div>
+      ${button('Edit date', 'photo-date-edit')}</div>
+      <div class="actions">${button(photo.excluded ? 'Restore to rotation' : 'Exclude from frames', 'photo-exclude', { id: photo.id })}
+        ${button('Delete photo', 'photo-delete-one', { id: photo.id, danger: true })}</div></div>
     <div class="region-stage"><div class="region-board"><img src="${thumbUrl(photo.id)}" alt="Photo being annotated"></div></div>
     <p class="alert image-unavailable" role="status" hidden>The photo preview is unavailable. Existing labels and themes can still be edited.</p>
     ${
@@ -463,7 +462,7 @@ export function createPhotos({
     </details>`
         : ''
     }
-    <section><div class="section-head"><h3>People & cats</h3>${button('Draw a region', 'region-draw', { href: photoHref(photo.id, 'new'), plain: true, icon: 'plus' })}</div>
+    <section><div class="section-head"><h3>People & cats</h3>${button('Draw a region', 'region-draw', { href: photoHref(photo.id, 'new'), icon: 'plus' })}</div>
     ${regions.length ? `<ol class="item-list">${regions.map((region, i) => renderRegion(photo, region, i)).join('')}</ol>` : '<p class="help">No people or cats to label.</p>'}</section>
     <details class="photo-themes"${themesOpen ? ' open' : ''}>
     <summary class="section-summary"><h3>Themes</h3>${icon('chevron')}</summary>
@@ -551,8 +550,8 @@ export function createPhotos({
       form.className = 'spread photo-date-editor';
       form.innerHTML = `<span><input type="date" name="date" aria-label="Photo date" required min="0001-01-01" max="9999-12-31" value="${html(captureDay(photo))}"></span>
         <button type="submit" class="button primary compact">Save</button>
-        ${button('Cancel', 'photo-date-cancel', { plain: true })}
-        ${photo.date_source === 'manual' ? button('Reset to original', 'photo-date-reset', { plain: true }) : ''}
+        ${button('Cancel', 'photo-date-cancel')}
+        ${photo.date_source === 'manual' ? button('Reset to original', 'photo-date-reset') : ''}
         ${formErrorMarkup()}`;
       show(form);
       field(form, 'date').focus();
@@ -616,15 +615,15 @@ export function createPhotos({
     <p class="caption">${photoDetail()}</p>
     <p class="help photo-upload"><span class="photo-drop-hint">Drop photos anywhere · </span><span id="photo-upload-formats">${photoFormats}</span></p>
     <div class="actions photo-browse-actions">
-      ${button(groupByDate ? 'Hide dates' : 'Show dates', 'photo-group', { plain: true })}
-      ${button('Select', 'photo-select', { plain: true })}
+      ${button(groupByDate ? 'Hide dates' : 'Show dates', 'photo-group')}
+      ${button('Select', 'photo-select')}
     </div>
   </div>`;
     return `<section id="photo-library" aria-label="Manage photos">
     <div class="photo-toolbar">
       <h2 class="photo-empty" hidden>No photos yet</h2>
       ${tools}<div class="photo-load-error alert" hidden>
-      <p role="status">Some photos couldn’t load.</p>${button('Retry', 'photo-retry', { compact: true })}
+      <p role="status">Some photos couldn’t load.</p>${button('Retry', 'photo-retry')}
     </div></div>
     <div class="photo-grid" role="grid" aria-label="All photos"></div>
   </section>`;
@@ -835,7 +834,7 @@ export function createPhotos({
   function renderRegion(photo: Photo, region: Region, index: number): string {
     const { id, kind, label, suggested_name: suggestion } = region;
     const { excluded } = photo;
-    const edit = { id, href: photoHref(photo.id, id), plain: true };
+    const edit = { id, href: photoHref(photo.id, id) };
     if (label) {
       const examples = state().examples.find(e => e.kind === kind && sameName(e.name, label))?.count || 0;
       const hint = recognitionHint(region, excluded) || exampleHint(kind, examples);
@@ -845,7 +844,7 @@ export function createPhotos({
     }
     return `<li><div><h3>${index + 1}. ${kindLabel(kind)}</h3>
     <p class="help">${suggestion ? `Suggested: ${html(suggestion)}` : 'No label yet'}</p></div>
-    <div class="actions">${suggestion ? button('Confirm', 'suggestion-confirm', { id, compact: true, primary: true }) + button('Reject', 'suggestion-reject', { id, plain: true }) : ''}
+    <div class="actions">${suggestion ? button('Confirm', 'suggestion-confirm', { id, compact: true, primary: true }) + button('Reject', 'suggestion-reject', { id }) : ''}
     ${button('Label', 'region-label', edit)}</div></li>`;
   }
 
@@ -876,7 +875,6 @@ export function createPhotos({
         region.manual || region.label
           ? button(region.manual ? 'Remove region' : 'Remove label', 'region-unlabel', {
               id: region.id,
-              plain: true,
               danger: true,
             })
           : '';
@@ -938,13 +936,12 @@ function renderPhotoTheme(theme: State['themes'][number], assignment?: Photo['th
   const statusId = `photo-theme-status-${theme.id}`;
   const actions = manual
     ? button('Use automatic matching', 'theme-reset', {
-        plain: true,
         id: theme.name,
         extra: `aria-label="Use automatic matching for ${name}"`,
       })
     : suggested
       ? button('Confirm', 'theme-confirm', { compact: true, primary: true, id: theme.name }) +
-        button('Reject', 'theme-reject', { plain: true, id: theme.name })
+        button('Reject', 'theme-reject', { id: theme.name })
       : '';
   return `<li tabindex="-1"><div class="check"><label><input type="checkbox" data-photo-theme="${name}" aria-label="Include in ${name}"${status ? ` aria-describedby="${statusId}"` : ''}${assignment?.enabled ? ' checked' : ''}></label>
     <div><a class="subject-link" href="#themes/${theme.id}">${name}</a>${status ? ` <span id="${statusId}">${badge(status)}</span>` : ''}</div></div>

@@ -138,7 +138,7 @@ export function reviewToolbar({
   actions: { label: string; action: string; danger?: boolean }[];
   id?: string;
 }) {
-  const options = { plain: true, ...(id == null ? {} : { id }) };
+  const options = id == null ? {} : { id };
   return `<div class="selection-tools">
     <span role="status" class="muted">0 selected</span>
     <div class="selection-actions">

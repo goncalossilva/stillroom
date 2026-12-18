@@ -35,7 +35,6 @@ import {
   html,
   icon,
   kindLabel,
-  link,
   loadingSkeleton,
   photoCount,
   required,
@@ -132,8 +131,8 @@ export function createSubjects({
         'Could not open subjects',
         html(asError(error).message),
         current.main === 'subjects' && current.subjectId
-          ? link('All subjects', '#subjects')
-          : button('Try again', 'subjects-retry'),
+          ? '<a class="text-button" href="#subjects">All subjects</a>'
+          : button('Try again', 'subjects-retry', { primary: true }),
       );
     }
   }
@@ -159,7 +158,7 @@ export function createSubjects({
       root.innerHTML = empty(
         'No subjects yet',
         'People and cats will appear here as photos are analyzed.',
-        link('Go to photos', '#photos', 'arrow'),
+        `<a class="button primary" href="#photos">Go to photos${icon('arrow')}</a>`,
       );
     } else if (detail) {
       showSubject(root, groups, group, detail);
@@ -176,15 +175,14 @@ export function createSubjects({
     const skipped = skippedRecommendations.get(root) ?? new Set<string>();
     const pairs = recommendedMerges(groups).filter(pair => !skipped.has(pairKey(pair)));
     const current = find('.recommended-merge', root)?.dataset['pair'];
-    const compact = { compact: true };
     root.innerHTML = `${
       pairs.length
         ? `<section class="recommended-merge" aria-labelledby="recommended-merge-title">
       <div class="recommended-pair" aria-live="polite" aria-atomic="true"></div>
-      <div class="actions"><a class="button compact primary" data-action="recommended-merge">Merge</a>
-        <a class="button compact" data-action="recommended-separate">Separate</a>
-        ${button('Skip', 'recommended-skip', compact)}</div>
-      ${pairs.length > 1 ? button(`Review all ${pairs.length} pairs`, 'recommended-all', { href: dialogHref('review'), plain: true }) : ''}
+      <div class="actions"><a class="text-button" data-action="recommended-merge">Merge</a>
+        <a class="text-button" data-action="recommended-separate">Separate</a>
+        ${button('Skip', 'recommended-skip')}</div>
+      ${pairs.length > 1 ? button(`Review all ${pairs.length} pairs`, 'recommended-all', { href: dialogHref('review') }) : ''}
     </section>`
         : ''
     }${subjectGallery(groups)}`;
@@ -264,7 +262,7 @@ export function createSubjects({
       if (modal.open && loading.isConnected) showPairReview(title, pairs);
     } catch (error) {
       if (!modal.open || !loading.isConnected) return;
-      loading.innerHTML = `<p class="alert" role="alert">${html(asError(error).message)}</p>${button('Try again', 'review-retry', { plain: true })}`;
+      loading.innerHTML = `<p class="alert" role="alert">${html(asError(error).message)}</p>${button('Try again', 'review-retry')}`;
       $('button', loading).onclick = () => {
         void reviewPairs();
       };
@@ -561,10 +559,7 @@ export function createSubjects({
             const count = members.filter(r => photos.has(r.photo_id)).length;
             formError(form, `${group.name} is already named in ${photoCount(count)}. `);
             const error = $('.form-error', form);
-            error.insertAdjacentHTML(
-              'beforeend',
-              button('Deselect marked', 'subject-deselect', { plain: true }),
-            );
+            error.insertAdjacentHTML('beforeend', button('Deselect marked', 'subject-deselect'));
             $('button', error).onclick = () => deselect(new Set(conflicts.map(g => g.key)));
             return;
           }
@@ -603,28 +598,26 @@ export function createSubjects({
         : members[0]?.recognizable === false
           ? 'This appearance can be named but won’t help suggest matches.'
           : '';
-    const plain = { plain: true };
-    const primary = { compact: true, primary: true };
     const nameAction = button(group.name ? 'Edit' : 'Name subject', 'subject-name', {
-      ...(group.name ? plain : primary),
+      ...(!group.name && { compact: true, primary: true }),
       href: dialogHref('name'),
     });
     root.innerHTML = `<a class="subjects-back" href="#subjects">${icon('arrow')} All subjects</a>
       <div class="subject-head"><div><h1>${html(subjectTitle(group))}</h1><p class="help">${photoCount(group.photos)}${hint ? ` · ${hint}` : ''}</p></div>
         <div class="actions">${nameAction}
-          ${others.length ? button('Merge', 'subject-merge', { ...plain, href: dialogHref('merge') }) : ''}
-          ${members.length > 1 ? button('Split', 'subject-split', { ...plain, href: dialogHref('split') }) : ''}</div>
+          ${others.length ? button('Merge', 'subject-merge', { href: dialogHref('merge') }) : ''}
+          ${members.length > 1 ? button('Split', 'subject-split', { href: dialogHref('split') }) : ''}</div>
       </div>
       ${
         suggestions.length
           ? `<section class="matches" data-section="suggestions" aria-labelledby="suggested-matches-title">
         <div class="section-head"><h2 id="suggested-matches-title">Suggested matches (${suggestions.length})</h2>
-          ${button('Select', 'match-select', { ...plain, extra: 'aria-describedby="suggested-matches-title"' })}</div>
+          ${button('Select', 'match-select', { extra: 'aria-describedby="suggested-matches-title"' })}</div>
         <div class="match-photos"></div></section>`
           : ''
       }
       <section class="members" data-section="members" aria-labelledby="members-title"><div class="section-head"><h2 id="members-title">${group.name ? 'Confirmed' : 'Appearances'}</h2>
-        ${button(crops ? 'Show photos' : 'Show crops', 'subject-toggle', plain)}</div>${appearanceGrid(members, crops)}</section>`;
+        ${button(crops ? 'Show photos' : 'Show crops', 'subject-toggle')}</div>${appearanceGrid(members, crops)}</section>`;
 
     bindGalleryKeys($('.members .appearance-grid', root));
     const drawMembers = (selected?: ReadonlySet<string>) => {
@@ -1157,7 +1150,7 @@ function subjectGallery(groups: Group[], picking = false, matches: string[] = []
         .join('')}</div>`;
       if (picking || items !== unnamed) return `<section><h2>${title}</h2>${grid}</section>`;
       return `<section class="unnamed" aria-labelledby="unnamed-title"><div class="spread"><h2 id="unnamed-title">${title}</h2>
-        ${button('Select', 'subject-select', { plain: true })}</div>${grid}</section>`;
+        ${button('Select', 'subject-select')}</div>${grid}</section>`;
     })
     .join('');
 }

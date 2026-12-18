@@ -194,10 +194,13 @@ export function createFrames({
 
   async function discoverFrames(search = true) {
     linkDialog('add-frame');
-    const manual = button('Add by IP', 'frame-add', { href: dialogHref('add-by-ip'), icon: 'plus' });
+    const manual = button('Add by IP', 'frame-add', { href: dialogHref('add-by-ip') });
     // Following a shared link must not start a network search.
     if (!search) {
-      dialog('Add frame', `<div class="actions">${button('Search for frames', 'discover')}${manual}</div>`);
+      dialog(
+        'Add frame',
+        `<div class="actions">${button('Search for frames', 'discover', { primary: true })}${manual}</div>`,
+      );
       return;
     }
     dialog(
@@ -213,7 +216,7 @@ export function createFrames({
           ? `<ul class="frame-candidates">${candidates
               .map(candidate => {
                 const registered = state().frames.some(frame => frame.host === candidate.host);
-                return `<li><div><h3>${html(candidate.name || 'Canvas')}</h3><p class="help">${html(candidate.host)}</p></div>${registered ? badge('Registered') : button('Select', 'frame-select', { id: candidate.host, extra: `data-name="${html(candidate.name)}"`, compact: true })}</li>`;
+                return `<li><div><h3>${html(candidate.name || 'Canvas')}</h3><p class="help">${html(candidate.host)}</p></div>${registered ? badge('Registered') : button('Select', 'frame-select', { id: candidate.host, extra: `data-name="${html(candidate.name)}"` })}</li>`;
               })
               .join('')}</ul>`
           : '<p role="status">No frames found. Wake your frame and try again.</p>'
@@ -435,7 +438,7 @@ function frameCard(
       ${frameTitle(frame)}
       <div class="spread preview-status">
         <p class="help" role="status">${frameWake(frame, timezone)}</p>
-        ${next.src ? button('Show now', 'frame-show', { id: frame.id, plain: true, extra: `aria-label="Show now on ${html(frame.name)}"` }) : ''}
+        ${next.src ? button('Show now', 'frame-show', { id: frame.id, extra: `aria-label="Show now on ${html(frame.name)}"` }) : ''}
       </div>
       ${occasion ? `<a class="on-preview frame-occasion" id="frame-occasion-${frame.link_id}" href="${html(dialogHref({ date: occasion.id }, '#calendar'))}" aria-label="Special date: ${html(occasion.title)}">${icon('calendar')}${html(occasion.title)}</a>` : ''}
     </div>
@@ -514,7 +517,7 @@ function openFrame(frame: Frame, timezone: string) {
   dialog(
     frame.name,
     `<div class="stack">
-    <div><div class="spread frame-modal-tools"><p class="caption">${html(frame.orientation || 'Canvas')}${frame.smart_enhance ? ' · Smart Enhance' : ''}</p><div class="actions">${button('Sync now', 'frame-sync', { id: frame.id, plain: true })}${button('Edit frame', 'frame-edit', { href: dialogHref({ 'edit-frame': frame.link_id }), plain: true })}</div></div>
+    <div><div class="spread frame-modal-tools"><p class="caption">${html(frame.orientation || 'Canvas')}${frame.smart_enhance ? ' · Smart Enhance' : ''}</p><div class="actions">${button('Sync now', 'frame-sync', { id: frame.id })}${button('Edit frame', 'frame-edit', { href: dialogHref({ 'edit-frame': frame.link_id }) })}</div></div>
     <p class="frame-action-status help" data-frame-sync-status role="status"></p></div>
     <div class="stack" data-frame-facts>${frameFacts(frame, timezone)}</div></div>`,
   );
