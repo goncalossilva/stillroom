@@ -328,7 +328,7 @@ export function switchFrameView(gallery: HTMLElement, preview: boolean): void {
   const control = required('.frame-switch', HTMLAnchorElement, gallery);
   if (
     document.activeElement?.matches(
-      '.frame-help button, .frame-pair .frame-photo, [data-action="frame-show"]',
+      '.frame-help button, .frame-pair .frame-photo, .frame-occasion, [data-action="frame-show"]',
     )
   ) {
     control.focus({ preventScroll: true });
@@ -388,7 +388,8 @@ function renderFrames(state: State, preview: boolean) {
   const picks = state.frames.map(frame => frame.preview.photo_id).filter(id => id != null);
   const cards = views.map(({ frame, current, next }) => {
     const shared = picks.filter(id => id === frame.preview.photo_id).length > 1;
-    return frameCard(frame, current, next, shared, state.settings.timezone);
+    const occasion = state.rules.find(rule => rule.id === frame.preview.rule_id);
+    return frameCard(frame, current, next, shared, state.settings.timezone, occasion);
   });
   const timezone = html(state.settings.timezone);
   return `<section class="frame-gallery${preview ? ' previewing' : ''}">
@@ -409,6 +410,7 @@ function frameCard(
   next: FramePicture,
   shared: boolean,
   timezone: string,
+  occasion?: State['rules'][number],
 ) {
   const { panel, src, crop, label, missing } = current;
   const battery =
@@ -434,6 +436,7 @@ function frameCard(
         <p class="help" role="status">${frameWake(frame, timezone)}${shared ? '<span class="on-preview"> · Shared pick</span>' : ''}</p>
         ${next.src ? button('Show now', 'frame-show', { id: frame.id, plain: true, extra: `aria-label="Show now on ${html(frame.name)}"` }) : ''}
       </div>
+      ${occasion ? `<a class="on-preview frame-occasion" href="${html(dialogHref({ date: occasion.id }, '#calendar'))}" aria-label="Special date: ${html(occasion.title)}">${icon('calendar')}${html(occasion.title)}</a>` : ''}
     </div>
   </article>`;
 }
