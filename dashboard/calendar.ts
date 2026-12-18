@@ -3,7 +3,7 @@ import { dateKind, type DateKind, type Rule, type State } from './contracts.js';
 import { bindForm, dialog, formErrorMarkup, linkDialog, modal, workspace } from './dialogs.js';
 import { $, button, formatDate, html, icon, itemById, page, required, value, values } from './dom.js';
 import { dialogHref } from './routing.js';
-import { cadenceLabel, readSchedule, scheduleFields, scheduleLabel, setupSchedule } from './schedule.js';
+import { cadenceLabel, scheduleFields, scheduleLabel, setupSchedule } from './schedule.js';
 
 const dateKinds: Record<DateKind, string> = {
   once: 'One-off',
@@ -26,14 +26,14 @@ export function createCalendar({ state, save }: { state: () => State; save: Save
       expanded = section.open;
     };
     const form = required('#settings-form', HTMLFormElement, workspace);
-    setupSchedule(form, snapshot.settings);
+    const readSchedule = setupSchedule(form, snapshot.settings);
     bindForm(form, () => {
-      const { cadence, cadence_unit, times } = readSchedule(form);
+      const { cadence, cadence_unit, times } = readSchedule();
       if (cadence === null) throw new Error('Enter a refresh interval');
       if (times === null) throw new Error('Enter at least one refresh time');
       return save(
         { op: 'settings', timezone: value(form, 'timezone'), cadence, cadence_unit, times },
-        'Household schedule saved.',
+        'Default schedule saved.',
       );
     });
   }
@@ -110,16 +110,12 @@ export function createCalendar({ state, save }: { state: () => State; save: Save
           ? 'Optional. When you select both names and themes, the photo must match both groups.'
           : 'No themes yet. Create one in Themes.',
       )}
-      <details${rule?.cadence || rule?.times?.length ? ' open' : ''}>
-        <summary class="section-summary">Change refresh schedule${icon('chevron')}</summary>
-        <div class="form-grid">${scheduleFields(rule, settings)}</div>
-        <button type="button" class="text-button" name="reset_schedule">Use household schedule</button>
-      </details>
       <details>
         <summary class="section-summary"><span>Advanced settings <span class="muted" data-priority-summary></span></span>${icon('chevron')}</summary>
         <div class="form-grid"><label>Priority (highest wins)<input type="number" required name="priority" min="-2147483648" max="2147483647" step="1" value="${html(rule?.priority ?? 10)}"></label></div>
       </details>
     </div>
+    ${scheduleFields(settings, { rule })}
     <p class="help">If nothing matches, the frame keeps its picture.</p>
     ${formErrorMarkup()}<div class="form-footer">${rule ? button('Delete rule', 'rule-delete', { danger: true, id: rule.id }) : ''}<button type="submit" class="button primary">Save</button></div>
   </form>`,
@@ -137,7 +133,7 @@ export function createCalendar({ state, save }: { state: () => State; save: Save
     kind.addEventListener('change', updateDates);
     updateDates();
     setupRuleSummaries(form);
-    setupSchedule(form, rule, settings);
+    const readSchedule = setupSchedule(form, settings, { rule });
     bindForm(form, () => {
       const selectedKind = dateKind(kind.value);
       const dated = selectedKind === 'once' || selectedKind === 'annual';
@@ -158,7 +154,7 @@ export function createCalendar({ state, save }: { state: () => State; save: Save
           names: values(form, 'names'),
           themes: values(form, 'themes'),
           priority: Number(value(form, 'priority')),
-          ...readSchedule(form),
+          ...readSchedule(),
         },
         'Special date saved.',
         { close: true },

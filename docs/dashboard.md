@@ -67,6 +67,6 @@ Open a starter theme or choose **Add theme** and describe what you’d see in th
 
 In **Default schedule**, choose days and one or more local times, or hours and one start time. Hourly schedules continue across midnight. For example, every five hours from 21:15 continues at 02:15 and 07:15. Changes take effect when the frame checks in, without waking it early.
 
-Under **Special dates**, choose **Add date** to set different photos or refresh times for one or more frames. An hourly override starts on the first day of the special date.
+Under **Special dates**, choose **Add date** to set different photos or times for one or more frames. Keep **Default**, refresh **Every few hours** starting on the first day, or pick **Specific times**. For a date range, you can also choose how many days to wait between repeats.
 
 The highest-priority date wins. If you choose both names and themes, a photo must match at least one of each. See [How Stillroom picks the next photo](photo-selection.md) for examples and details on rotation across frames.
