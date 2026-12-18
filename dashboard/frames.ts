@@ -2,9 +2,12 @@ import { action, ApiError, discover, getState, type Action, type Save } from './
 import { isRecord, orientation, type Crop, type Frame, type Orientation, type State } from './contracts.js';
 import {
   bindForm,
+  bindHelp,
   dialog,
   flash,
   formEnd,
+  helpButton,
+  hideHelp,
   isUpdating,
   linkDialog,
   modal,
@@ -57,7 +60,6 @@ export function createFrames({
   replaceFrames: (snapshot: State) => void;
   refreshFrameWorkspace: () => void;
 }) {
-  document.addEventListener('keydown', closeFrameHelp);
   document.addEventListener('error', hideFailedMedia, true);
   document.addEventListener('visibilitychange', updateWakeAlerts);
 
@@ -65,7 +67,7 @@ export function createFrames({
 
   function mount(preview: boolean): void {
     workspace.innerHTML = renderFrames(state(), preview);
-    bindFrameHelp(workspace);
+    bindHelp(workspace);
   }
 
   function dispatch(control: HTMLButtonElement): void {
@@ -250,7 +252,7 @@ export function createFrames({
             facts.querySelectorAll('details').forEach((section, index) => {
               section.open = sections[index] ?? false;
             });
-            bindFrameHelp(facts);
+            bindHelp(facts);
             updateWakeAlerts();
           }
         },
@@ -344,9 +346,7 @@ export function switchFrameView(gallery: HTMLElement, preview: boolean): void {
   const [toPreview, toCurrent] = control.children;
   toPreview?.setAttribute('aria-hidden', String(preview));
   toCurrent?.setAttribute('aria-hidden', String(!preview));
-  for (const tip of gallery.querySelectorAll('[role="tooltip"]')) {
-    if (tip instanceof HTMLElement) tip.hidden = true;
-  }
+  hideHelp(gallery);
   refreshFramePictures(gallery, preview);
 }
 
@@ -415,7 +415,11 @@ function frameCard(
   const { panel, src, crop, label, missing } = current;
   const battery =
     frame.battery != null && frame.battery >= 0 && frame.battery <= 20
-      ? frameHelp(frame, 'battery', icon('battery'), `Low battery · ${frame.battery}%`)
+      ? helpButton(
+          `battery-${encodeURIComponent(frame.id)}`,
+          icon('battery'),
+          `Low battery · ${frame.battery}%`,
+        )
       : '';
   const link = photoLink(
     current.photoId,
@@ -517,7 +521,7 @@ function openFrame(frame: Frame, timezone: string) {
     <p class="frame-action-status help" data-frame-sync-status role="status"></p></div>
     <div class="stack" data-frame-facts>${frameFacts(frame, timezone)}</div></div>`,
   );
-  bindFrameHelp(modal);
+  bindHelp(modal);
   updateWakeAlerts();
 }
 
@@ -570,9 +574,8 @@ function previewImage(frame: Frame, { src, crop, photoId }: FramePicture, contex
   const { reason } = frame.preview;
   if (!src)
     return `<div class="frame-screen"><p class="help">${html(reason || 'No photo is predicted yet.')}</p></div>`;
-  const help = frameHelp(
-    frame,
-    `${context}-reason`,
+  const help = helpButton(
+    `${context}-reason-${encodeURIComponent(frame.id)}`,
     '<span aria-hidden="true">?</span>',
     'Why this photo?',
     reason,
@@ -610,51 +613,6 @@ function photoSurface(
 ) {
   if (!link) return `<${tag} class="${classes}" style="${style}">${content}</${tag}>`;
   return `<a class="${classes} frame-photo" style="${style}" href="${html(link.href)}" aria-label="${html(link.label)}" data-photo-source="${html(link.source)}">${content}</a>`;
-}
-
-function frameHelp(frame: Frame, kind: string, symbol: string, label: string, description?: string) {
-  const id = `${kind}-${encodeURIComponent(frame.id)}`;
-  const describedBy = description ? ` aria-describedby="tip-${id}"` : '';
-  return `<div class="frame-help"><button type="button" id="${id}" aria-label="${html(label)}"${describedBy}>${symbol}</button>
-    <p role="tooltip" id="tip-${id}" hidden>${html(description ?? label)}</p></div>`;
-}
-
-function bindFrameHelp(root: HTMLElement) {
-  for (const help of root.querySelectorAll('.frame-help')) {
-    if (!(help instanceof HTMLElement)) continue;
-    const trigger = $('button', help);
-    const tip = $('[role="tooltip"]', help);
-    // A view change can put the other help button under a stationary pointer.
-    let hovering = false;
-    help.onpointermove = event => {
-      if (event.pointerType !== 'mouse' || hovering) return;
-      hovering = true;
-      tip.hidden = false;
-    };
-    help.onpointerleave = event => {
-      hovering = false;
-      if (event.pointerType === 'mouse' && !trigger.matches(':focus-visible')) tip.hidden = true;
-    };
-    trigger.onfocus = () => {
-      if (trigger.matches(':focus-visible')) tip.hidden = false;
-    };
-    trigger.onblur = () => {
-      tip.hidden = true;
-    };
-    trigger.onclick = () => {
-      trigger.focus({ preventScroll: true });
-      tip.hidden = !tip.hidden;
-    };
-  }
-}
-
-function closeFrameHelp(event: KeyboardEvent) {
-  if (event.key !== 'Escape') return;
-  const tip = find('.frame-help [role="tooltip"]:not([hidden])', modal.open ? modal : workspace);
-  if (tip) {
-    event.preventDefault();
-    tip.hidden = true;
-  }
 }
 
 function hideFailedMedia(event: Event) {

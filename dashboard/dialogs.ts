@@ -16,6 +16,7 @@ let dialogTrigger: HTMLElement | undefined;
 let dialogHash: string | undefined;
 let noticeTimer: number | undefined;
 let updating: Promise<void> | undefined;
+let activeHelp: { trigger: HTMLButtonElement; tip: HTMLElement } | undefined;
 
 // One entry per details view, even when moving between its editors. Opening
 // a photo from a frame dialog adds an entry so Back can revisit the frame.
@@ -31,6 +32,7 @@ export function pushDialog(hash: string) {
 }
 
 export function dialog(title: string, content: string, wide = false) {
+  hideHelp();
   const alreadyOpen = modal.open;
   if (!alreadyOpen)
     dialogTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : workspace;
@@ -95,12 +97,26 @@ export function bindDialogs({
     if (deleting() && find('#photo-delete-progress', modal)) event.preventDefault();
   };
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape') guardDeletion(event);
+    if (event.key !== 'Escape') return;
+    if (hideHelp(modal.open ? modal : workspace)) event.preventDefault();
+    guardDeletion(event);
   });
+  document.addEventListener('pointerdown', event => {
+    if (!(event.target instanceof Node) || !activeHelp?.trigger.parentElement?.contains(event.target))
+      hideHelp();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) hideHelp();
+  });
+  window.addEventListener('scroll', positionHelp, true);
+  window.addEventListener('resize', positionHelp);
+  window.visualViewport?.addEventListener('scroll', positionHelp);
+  window.visualViewport?.addEventListener('resize', positionHelp);
   modal.addEventListener('cancel', guardDeletion);
   modal.addEventListener('close', () => {
     // Two quick open/close cycles can queue both close events for the same frame.
     if (modal.open || !dialogTrigger) return;
+    hideHelp(modal);
     if (dialogHash === location.hash) {
       const parent = dialogParams().has('photo') ? frameDialogHash() : undefined;
       if (hasDialogEntry()) history.back();
@@ -129,6 +145,101 @@ function onBackdrop(event: MouseEvent) {
     event.clientY < rect.top ||
     event.clientY >= rect.bottom
   );
+}
+
+export function helpButton(id: string, symbol: string, label: string, description?: string, classes = '') {
+  const describedBy = description ? ` aria-describedby="tip-${id}"` : '';
+  return `<div class="frame-help ${classes}"><button type="button" id="${id}" aria-label="${html(label)}"${describedBy}>${symbol}</button>
+    <div role="tooltip" id="tip-${id}" hidden>${html(description ?? label)}</div></div>`;
+}
+
+export function bindHelp(root: HTMLElement): void {
+  for (const help of root.querySelectorAll<HTMLElement>('.frame-help')) {
+    const trigger = required('button', HTMLButtonElement, help);
+    const tip = $('[role="tooltip"]', help);
+    // Switching views can put a different help button under a stationary pointer.
+    let hovering = false;
+    function show() {
+      if (activeHelp?.tip !== tip) hideHelp();
+      activeHelp = { trigger, tip };
+      tip.hidden = false;
+      positionHelp();
+    }
+    function hide() {
+      if (activeHelp?.tip === tip) hideHelp();
+    }
+    help.onpointermove = event => {
+      if (event.pointerType !== 'mouse' || hovering) return;
+      hovering = true;
+      show();
+    };
+    help.onpointerleave = event => {
+      hovering = false;
+      if (event.pointerType === 'mouse' && !trigger.matches(':focus-visible')) hide();
+    };
+    trigger.onfocus = () => {
+      if (trigger.matches(':focus-visible')) show();
+    };
+    trigger.onblur = hide;
+    trigger.onclick = () => {
+      const closed = tip.hidden;
+      trigger.focus({ preventScroll: true });
+      if (closed) show();
+      else hide();
+    };
+  }
+}
+
+export function hideHelp(root?: HTMLElement): boolean {
+  if (!activeHelp || (root && !root.contains(activeHelp.tip))) return false;
+  const { tip } = activeHelp;
+  const wasVisible = tip.isConnected && !tip.hidden;
+  activeHelp = undefined;
+  tip.hidden = true;
+  return wasVisible;
+}
+
+function positionHelp() {
+  if (!activeHelp) return;
+  const { trigger, tip } = activeHelp;
+  const help = trigger.parentElement;
+  if (!tip.isConnected || !help) {
+    hideHelp();
+    return;
+  }
+  if (!help.matches('.date-help')) return;
+
+  const anchor = trigger.getBoundingClientRect();
+  const origin = help.getBoundingClientRect();
+  const bounds = help.closest('dialog')?.getBoundingClientRect();
+  const viewport = window.visualViewport;
+  const x = viewport?.offsetLeft ?? 0;
+  const y = viewport?.offsetTop ?? 0;
+  const right = Math.min(
+    x + (viewport?.width ?? document.documentElement.clientWidth),
+    bounds?.right ?? Infinity,
+  );
+  const bottom = Math.min(
+    y + (viewport?.height ?? document.documentElement.clientHeight),
+    bounds?.bottom ?? Infinity,
+  );
+  const left = Math.max(x, bounds?.left ?? 0);
+  const top = Math.max(y, bounds?.top ?? 0);
+  if (anchor.top >= bottom || anchor.bottom <= top || anchor.left >= right || anchor.right <= left) {
+    hideHelp();
+    return;
+  }
+
+  const inset = 12;
+  const below = bottom - anchor.bottom - inset;
+  const above = anchor.top - top - inset;
+  tip.style.setProperty('--help-max-width', `${Math.max(0, right - left - 2 * inset)}px`);
+  tip.style.removeProperty('--help-max-height');
+  const placeAbove = below < tip.offsetHeight && above > below;
+  tip.style.setProperty('--help-max-height', `${Math.max(0, placeAbove ? above : below)}px`);
+  const edge = Math.max(left + inset, Math.min(anchor.left - 10, right - tip.offsetWidth - inset));
+  tip.style.left = `${edge - origin.left}px`;
+  tip.style.top = `${(placeAbove ? anchor.top - tip.offsetHeight : anchor.bottom) - origin.top}px`;
 }
 
 export function formErrorMarkup() {

@@ -187,8 +187,8 @@ li:last-child { padding-bottom: 0; }
 .frame-help button .icon { width: 20px; height: 20px; color: var(--danger); }
 .frame-help button:is(:hover, :focus-visible) { color: var(--ink); }
 .frame-help [role='tooltip'] { padding: .8rem 1rem; border-radius: 9px; color: var(--paper); background: var(--ink); box-shadow: 0 4px 18px #25201c24; }
-.frame-help:has(.icon) { display: flex; flex-direction: row-reverse; align-items: center; }
-.frame-help:has(.icon) [role='tooltip'] { padding: .35rem .75rem; }
+.frame-image .frame-help:has(.icon) { display: flex; flex-direction: row-reverse; align-items: center; }
+.frame-image .frame-help:has(.icon) [role='tooltip'] { padding: .35rem .75rem; }
 [data-frame-facts] .log { margin-top: .8rem; }
 [data-frame-facts] details summary { padding-block: .4rem; }
 [data-frame-facts] :is(.frame-image, details > .frame-screen) { max-width: 22rem; margin: .8rem auto; }
