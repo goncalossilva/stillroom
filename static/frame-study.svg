@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 640">
+  <title>Evening on the Douro</title>
+  <defs>
+    <pattern id="windows" width="13" height="17" patternUnits="userSpaceOnUse">
+      <path d="M4 3h4v8H4z" fill="#474644"/>
+    </pattern>
+    <pattern id="truss" width="22" height="20" patternUnits="userSpaceOnUse">
+      <path d="M0 0v20L22 0v20Z" fill="none" stroke="#313d42" stroke-width="2"/>
+    </pattern>
+    <pattern id="water" width="136" height="31" patternUnits="userSpaceOnUse">
+      <path d="M5 6h25m13 13h63m-24-9h41M0 23h21m-5 5h24m67-3h29" stroke="#f7ded0" stroke-width="2" opacity=".55"/>
+    </pattern>
+    <filter id="paper">
+      <feTurbulence type="fractalNoise" baseFrequency=".55" numOctaves="3" stitchTiles="stitch"/>
+      <feColorMatrix type="saturate" values="0"/>
+    </filter>
+  </defs>
+  <path fill="#eedbb6" d="M0 0h480v640H0z"/>
+  <circle cx="333" cy="154" r="72" fill="#d35c39"/>
+  <path d="M0 218q86 5 170 58l57-8 39 5 78-39 49 4 87-52v241H0Z" fill="#c79e77"/>
+  <path d="M0 282l72-27 53 8 91 73 81-24 53 4 89-39 41 10v140H0Z" fill="#a97759"/>
+  <path d="M0 427V179l27-13 18 5 15-12 21-5v-10h26v-22h24v22h12v21l22 10v33l21 11 20 43v32l26 24v27l41 36 24 46Z" fill="#6c7470"/>
+  <path d="M0 309l62-96 47-3 49 36 61 113 70 42 57-2 134-54v94H0Z" fill="#485b58"/>
+  <path d="M0 332V183l49 29v74l25-7v35l20-29 29 8v33l18-6 23 9v20l30-7 15 8v64L0 426Z" fill="#e2ad71"/>
+  <path d="M0 291l34-12 29 14v83l31-7v-84l29 8v92l21-5v-38l27-8v39l23-8 31 9v40L0 433Z" fill="#f2e3bc"/>
+  <path d="M9 304h24v99H9zm57 13 23-5v82H66zm63 27 11 2v48h-11zm45 1h18v55h-18z" fill="#b74f32"/>
+  <path d="M0 235l49 11v35l-15-5-34 11zm0 65 63 3v15l29-8 20-19 10 4v37l36 7 20 10 17-2v23l23 8v29L0 420Z" fill="url(#windows)"/>
+  <path d="M0 291l34-12 29 14m22 1 17-12 23 8m16 53 24-10 20 8m4 8 12-4 15 7" fill="none" stroke="#963d25" stroke-width="7"/>
+  <path d="M0 403l65-25 41 5 73 27 94 9 73-10 58-19 76-14v62H0Z" fill="#263e43"/>
+  <path d="M0 432h480v208H0z" fill="#477479"/>
+  <path d="M0 433h255l-40 9 31 6-62 11 18 10-65 9 14 9-57 13 21 12-75 20 23 12-63 23Z" fill="#29474d"/>
+  <path d="M282 432h116l-56 10 47 6-62 8 30 10-81 9 26 7-59 8 27-14-19-5 55-10-25-7 31-5-49-7Z" fill="#e3b67d"/>
+  <path d="m246 495 36 2-53 9 20-7-27-1z" fill="#e3b67d"/>
+  <path d="M0 433h480v207H0z" fill="url(#water)"/>
+  <g fill="none" stroke="#313d42">
+    <path d="m161 299-39 114m53-114 9 114m-48-40h45m-31-40h27m248-34-12 114m28-114 34 114m-53-80h29m-34 40h46" stroke-width="7"/>
+    <path d="M173 413Q307 188 445 413M196 413Q307 206 422 413" stroke-width="5"/>
+    <path d="M196 299v79m28-79v45m28-45v22m29-22v9m55-9v9m28-9v23m28-23v46m28-46v79" stroke-width="3"/>
+    <path d="M132 283h348m-348 16h348M77 413h403" stroke-width="6"/>
+  </g>
+  <path d="M132 281h348v19H132z" fill="url(#truss)"/>
+  <path d="M114 554q66 5 127-14l-23 22h-77Zm71-85v75h-4z" fill="#202e33"/>
+  <path d="M176 484v57l-46 6Z" fill="#e8d6ad"/>
+  <path d="M187 500v40l31-6Z" fill="#c85d3a"/>
+  <path d="M170 146q12-4 20 5 6-13 21-14m6-23q7-1 13 4 3-8 13-9m-46 65q8-2 14 3 3-7 12-8" stroke="#414441" stroke-width="3" fill="none"/>
+  <path d="M0 0h480v640H0z" filter="url(#paper)" opacity=".23"/>
+</svg>

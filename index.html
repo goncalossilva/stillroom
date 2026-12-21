@@ -1,0 +1,431 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#fdfbf7">
+  <title>Stillroom · Read-only demo</title>
+  <link rel="icon" href="./static/stillroom.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./static/style.css">
+  <script type="module" src="./static/app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#workspace">Skip to content</a>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18m-14 5h3m-3 3h3"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-battery" viewBox="0 0 24 24"><rect x="2" y="6.5" width="17" height="11" rx="2"/><path d="M22 10v4"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="m3 3 18 18M9 5.5A10 10 0 0 1 12 5c6.5 0 10 7 10 7s-.8 1.6-2.4 3.3M6 7.3A18 18 0 0 0 2 12s3.5 7 10 7a10 10 0 0 0 4.7-1.2M10 10a3 3 0 0 0 4 4"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m3 17 6-6 5 5 3-3 4 4"/><circle cx="16" cy="8.5" r=".8"/></symbol>
+    <symbol id="i-prints" viewBox="0 0 96 78" stroke="none" stroke-width="1">
+      <g transform="rotate(-10 41 39)">
+        <rect x="11" y="14" width="58" height="46" rx="2" fill="#faf8f3" stroke="#bdb6aa"/>
+        <path fill="#dfd9cf" d="M16 19h48v36H16z"/>
+      </g>
+      <g transform="rotate(7 55 42)">
+        <rect x="24" y="20" width="61" height="46" rx="2" fill="#fdfbf7" stroke="#aaa296"/>
+        <path fill="#ede8de" d="M29 25h51v36H29z"/>
+        <circle cx="64" cy="35" r="5" fill="#b9aa95"/>
+        <path fill="#d0c8ba" d="M29 49l10-4 9 2 9-4 5 1 11-4 7 2v19H29z"/>
+        <path fill="#b6afa4" d="M29 44l7-1 13 5 7 1 13 5 11 1v6H29z"/>
+        <path fill="#928e85" d="M29 57l10-3 9 1 15-3 12-6 5-1v16H29z"/>
+      </g>
+    </symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></symbol>
+    <symbol id="i-person" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></symbol>
+    <symbol id="i-cat" viewBox="0 0 24 24"><path d="M4.25 10V3.75L9.5 7.25a10 10 0 0 1 5 0l5.25-3.5V10a7 7 0 0 1 1 3.5C20.75 17.75 17 20.75 12 20.75s-8.75-3-8.75-7.25A7 7 0 0 1 4.25 10Z"/></symbol>
+    <symbol id="i-tag" viewBox="0 0 24 24"><path d="M3 4h8l10 10-7 7L3 10V4Z"/><circle cx="7.5" cy="8" r=".8"/></symbol>
+  </svg>
+
+  <header class="masthead">
+    <nav class="navigation" aria-label="Main">
+      <a href="#frames">Frames</a>
+      <a href="#photos">Photos</a>
+      <a href="#subjects">Subjects</a>
+      <a href="#themes">Themes</a>
+      <a href="#calendar">Calendar</a>
+    </nav>
+    <a class="brand" href="#frames" aria-label="Stillroom home">
+      <img src="./static/stillroom.svg" alt="" width="34" height="34"><span>Stillroom</span>
+    </a>
+    <div id="tools" class="actions"></div>
+  </header>
+  <main id="workspace" tabindex="-1">
+    <div class="page-head">
+      <h1>Stillroom</h1>
+      <p id="startup-status" class="loading-status" role="status"></p>
+      <div class="actions"><button type="button" class="button primary" data-action="start" hidden>Try again</button></div>
+      <noscript><p>Stillroom needs JavaScript to manage your frames.</p></noscript>
+    </div>
+    <div id="startup-skeleton" class="skeleton" aria-hidden="true" hidden></div>
+  </main>
+  <footer class="demo-note">
+    <strong>Read-only demo.</strong> <button type="button" aria-controls="credits" aria-haspopup="dialog">See NASA's image credits.</button>
+    <a href="https://github.com/goncalossilva/stillroom" target="_blank" rel="noopener noreferrer">Stillroom is MIT-licensed and hosted on GitHub.</a>
+  </footer>
+
+  <input id="photo-files" disabled type="file" accept=".jpg,.jpeg,.png,.heic,.heif,image/jpeg,image/png,image/heic,image/heif" multiple hidden>
+  <div class="notices">
+    <div id="notice" class="notice" role="status" hidden></div>
+    <div id="photo-uploads"></div>
+  </div>
+  <dialog id="modal" aria-labelledby="modal-title"></dialog>
+  <template id="dialog-head">
+    <div class="dialog-head">
+      <h2 id="modal-title"></h2>
+      <form method="dialog"><button type="submit" class="icon-button" aria-label="Close dialog"><svg class="icon"><use href="#i-close"/></svg></button></form>
+    </div>
+  </template>
+<dialog id="credits" aria-labelledby="credits-title">
+  <div class="dialog-head"><h2 id="credits-title">About this demo</h2>
+    <form method="dialog"><button type="submit" class="icon-button" aria-label="Close dialog"><svg class="icon"><use href="#i-close"/></svg></button></form></div>
+  <div class="dialog-body stack">
+    <p>Explore Stillroom with three simulated frames on December 21, 2026. You can try the editors, but you can’t save changes, upload photos or control a frame.</p>
+    <p class="help">This independent exhibit uses images from NASA’s archives. Neither NASA nor the people pictured endorse Stillroom. Each title links to its source. See <a href="https://www.nasa.gov/nasa-brand-center/images-and-media/" target="_blank" rel="noopener noreferrer">NASA’s media guidelines</a> before reuse.</p>
+    <details><summary>Software and font licenses</summary><p class="notices-text">MIT License
+
+Copyright (c) 2026 Gonçalo Silva
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the &quot;Software&quot;), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED &quot;AS IS&quot;, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+Space Grotesk
+Copyright 2020 The Space Grotesk Project Authors (https://github.com/floriankarsten/space-grotesk)
+
+IBM Plex Sans and IBM Plex Mono
+Copyright © 2017 IBM Corp. with Reserved Font Name &quot;Plex&quot;
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+This license is copied below, and is also available with a FAQ at:
+http://scripts.sil.org/OFL
+
+
+-----------------------------------------------------------
+SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+-----------------------------------------------------------
+
+PREAMBLE
+The goals of the Open Font License (OFL) are to stimulate worldwide
+development of collaborative font projects, to support the font creation
+efforts of academic and linguistic communities, and to provide a free and
+open framework in which fonts may be shared and improved in partnership
+with others.
+
+The OFL allows the licensed fonts to be used, studied, modified and
+redistributed freely as long as they are not sold by themselves. The
+fonts, including any derivative works, can be bundled, embedded,
+redistributed and/or sold with any software provided that any reserved
+names are not used by derivative works. The fonts and derivatives,
+however, cannot be released under any other type of license. The
+requirement for fonts to remain under this license does not apply
+to any document created using the fonts or their derivatives.
+
+DEFINITIONS
+&quot;Font Software&quot; refers to the set of files released by the Copyright
+Holder(s) under this license and clearly marked as such. This may
+include source files, build scripts and documentation.
+
+&quot;Reserved Font Name&quot; refers to any names specified as such after the
+copyright statement(s).
+
+&quot;Original Version&quot; refers to the collection of Font Software components as
+distributed by the Copyright Holder(s).
+
+&quot;Modified Version&quot; refers to any derivative made by adding to, deleting,
+or substituting -- in part or in whole -- any of the components of the
+Original Version, by changing formats or by porting the Font Software to a
+new environment.
+
+&quot;Author&quot; refers to any designer, engineer, programmer, technical
+writer or other person who contributed to the Font Software.
+
+PERMISSION &amp; CONDITIONS
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Font Software, to use, study, copy, merge, embed, modify,
+redistribute, and sell modified and unmodified copies of the Font
+Software, subject to the following conditions:
+
+1) Neither the Font Software nor any of its individual components,
+in Original or Modified Versions, may be sold by itself.
+
+2) Original or Modified Versions of the Font Software may be bundled,
+redistributed and/or sold with any software, provided that each copy
+contains the above copyright notice and this license. These can be
+included either as stand-alone text files, human-readable headers or
+in the appropriate machine-readable metadata fields within text or
+binary files as long as those fields can be easily viewed by the user.
+
+3) No Modified Version of the Font Software may use the Reserved Font
+Name(s) unless explicit written permission is granted by the corresponding
+Copyright Holder. This restriction only applies to the primary font name as
+presented to the users.
+
+4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
+Software shall not be used to promote, endorse or advertise any
+Modified Version, except to acknowledge the contribution(s) of the
+Copyright Holder(s) and the Author(s) or with their explicit written
+permission.
+
+5) The Font Software, modified or unmodified, in part or in whole,
+must be distributed entirely under this license, and must not be
+distributed under any other license. The requirement for fonts to
+remain under this license does not apply to any document created
+using the Font Software.
+
+TERMINATION
+This license becomes null and void if any of the above conditions are
+not met.
+
+DISCLAIMER
+THE FONT SOFTWARE IS PROVIDED &quot;AS IS&quot;, WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+OTHER DEALINGS IN THE FONT SOFTWARE.
+</p></details>
+    <h3>Image credits</h3><p class="help">Stillroom resized these photographs for the web and cropped the frame previews and subject portraits. Additional crops are marked below.</p><ul><li><img width="58" height="48" loading="lazy" src="./photos/4e3f86ed6e8b817008d54ca26940bdb25bb4b927e450c1126c06c32de60dbbf2.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/s119e008375" rel="noopener noreferrer" target="_blank">Discovery’s crew looks out after undocking</a>
+        <span>s119e008375 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/8975f0edbfe22c6636b2b157afd4914de83b22d465ffa7ae5feecaf85b1aabd7.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/s119e008577" rel="noopener noreferrer" target="_blank">The space station from Discovery over blue Earth</a>
+        <span>s119e008577 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/b577cb7519037866a280051f39ff961058aa56dddaa17501b5970f7a71ec43ed.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/s119e008177" rel="noopener noreferrer" target="_blank">Lee Archambault works in the shuttle hatch</a>
+        <span>s119e008177 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/b9ac04b441010a769f5117e21afc102e19659fd390812ef58ff64f87f48efb8a.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/iss018e043350" rel="noopener noreferrer" target="_blank">Discovery seen from the station after undocking</a>
+        <span>iss018e043350 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/bbdb20df915c9b23f59d3cde951e58d2107878abf06b92479caaa703399b07cb.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/s119e010027" rel="noopener noreferrer" target="_blank">Sunlit solar arrays above Earth’s thin atmosphere</a>
+        <span>s119e010027 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/f4a5f8b2c7723d35f4fe00c3a935c2c718297ee50605a3644051e6659025bd0e.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/s119e008453" rel="noopener noreferrer" target="_blank">Tony Antonelli watches his lunch float</a>
+        <span>s119e008453 · NASA · Cropped</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/4582c126607aab0a4b633c59cb5d3d1bef26c83944a97c0ce0c5cf740ae7e3ee.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/iss018e042717" rel="noopener noreferrer" target="_blank">A handshake before the spacewalk</a>
+        <span>iss018e042717 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/48de93b917e49ddb49236ed129c231b846711dfe11bf71a9767ff5f079ed1162.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/iss018e042538" rel="noopener noreferrer" target="_blank">Joseph Acaba spacewalks above Earth</a>
+        <span>iss018e042538 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/02b79d696cc0d060eb2cdf3a8506d95f4d762fd3bf08bab2ee5bfe9044eb1e0f.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/sts119-s-019" rel="noopener noreferrer" target="_blank">Discovery’s plume at twilight</a>
+        <span>sts119-s-019 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/a71854eee86d91f35e2c4b4d7cdb5e070dba4703457f537ad53ad98e0a9d5cd4.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/sts119-s-014" rel="noopener noreferrer" target="_blank">Joseph Acaba suits up at Discovery’s hatch</a>
+        <span>sts119-s-014 · NASA/Tony Gray, Tom Farrar · Cropped</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/b79a31683abc9963327556efbc6a4b27f8a41b8fbed5aa94d22229a594d5673a.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/sts119-s-007" rel="noopener noreferrer" target="_blank">The crew walks to the Astrovan</a>
+        <span>sts119-s-007 · NASA/Kim Shiflett</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/da4a5d3ac3daaef8d84150d223e223015981774d3e60a707fef8644b50660d5f.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/sts119-s-018" rel="noopener noreferrer" target="_blank">Discovery lights up the night</a>
+        <span>sts119-s-018 · NASA · Cropped</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/0cfe2a0f31558666ce10b33088e523c349545f83a4dadb77b0c0af681b74ec50.jpg" alt="">
+        <div><a href="https://science.nasa.gov/earth/earth-observatory/typhoon-mawar-15379/" rel="noopener noreferrer" target="_blank">Typhoon Mawar south of Japan</a>
+        <span>EO-15379 · NASA Earth Observatory/Jesse Allen, MODIS Rapid Response team · Cropped</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/18979229325b1fa340a70f8476ae3943e88f296d04869d1fcf5e7cef29c3c2e4.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/05pd1961" rel="noopener noreferrer" target="_blank">A Shuttle tank rolls aboard Pegasus before dawn</a>
+        <span>05pd1961 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/64f2aba889f60892a1b0c78fbb52f5120813f5e1fe42b73427939cbef0dba997.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/05pd1966" rel="noopener noreferrer" target="_blank">Pegasus under tow at the Turn Basin</a>
+        <span>05pd1966 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/a31cfcbdabaa64851d8f4121372b5019aca97b9199f3ff1c8d62e2352f6caec4.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/05pd1965" rel="noopener noreferrer" target="_blank">Great blue heron at the Turn Basin</a>
+        <span>05pd1965 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/b6dec25370839a67c56fa28c41bc87482a26eb030559888371c62c891c47392c.jpg" alt="">
+        <div><a href="https://science.nasa.gov/earth/earth-observatory/smoke-from-alaskan-fires-in-northwestern-canada-15410/" rel="noopener noreferrer" target="_blank">Smoke from Alaskan fires over northwestern Canada</a>
+        <span>EO-15410 · NASA/Jeff Schmaltz, MODIS Rapid Response team</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/6cd713229aeacca0bf2f338121920a7280e31ef2bb26072f7f274377e9bb565d.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/STS114-S-046" rel="noopener noreferrer" target="_blank">Discovery glides toward Edwards before dawn</a>
+        <span>STS114-S-046 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/7f9bf8324294a5d6dfd4f5693e8887326c916243e6d1bbf90e03124a6ac8f9ac.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/STS114-S-048" rel="noopener noreferrer" target="_blank">Sunrise on the runway at Edwards</a>
+        <span>STS114-S-048 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/8168dc951501545408ff7c8776b671f219d1327442cd00d7c7b3ba07a8095c34.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/STS114-S-045" rel="noopener noreferrer" target="_blank">The STS-114 crew back on Earth</a>
+        <span>STS114-S-045 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/1437d4d744768e612607bce894981060627c1668071d83a3969d84ddccee8bef.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/05pd1821" rel="noopener noreferrer" target="_blank">White-tailed deer before dawn</a>
+        <span>05pd1821 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/5b7be496033c8290ea0188fac79aa766ca98baac8d3196778cd5f59caccb8923.jpg" alt="">
+        <div><a href="https://eol.jsc.nasa.gov/SearchPhotos/photo.pl?mission=ISS011&amp;roll=E&amp;frame=11604" rel="noopener noreferrer" target="_blank">A glacier in British Columbia</a>
+        <span>ISS011-E-11604 · Image courtesy of the Earth Science and Remote Sensing Unit, NASA Johnson Space Center</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/99f8bdf1cc1c3c866158cd087bf0768b12a2d01dbff38f4820e2e87092f4f44f.jpg" alt="">
+        <div><a href="https://eol.jsc.nasa.gov/SearchPhotos/photo.pl?mission=STS114&amp;roll=E&amp;frame=7907" rel="noopener noreferrer" target="_blank">A waterfront city from Discovery</a>
+        <span>STS114-E-7907 · Image courtesy of the Earth Science and Remote Sensing Unit, NASA Johnson Space Center</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/a533f9c3f7abedb5d2ebf351a2ed10d9569914fcd84a285fdf6d21f095de9ff9.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/05pd1822" rel="noopener noreferrer" target="_blank">Landing check before dawn</a>
+        <span>05pd1822 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/0f5a6f88241e46fcf0ce3fb0d735c69e7df9275e56b412b2d3abfa97ae1c65e7.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/s114e7172" rel="noopener noreferrer" target="_blank">Soichi Noguchi with the departure checklist</a>
+        <span>s114e7172 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/1d12677ff62de3ee0f658699d9857f81dd22dfd4e130425876bc1d28218ec11e.jpg" alt="">
+        <div><a href="https://eol.jsc.nasa.gov/SearchPhotos/photo.pl?mission=STS114&amp;roll=E&amp;frame=7479" rel="noopener noreferrer" target="_blank">Clouds sweep across Earth’s curved horizon</a>
+        <span>STS114-E-7479 · Image courtesy of the Earth Science and Remote Sensing Unit, NASA Johnson Space Center</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/5d85e58dc7e4c5bade96319e01236940eccabfb1d634f3b4bfd491b92302daba.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/s114e7170" rel="noopener noreferrer" target="_blank">Stephen Robinson floats through an ISS hatch</a>
+        <span>s114e7170 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/78163858740a046b033ca6f6007071916eea40f325df87ba222932eb43935718.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/iss011e11517" rel="noopener noreferrer" target="_blank">Canadarm2 lifts Raffaello</a>
+        <span>iss011e11517 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/a2aafd7e9549cae9bd71b328d4418bddeff8de44dfef71e0c0e49d0f149c2dc6.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/s114e7150" rel="noopener noreferrer" target="_blank">Collins and Kelly at the Canadarm2 controls</a>
+        <span>s114e7150 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/e760570e6990df6eb1591d21b89ac9420d5a78bef521ad1553dad8fc7c1d976e.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/s114e7138" rel="noopener noreferrer" target="_blank">Eileen Collins floats inside Zvezda</a>
+        <span>s114e7138 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/227ada829080aeb20b61a47e6b1e9d320d8512c0944e2091fb6b43b9e974a260.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/s114e5201" rel="noopener noreferrer" target="_blank">Eileen Collins at work on Discovery</a>
+        <span>s114e5201 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/6997be1b7894a603be25373a289c54714ddb5c20235fcc275b38a1883629b428.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/s114e5455" rel="noopener noreferrer" target="_blank">The Great Salt Lake from orbit</a>
+        <span>s114e5455 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/8cf9891daa1719daf26b3931be27622bd06ff4046830bc5bc21fed48d856e576.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/s114e5196" rel="noopener noreferrer" target="_blank">Discovery’s open payload bay above Earth</a>
+        <span>s114e5196 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/a86f25b50c7b1f830222a884acf1dc8b2840a86b43c7f36192741b8f8b40dd2e.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/s114e5184" rel="noopener noreferrer" target="_blank">Three crewmates on Discovery’s flight deck</a>
+        <span>s114e5184 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/028a56dc5a3d72b101270e7fe95a8bd751d5a05b03199ee888b58c20c574f908.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/05pd1553" rel="noopener noreferrer" target="_blank">Strapped into NASA’s WB-57F</a>
+        <span>05pd1553 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/408a8391000bd0ba39ad06eef83ac964e8216abb51e6766c59c3ae5a039d1a65.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/05pd1595" rel="noopener noreferrer" target="_blank">Gopher tortoise on Kennedy Parkway</a>
+        <span>05pd1595 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/46f27ab3089ca2e657df550c4cba70b8f8bf235aec940b55478eacf68ed9e995.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/05pd1600" rel="noopener noreferrer" target="_blank">Astronaut Cady Coleman talks with a reporter</a>
+        <span>05pd1600 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/b21fb461e78494e69d404113fab98fcfb49923fd95fc8fd5490776d9a7cfb459.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/05pd1502" rel="noopener noreferrer" target="_blank">Discovery under the lights at Pad 39B</a>
+        <span>05pd1502 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/583f6403629ed403ea7e778beffc7fd761621474fae2b7fe5704e72f578445ed.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/05pd0313" rel="noopener noreferrer" target="_blank">A weather satellite’s rocket booster from above</a>
+        <span>05pd0313 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/96217e34c20dd9b8b4658a10a433f7c4088791291eb08afdf3a1dde4ba1a3724.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/05pd0305" rel="noopener noreferrer" target="_blank">Endeavour on its way to temporary storage</a>
+        <span>05pd0305 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/a460d7832e6dd2246f0728597c9f4f60e41126199a198d044d4f64da7b14ed4a.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/05pd0309" rel="noopener noreferrer" target="_blank">Alligator by the Vehicle Assembly Building</a>
+        <span>05pd0309 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/abf934f055d1093f56baa71e2b95fa93286111bd2dc2f77884764f5f8c9723a6.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/02pd0433" rel="noopener noreferrer" target="_blank">Roseate spoonbills foraging</a>
+        <span>02pd0433 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/df564120102e7237305add1b72920f4a11730d4c47940cf9d72e398e6a07d3ba.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/02pd0429" rel="noopener noreferrer" target="_blank">A raptor on a Kennedy utility pole</a>
+        <span>02pd0429 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/fef90bb0de0817063761d89a425cb5deff201c72db1b7d0faf6dcd2064f34383.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/02pd0437" rel="noopener noreferrer" target="_blank">White pelicans on a lake near Kennedy</a>
+        <span>02pd0437 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/29b949dc87bea54e9fe8d18217ebd433460304a3c4c425f8ad8140d93a9a5361.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/KSC-99pp0747" rel="noopener noreferrer" target="_blank">A demonstration of the pad’s escape basket</a>
+        <span>KSC-99pp0747 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/e98db1598a18f2e71c4f4617a186d89cc92009c8420abc584bc9a0bd9e114a5c.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/KSC-99pp0746" rel="noopener noreferrer" target="_blank">Cady Coleman takes in the view from Pad 39B</a>
+        <span>KSC-99pp0746 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/ec4126f09e3c3feb6179e490e172590d3a24ec8ab14deb2ee40f30ebce74cd9e.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/KSC-99pp0744" rel="noopener noreferrer" target="_blank">The STS-93 crew at Launch Pad 39B</a>
+        <span>KSC-99pp0744 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/62c3503ef2d600c5f1d9a010d0237ec23da5ef4768be43cc346b68186772da8b.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/KSC-99pp0584" rel="noopener noreferrer" target="_blank">Ellen Ochoa’s launch-day suit check</a>
+        <span>KSC-99pp0584 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/e3bd189b15e709963b3b585011ef3d65e284a65f802c6b31cfcc8ff59762de33.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/KSC-99pp0593" rel="noopener noreferrer" target="_blank">Discovery’s dawn launch on STS-96</a>
+        <span>KSC-99pp0593 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/a267aefeae912176169d96beeee40d95acf14cfa6a12e410df6947e76d7c88fb.jpg" alt="">
+        <div><a href="https://www.nasa.gov/image-detail/amf-ksc-98pc1602/" rel="noopener noreferrer" target="_blank">Bobcat on Kennedy Parkway</a>
+        <span>KSC-98pc1602 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/f45a44cd4746a2f79daea175f37cfffe76f7598b50d4968b0f42a1151129bdbb.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/KSC-98pc1627" rel="noopener noreferrer" target="_blank">Unpacking a microprobe bound for Mars</a>
+        <span>KSC-98pc1627 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/6c18205479f743657ce7fb2d7ea804d2f6188a379123eb0f038904d67f7a4ceb.jpg" alt="">
+        <div><a href="https://www.nasa.gov/image-detail/amf-s99-00858/" rel="noopener noreferrer" target="_blank">Eileen Collins’s commander portrait</a>
+        <span>S99-00858 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/1d404389ba7d0d3fb76c4198b0321c3ae8f7316c133e6d4374f671ce57775e20.jpg" alt="">
+        <div><a href="https://www.nasa.gov/image-detail/amf-98_09839/" rel="noopener noreferrer" target="_blank">Eileen Collins practices an emergency exit</a>
+        <span>98_09839 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/56e14064693ec98bf2de79934b4dbf72338bacdd26bb06009dff5b893d2d96fe.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/93pc780" rel="noopener noreferrer" target="_blank">Alligator on a creek bank</a>
+        <span>93pc780 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/6cf47266adabab355b0ea991b051de3d374b927a307bae5e803187268952ec73.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/s92-44307" rel="noopener noreferrer" target="_blank">Spacelab-J is lowered into Endeavour</a>
+        <span>s92-44307 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/ac7f6302187b56b453f791f820e6ceca555c26ce4b93e6faee5f340bf9716314.jpg" alt="">
+        <div><a href="https://www.nasa.gov/image-detail/amf-s92-44302/" rel="noopener noreferrer" target="_blank">Mae Jemison inspects Spacelab-J</a>
+        <span>S92-44302 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/36bf78f36a6ab71fbad63f49d389afe764b24e8690d9f4d9505557e7d08b52c1.jpg" alt="">
+        <div><a href="https://www.nasa.gov/image-detail/amf-s26-s-029/" rel="noopener noreferrer" target="_blank">Discovery’s crew heads to the pad</a>
+        <span>s26-s-029 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/623c9b2faa23f555ab743ba4b8595b6b217f3b1d4dd2058fefa552c34e2cdfd5.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/s26-31-065" rel="noopener noreferrer" target="_blank">A relay satellite drifts free of Discovery</a>
+        <span>s26-31-065 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/9aa4537123cfe12248729936173257d8ae32350ad1230a60349f19fc50cc3402.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/EC88-0197-1" rel="noopener noreferrer" target="_blank">Discovery returns the Shuttle to flight</a>
+        <span>EC88-0197-1 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/d3a5151ebd3dae41c5d85ce1512a302efb1f7313d9de457b88b32b2dd3ecc547.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/s07-31-1603" rel="noopener noreferrer" target="_blank">Sally Ride prepares for reentry</a>
+        <span>s07-31-1603 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/f9fe44b6fb35982ccdd0c0af6c28e7ac298d2ae9089c8072209819118e5474a2.jpg" alt="">
+        <div><a href="https://www.nasa.gov/history/40-years-ago-sts-7-and-the-flight-of-sally-ride/" rel="noopener noreferrer" target="_blank">Challenger touches down at Edwards</a>
+        <span>S83-35790 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/4caf72088cff8a847b22a95833da099bc9d9a5dfbf4fd85108f719d9e629a455.jpg" alt="">
+        <div><a href="https://www.nasa.gov/image-detail/amf-s85-41007/" rel="noopener noreferrer" target="_blank">Sally Ride takes a break from training</a>
+        <span>S85-41007 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/57e42fe4c3c373dba99a5e4ea8b06816cfe39555a0210a13b5a599cdb8c0d651.jpg" alt="">
+        <div><a href="https://www.nasa.gov/image-detail/amf-s81-34005/" rel="noopener noreferrer" target="_blank">Sally Ride at the CapCom console</a>
+        <span>S81-34005 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/8f8654eb6a555a2c36b3b235fe2fc677405224da329830cc393a4612027a2ad5.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/S81-30498" rel="noopener noreferrer" target="_blank">Columbia inaugurates the Shuttle program</a>
+        <span>S81-30498 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/afc11a2f195ef26967ca4f9be51d04f5d88a62125d5795c630a886e0c71d81ad.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/KSC-81PC-0418" rel="noopener noreferrer" target="_blank">Waiting for Columbia at Jetty Park</a>
+        <span>KSC-81PC-0418 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/cf5a4b4d5e7b0fe6bba4fb50a9b1967c325fe457f77abf0278a6da0b47c51e26.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/s81-30509" rel="noopener noreferrer" target="_blank">Columbia’s external tank falls away</a>
+        <span>s81-30509 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/fd3d3e7101519602e073c26aba5b7bb0cd1f62717c30b5922aaf6f99c5fa3dff.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/81PC0364" rel="noopener noreferrer" target="_blank">The launch team celebrates in Firing Room 1</a>
+        <span>81PC0364 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/0b565650c5478ceb2a67679f686735f933cf0b0bcf86bb87b2790a608c314572.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/S72-55070" rel="noopener noreferrer" target="_blank">Apollo 17 lights up the night</a>
+        <span>S72-55070 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/310dac7e5ebf64859e0044dd50ae239297c763dd2083d7b7e9643a754d0b1bd0.jpg" alt="">
+        <div><a href="https://www.nasa.gov/history/50-years-ago-apollo-17-lights-up-the-night-sky-on-its-way-to-the-moon/" rel="noopener noreferrer" target="_blank">Ice and paint flakes surround Challenger</a>
+        <span>as17-148-22687 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/bdbdce0ba16754df57c2af836a6d30d01ce9f9c32c5d994a549b7ddb535d0daf.jpg" alt="">
+        <div><a href="https://www.nasa.gov/image-article/apollo-17-astronauts-capture-iconic-blue-marble-50-years-ago/" rel="noopener noreferrer" target="_blank">The Blue Marble</a>
+        <span>as17-148-22727 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/1b772d54f0514178d76711fa7a1aa8127ccc6cddabc7b3d30fb4f8ac3fc3179a.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/S69-40307" rel="noopener noreferrer" target="_blank">Dinner back on Earth</a>
+        <span>S69-40307 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/0a8ae2d36bcbc7dc524f8b96588d7555ccd034e4f1188b9aaa0ff4a5fc729321.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/KSC-69PC-429" rel="noopener noreferrer" target="_blank">A laugh in quarantine</a>
+        <span>KSC-69PC-429 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/1277a9e6bd52d20b316db5897ff3f0ec6bfe89c737221209753013e2f3e11925.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/S69-40753" rel="noopener noreferrer" target="_blank">The crew walks to quarantine aboard Hornet</a>
+        <span>S69-40753 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/a532c2f5e1538c380164f1d8d0aa98e646090abb90170444112d11ca46286223.jpg" alt="">
+        <div><a href="https://www.nasa.gov/image-article/apollo-11-comes-home/" rel="noopener noreferrer" target="_blank">Apollo 11 waits for the recovery helicopter</a>
+        <span>s69-21698 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/868497946eb2f82b2fd858d2140d1affddf4007d1c20b539552b220d23aa0180.jpg" alt="">
+        <div><a href="https://science.nasa.gov/earth/earth-observatory/an-eagle-takes-off-for-home-145332/" rel="noopener noreferrer" target="_blank">Eagle returns to Columbia</a>
+        <span>as11-44-6642 · NASA/Michael Collins</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/271b4626c62dac0f920b1eab44baada2281612707028432c9e3e9fbff30095a9.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/as11-42-6237" rel="noopener noreferrer" target="_blank">Theophilus on the lunar nearside</a>
+        <span>as11-42-6237 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/47f454fdf31f32cc1f26af949cb488437fd0bd47b2d05bc2542eaa50ef5589e8.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/as11-40-5877" rel="noopener noreferrer" target="_blank">A bootprint in lunar dust</a>
+        <span>as11-40-5877 · NASA/Buzz Aldrin</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/63f7fcc15c164e4d7f516c468387f4a81e4b39f90daea820ba693f5ca7bbfb5a.jpg" alt="">
+        <div><a href="https://www.nasa.gov/wp-content/uploads/static/history/alsj/a11/images11.html#5528" rel="noopener noreferrer" target="_blank">Armstrong after the moonwalk</a>
+        <span>as11-37-5528 · NASA/Buzz Aldrin</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/a6072e0138f0823418a1fd122ddf2f424e7e791017c863f9982585bf984d7f3b.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/as11-40-5875" rel="noopener noreferrer" target="_blank">Aldrin beside the flag</a>
+        <span>as11-40-5875 · NASA/Neil Armstrong</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/a6a78891a62784d586595edb55d688c35330e1958967eaed8420d817ec227240.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/as11-40-5903" rel="noopener noreferrer" target="_blank">Aldrin on the Sea of Tranquility</a>
+        <span>as11-40-5903 · NASA/Neil Armstrong</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/c9ff5d418a3d0e7d6976f60d426c9d147a2ff2d3894271143c2dbde247b978d0.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/as11-40-5868" rel="noopener noreferrer" target="_blank">Aldrin on Eagle’s ladder</a>
+        <span>as11-40-5868 · NASA/Neil Armstrong</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/e97991df578dfaee3d2e1cfa4388667344b43cbe222109b5ffd164ab97cfdad9.jpg" alt="">
+        <div><a href="https://www.nasa.gov/wp-content/uploads/static/history/alsj/a11/images11.html#5390" rel="noopener noreferrer" target="_blank">Aldrin aboard Eagle</a>
+        <span>as11-36-5390 · NASA/Neil Armstrong</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/526089a09399a3c9bc4c0c567c68019788fd440830e2c46c5914cb82c4662cd1.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/as11-36-5355" rel="noopener noreferrer" target="_blank">Earth from the road to the Moon</a>
+        <span>as11-36-5355 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/2c8bcda5dafd1a69e8467d07f31cd5d613afb0d3a4a8df8ce024fb19653a513a.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/KSC-69P-0623" rel="noopener noreferrer" target="_blank">A campsite for the Moon launch</a>
+        <span>KSC-69P-0623 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/51dadbbee72e0180747abbd817515f46660524388279394db72a907f806f5377.jpg" alt="">
+        <div><a href="https://www.nasa.gov/wp-content/uploads/static/history/alsj/a11/images11.html#KSC69PC368" rel="noopener noreferrer" target="_blank">Breakfast before liftoff</a>
+        <span>KSC-69PC-368 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/7419548d17fe19a2b56df0697c1c63902f1d308f27b69ea7fc71e13810601a10.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/S69-39961" rel="noopener noreferrer" target="_blank">Apollo 11 lifts off, seen from the tower</a>
+        <span>S69-39961 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/e481230697204e675f53a86da9f129d2462ba5955804ea124804ae1f0bef1ba1.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/KSC-69P-631" rel="noopener noreferrer" target="_blank">Apollo 11’s launch team rises from its consoles</a>
+        <span>KSC-69P-631 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/fcf7cb39a1fece7d4db50455f11f446cdac26d913eb501f9c9c2a9ec3810a0c2.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/6900845" rel="noopener noreferrer" target="_blank">Collins checks his headset</a>
+        <span>6900845 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/51e10bd034dfe21bf1ae049ed4bfd2965d644ece9b43363a5dd63c54eef7ea43.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/108-KSC-69PC-0312" rel="noopener noreferrer" target="_blank">Armstrong steps out of a T-38</a>
+        <span>108-KSC-69PC-0312 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/a6d2c15448282bf038e625f08a5695a85327404a5f0585614e80a4f3b40b5402.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/108-KSC-69PC-0317" rel="noopener noreferrer" target="_blank">Collins on the flight line</a>
+        <span>108-KSC-69PC-0317 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/1852628b1f49297913460488d076acdc06ba1f198238d622871a71fb0bfda656.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/S69-38317" rel="noopener noreferrer" target="_blank">Collins rehearses docking</a>
+        <span>S69-38317 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/3f0538cb6c50c004b981e8dc213458b2cd042c29a69c1b5ff9910eb3c2a6cad1.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/S69-25198" rel="noopener noreferrer" target="_blank">Field geology in West Texas</a>
+        <span>S69-25198 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/3bee0ae1f58d59aab46316d95a3f60b66236b3aed87e9062732ca37bb5711dfa.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/S68-56050" rel="noopener noreferrer" target="_blank">Apollo 8’s morning liftoff</a>
+        <span>S68-56050 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/9e10fe825e1be2d482fff364c3b7fd59b837dca808d11962cb4631ad495f0bc7.jpg" alt="">
+        <div><a href="https://www.nasa.gov/image-article/launch-day/" rel="noopener noreferrer" target="_blank">Borman waves on the way to the pad</a>
+        <span>S68-55999 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/654e43364b60cfecc132ec47b2a8f906a4446b2dbb475d2b4732c0858a9ac727.jpg" alt="">
+        <div><a href="https://www.nasa.gov/image-detail/amf-s67-49423/" rel="noopener noreferrer" target="_blank">Apollo 4 comes aboard Bennington</a>
+        <span>S67-49423 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/e7e11ad3eff0db5e2e904fe5be6596acc06231d604bfa0560c350fd25a9d60bd.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/S67-50903" rel="noopener noreferrer" target="_blank">Apollo 4: Saturn V’s first launch</a>
+        <span>S67-50903 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/04f58d58cc92e392901f05a061bf1d1a64a098db97cf49ca58a419bd9760e532.jpg" alt="">
+        <div><a href="https://www.nasa.gov/image-detail/amf-s92-45761/" rel="noopener noreferrer" target="_blank">Mae Jemison in Spacelab training</a>
+        <span>s92-45761 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/0a2115bf6220fe175b08aee0233535869ca5af899d0265054474060bc8fc0e43.jpg" alt="">
+        <div><a href="https://www.nasa.gov/image-detail/amf-sts047-37-003/" rel="noopener noreferrer" target="_blank">Mae Jemison floats in Spacelab-J</a>
+        <span>STS047-37-003 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/0f11e9c3dde48bae420fbe3b76b6f4ebdc5dc25492828cec010a355deca48e11.jpg" alt="">
+        <div><a href="https://images.nasa.gov/details/S69-31740" rel="noopener noreferrer" target="_blank">The Apollo 11 crew</a>
+        <span>S69-31740 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/0f9c787a4bd7ece197f2c8e987626ff526ca0f0b6e048766519d63a5f0f3cd1a.jpg" alt="">
+        <div><a href="https://www.nasa.gov/wp-content/uploads/static/history/alsj/a11/images11.html#KSC69PC362" rel="noopener noreferrer" target="_blank">Aldrin practices in simulated lunar gravity</a>
+        <span>69pc-362 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/1f9736d478e98a2141abe43fdcd93f442f5f592b4bb3e8cc13f6394646f1a9f0.jpg" alt="">
+        <div><a href="https://www.nasa.gov/image-detail/amf-s90-45845/" rel="noopener noreferrer" target="_blank">Eileen Collins at a survival briefing</a>
+        <span>S90-45845 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/3d4b3ae84d47445366b9a95396aeae56b9eae30567d6132083fa1ab019f4469a.jpg" alt="">
+        <div><a href="https://www.nasa.gov/image-detail/amf-s84-37256/" rel="noopener noreferrer" target="_blank">Sally Ride’s official portrait</a>
+        <span>S84-37256 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/4668e4ea3198ddd42a10be30c2c7290b70228960490cc5fb221d15f98fd09533.jpg" alt="">
+        <div><a href="https://www.nasa.gov/image-article/eagle-has-landed-2/" rel="noopener noreferrer" target="_blank">Bald eagles at their Kennedy Parkway nest</a>
+        <span>GPN-2000-000739 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/a9988bb415b0c04d2cbe66e70b69b415427352d9524532ec7c0772b8ed5bd022.jpg" alt="">
+        <div><a href="https://www.nasa.gov/image-detail/amf-sts047-230-030/" rel="noopener noreferrer" target="_blank">Mae Jemison and Jan Davis set up an experiment</a>
+        <span>sts047-230-030 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/c327a9e24f8310b4fd406310914de81458d903308b47e65979c450759297ce83.jpg" alt="">
+        <div><a href="https://www.nasa.gov/image-detail/amf-41g-07-021/" rel="noopener noreferrer" target="_blank">Kathryn Sullivan and Sally Ride’s “bag of worms”</a>
+        <span>41g-07-021 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/c5bd2d9c94312d25274c0fe7607b7d00fe94326e2ef4eb7138980150948bf857.jpg" alt="">
+        <div><a href="https://www.nasa.gov/image-detail/amf-s07-12-536/" rel="noopener noreferrer" target="_blank">Sally Ride shows her tool tray</a>
+        <span>s07-12-536 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/e7ae2c20dde057b7f36463f5dc14a91f82024c720793d3b3141bf2936612088e.jpg" alt="">
+        <div><a href="https://www.nasa.gov/image-detail/amf-sts093-347-015/" rel="noopener noreferrer" target="_blank">Eileen Collins loads a camera on Columbia</a>
+        <span>sts093-347-015 · NASA</span></div></li><li><img width="58" height="48" loading="lazy" src="./photos/eaf26582be397f26f0c134324d00a46f3bb694eebd9436a51372077dd83ee047.jpg" alt="">
+        <div><a href="https://www.nasa.gov/image-detail/amf-s92-40463/" rel="noopener noreferrer" target="_blank">Mae Jemison’s launch-suit portrait</a>
+        <span>S92-40463 · NASA</span></div></li></ul>
+  </div></dialog>
+</body>
+</html>
