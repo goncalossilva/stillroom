@@ -287,7 +287,7 @@ a.region-box:focus-visible { outline: 2px solid white; box-shadow: 0 0 0 6px var
 .region-name { width: max-content; font: 500 .75rem/1.2 var(--display); padding-inline: .35rem; }
 .region-box:not(.show-name) .region-name, .region-box.show-name .region-number { visibility: hidden; }
 .region-index { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .5rem; }
-.photo-detail .section-head { flex-wrap: wrap; margin-bottom: .6rem; }
+.photo-detail .section-head { flex-wrap: wrap; margin-bottom: .25rem; }
 .photo-detail .spread { flex-wrap: wrap; gap: .25rem .55rem; }
 .photo-detail .spread .actions { margin-left: auto; }
 .photo-detail .spread:has(> .photo-date-editor) > .actions { display: none; }
@@ -297,13 +297,15 @@ a.region-box:focus-visible { outline: 2px solid white; box-shadow: 0 0 0 6px var
 .delete-thumb { height: min(25dvh, 180px); border-radius: 8px; }
 .delete-thumb img { object-fit: contain; }
 .delete-preview figcaption:not(:empty) { margin-top: .5rem; }
-.photo-detail li { gap: 0 1rem; }
-.photo-detail ol li { flex-wrap: nowrap; padding-block: .4rem; }
-.photo-detail ol li:has(.actions) { flex-wrap: wrap; }
+.photo-detail li { gap: 0 1rem; padding: 0; }
+.photo-detail li .text-button { min-height: 44px; }
+.photo-detail ol li { flex-wrap: nowrap; }
+.photo-detail ol li:has(.actions), .photo-themes li { flex-wrap: wrap; }
+.photo-detail ol li > :first-child, .photo-themes .check > div { padding-block: .4rem; }
 .region-editor > .danger { justify-self: start; }
-.photo-themes li { flex-wrap: wrap; padding-block: .4rem; }
+.photo-themes .section-summary { min-height: 44px; padding: 0; margin-bottom: .25rem; }
 .photo-themes .check { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
-.photo-themes .check label { display: grid; place-items: center; flex: none; width: 2rem; min-height: 42px; margin-inline-start: -.5rem; cursor: pointer; }
+.photo-themes .check label { display: grid; place-items: center; flex: none; width: 2rem; min-height: 44px; margin-inline-start: -.5rem; cursor: pointer; }
 .photo-themes .actions { margin-left: auto; }
 .background-regions summary { width: fit-content; padding-block: .6rem; }
 
