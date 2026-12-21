@@ -315,10 +315,8 @@ a.region-box:focus-visible { outline: 2px solid white; box-shadow: 0 0 0 6px var
 .theme-covers .media, .theme-covers .photo-placeholder { aspect-ratio: 16 / 10; border-radius: 12px; }
 .theme-covers h2 { font-size: 1.35rem; margin-block: .7rem .12rem; }
 .theme-covers a:hover h2 { color: var(--accent); }
-.theme-covers + .unmatched-themes { margin-top: 2.8rem; }
-.unmatched-themes h2, .theme-review h2 { font-size: 1.2rem; }
-.unmatched-themes h2 { margin-bottom: .85rem; }
-.unmatched-themes .icon { color: var(--accent); margin-right: .65rem; }
+.theme-prints > .icon { width: clamp(56px, 26%, 88px); height: auto; aspect-ratio: 96 / 78; opacity: .8; }
+.theme-review h2 { font-size: 1.2rem; }
 .theme-photos { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .8rem; }
 .theme-review > * + * { margin-top: 1.75rem; }
 .theme-review details:not([open]) + details { margin-top: 0; }
@@ -478,7 +476,6 @@ dialog::backdrop { background: #211d196b; }
   .navigation a { font-size: clamp(.66rem, 3.05vw, .78rem); letter-spacing: .03em; }
   .theme-covers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .theme-covers .media { aspect-ratio: 4 / 3; }
-  .theme-covers + .unmatched-themes { margin-top: 1.8rem; }
   .photo-date-editor > span { flex-basis: 100%; }
   .frame-switch { margin-top: .55rem; font-size: .92rem; }
   .frame-grid { row-gap: 2.2rem; }

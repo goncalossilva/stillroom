@@ -250,22 +250,19 @@ function selected(section: HTMLElement) {
 
 function gallery(themes: Theme[]) {
   if (!themes.length) return empty('No themes yet', 'Add a theme to find matching photos.');
-  const covers = themes.filter(theme => theme.cover_id);
-  const others = themes.filter(theme => !theme.cover_id);
-  return `${
-    covers.length
-      ? `<div class="theme-covers">${covers
-          .map(theme => {
-            const counts = [
-              theme.suggested && `${theme.suggested}&nbsp;suggested`,
-              theme.confirmed && `${theme.confirmed}&nbsp;confirmed`,
-            ]
-              .filter(Boolean)
-              .join('<span class="theme-separator"> · </span>');
-            return `<a href="#themes/${theme.id}">${media(theme.cover_id)}<h2>${html(theme.name)}</h2><p class="help">${counts}</p></a>`;
-          })
-          .join('')}</div>`
-      : ''
-  }
-    ${others.length ? `<section class="unmatched-themes"><h2>No matches yet</h2>${others.map(theme => `<a href="#themes/${theme.id}" class="rule-card"><div><h3>${html(theme.name)}</h3><p class="help">${html(theme.description)}</p></div>${icon('chevron')}</a>`).join('')}</section>` : ''}`;
+  const matched = themes.filter(theme => theme.cover_id);
+  const unmatched = themes.filter(theme => !theme.cover_id);
+  const cards = [...matched, ...unmatched].map(theme => {
+    const cover = theme.cover_id
+      ? media(theme.cover_id)
+      : `<span class="media theme-prints">${icon('prints')}</span>`;
+    const counts = [
+      theme.suggested && `${theme.suggested}&nbsp;suggested`,
+      theme.confirmed && `${theme.confirmed}&nbsp;confirmed`,
+    ]
+      .filter(Boolean)
+      .join('<span class="theme-separator"> · </span>');
+    return `<a href="#themes/${theme.id}">${cover}<h2>${html(theme.name)}</h2><p class="help">${counts || 'No matches yet'}</p></a>`;
+  });
+  return `<div class="theme-covers">${cards.join('')}</div>`;
 }
