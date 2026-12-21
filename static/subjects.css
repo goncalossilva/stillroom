@@ -1,5 +1,5 @@
 .subjects { max-width: 1080px; margin-inline: auto; }
-.subjects > section + section { margin-top: 2rem; padding-top: 1.5rem; border-top: 1px solid var(--line); }
+.subjects > section + section { margin-top: 3rem; }
 .subject-grid, .appearance-grid, .merge-review { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 1.25rem 1rem; }
 .subject-grid { margin-top: 1.25rem; }
 .subject { padding: 0; border: 0; background: none; display: flex; flex-direction: column; align-items: center; min-width: 0; text-align: center; }
@@ -26,7 +26,6 @@
 .recommended-merge, .recommended-pair { display: flex; flex-wrap: wrap; align-items: center; gap: .85rem 1.5rem; }
 .recommended-merge { justify-content: center; padding: .75rem 0 0; column-gap: 3.5rem; }
 .recommended-pair { column-gap: 2.25rem; }
-.subjects > .recommended-merge + section { margin-top: 1.65rem; }
 .recommended-merge h2 { font-size: 1.35rem; }
 .recommended-merge .caption { margin-bottom: .35rem; }
 .recommended-merge > .text-button { text-decoration: underline; text-underline-offset: .2em; }
@@ -74,7 +73,6 @@ dialog[open]:has(.pair-review) { display: flex; flex-direction: column; }
 .dialog-body:has(.pair-review) { padding-block: 0; overflow-y: auto; scroll-padding-block: 6rem; }
 .pair-review { --inset: 1.5rem; --decision-height: 4rem; padding-top: var(--inset); }
 .review-pair { padding-block: 1.15rem 1.5rem; }
-.review-pair + .review-pair { border-top: 1px solid var(--line); }
 .review-pair .section-head { margin-bottom: .35rem; gap: .5rem; }
 .review-pair .actions { margin-left: auto; }
 .review-pair .button { min-height: 44px; font-size: .75rem; }
