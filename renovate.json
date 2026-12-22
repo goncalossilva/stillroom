@@ -1,0 +1,22 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "automerge": false,
+  "ignoreDeps": ["ghcr.io/goncalossilva/stillroom"],
+  "packageRules": [
+    {
+      "matchManagers": ["rust-toolchain", "dockerfile"],
+      "matchDepNames": ["rust"],
+      "groupName": "Rust toolchain"
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Track the OSV scanner image invoked by docker run in CI",
+      "managerFilePatterns": [".github/workflows/*.yml"],
+      "matchStrings": ["(?<depName>ghcr\\.io/google/osv-scanner):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})"],
+      "datasourceTemplate": "docker"
+    }
+  ]
+}
