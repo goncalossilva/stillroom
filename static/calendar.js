@@ -124,7 +124,7 @@ export function createCalendar({ state, save }) {
       <p class="help" data-calculated hidden></p></div>
     <div class="rule-options">
       ${filterDisclosure('Frames', 'frame_ids', frames.map(frame => [frame.id, frame.name]), rule?.frame_ids, 'All frames', 'Leave unchecked to use all frames, including new ones.')}
-      ${filterDisclosure('People & cats', 'names', [...subjectNames].map(name => [name, name]), rule?.names, 'No name filter', subjectNames.size
+      ${filterDisclosure('Subjects', 'names', [...subjectNames].map(name => [name, name]), rule?.names, 'No name filter', subjectNames.size
             ? 'Optional. At least one selected name must match.'
             : 'No names yet. Name people or cats in Subjects.')}
       ${filterDisclosure('Themes', 'themes', [...themeNames].map(name => [name, name]), rule?.themes, 'No theme filter', themeNames.size
