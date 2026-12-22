@@ -462,7 +462,7 @@ export function createPhotos({
     </details>`
         : ''
     }
-    <section><div class="section-head"><h3>People & cats</h3>${button('Draw a region', 'region-draw', { href: photoHref(photo.id, 'new'), icon: 'plus' })}</div>
+    <section><div class="section-head"><h3>Subjects</h3>${button('Draw a region', 'region-draw', { href: photoHref(photo.id, 'new'), icon: 'plus' })}</div>
     ${regions.length ? `<ol class="item-list">${regions.map((region, i) => renderRegion(photo, region, i)).join('')}</ol>` : '<p class="help">No people or cats to label.</p>'}</section>
     <details class="photo-themes"${themesOpen ? ' open' : ''}>
     <summary class="section-summary"><h3>Themes</h3>${icon('chevron')}</summary>

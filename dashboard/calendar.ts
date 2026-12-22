@@ -161,7 +161,7 @@ export function createCalendar({ state, save }: { state: () => State; save: Save
         'Leave unchecked to use all frames, including new ones.',
       )}
       ${filterDisclosure(
-        'People & cats',
+        'Subjects',
         'names',
         [...subjectNames].map(name => [name, name]),
         rule?.names,
