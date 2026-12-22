@@ -7,7 +7,7 @@ rust-version = "1.100"
 publish = false
 
 [dependencies]
-laravel-rust = { version = "=0.3.0", default-features = false, features = ["database-sqlite"] }
+laravel-rust = { version = "=0.4.0", default-features = false, features = ["database-sqlite"] }
 axum = "0.8"
 jiff = { version = "1.1.1", features = ["tzdb-bundle-always"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
