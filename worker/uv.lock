@@ -13,15 +13,16 @@ wheels = [
 
 [[package]]
 name = "litert-lm-api"
-version = "0.20.1"
+version = "0.21.0"
 source = { registry = "https://pypi.org/simple" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/44/c6/e9f7460c0ca8b20e808a330385c58b6544bf3d0a8a13a146d8ea597960e7/litert_lm_api-0.20.1-py3-none-android_23_arm64_v8a.whl", hash = "sha256:32aea3a8712bd9a8a00895d27f7ffd5c6a0689d5a4e55bb97badc71f0a001357", size = 7852079, upload-time = "2026-12-03T02:57:39.002Z" },
-    { url = "https://files.pythonhosted.org/packages/3d/1e/c4b47d9ce702ab88fc3ae7cf03ce03cc07a91f2f7a49e59b4bc98dec523e/litert_lm_api-0.20.1-py3-none-android_23_x86_64.whl", hash = "sha256:76c5550d9a066076361ffbc21f60b3cba83288a6f1c57ca1c72063c0b565909b", size = 8827943, upload-time = "2026-12-03T02:57:41.083Z" },
-    { url = "https://files.pythonhosted.org/packages/14/62/8f3d2e5c4b98c99f1bb944f920e87357ca0c4d57122d5a631df4785be31e/litert_lm_api-0.20.1-py3-none-macosx_12_0_arm64.whl", hash = "sha256:96ed0e54b12fdde888aad2fa4894fcf7a6de292d09f796d84ace025ab7f6876e", size = 15295368, upload-time = "2026-12-03T02:57:43.182Z" },
-    { url = "https://files.pythonhosted.org/packages/2c/d6/943162bb5e2e822f135bb8a43257df7cb550ae502dfac6b30cc151b81ca8/litert_lm_api-0.20.1-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:2317eec0e06b8520e4d17310a109c405cf34ebf3af42ff4d46eb3b76c99b95e1", size = 27698086, upload-time = "2026-12-03T02:57:46.012Z" },
-    { url = "https://files.pythonhosted.org/packages/7a/b0/69594fa624a639dee809399a21083b5f7e84c50d7a29ea60898f4abaaa69/litert_lm_api-0.20.1-py3-none-manylinux_2_27_x86_64.whl", hash = "sha256:223592766f7ad3495bcdafa3a02fe339b0af6541d2d1bf9ff22dbded63eeea60", size = 28672297, upload-time = "2026-12-03T02:57:48.785Z" },
-    { url = "https://files.pythonhosted.org/packages/24/5d/24b50a599dd4e3eda6417bcbfce7484daa8f82aeb84472bbb014c05e9f34/litert_lm_api-0.20.1-py3-none-win_amd64.whl", hash = "sha256:beac943e792079065eced3e6852a3bcc9dcb66503e2c98cc4f62e53a3bd73acf", size = 27898713, upload-time = "2026-12-03T02:57:51.944Z" },
+    { url = "https://files.pythonhosted.org/packages/48/47/5f90250ae7f7f696a28ca7c1874e91f8738a79cba6d9998b77d6b95b36ce/litert_lm_api-0.21.0-py3-none-android_23_arm64_v8a.whl", hash = "sha256:513ff0b4d18e54258889715e57e1587357faa373cfaee23db86315680b03d98f", size = 9292757, upload-time = "2026-12-17T18:23:27.213Z" },
+    { url = "https://files.pythonhosted.org/packages/8c/ee/1af612e512fc437f04247e410b61024260d2466a00f1d46788f5de65b784/litert_lm_api-0.21.0-py3-none-android_23_x86_64.whl", hash = "sha256:4bfc9468b393fbf16af11e9f836ad1e5cb690a8af13956dd5feef8797061ab55", size = 10965476, upload-time = "2026-12-17T18:23:29.123Z" },
+    { url = "https://files.pythonhosted.org/packages/e8/82/0907a6286c28d78461be48517e27cec8b5537dbc84b43ff01793a8745b13/litert_lm_api-0.21.0-py3-none-macosx_12_0_arm64.whl", hash = "sha256:dea8e951c0d3ee071b5699d28b21d3029b100bb5096340984e8250f2d5c05a42", size = 17256071, upload-time = "2026-12-17T18:23:31.375Z" },
+    { url = "https://files.pythonhosted.org/packages/02/ed/fcc1b32cbfb9b87378b2347ce5264960ff3317fdb6a3ef3822bb55c41d34/litert_lm_api-0.21.0-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:6d8a4fae92bbdd2cbb6dfcd9134201c4f1db1fda20e6b370babbae66637f612e", size = 28658867, upload-time = "2026-12-17T18:23:34.139Z" },
+    { url = "https://files.pythonhosted.org/packages/b8/47/c273b02d2f0bd97fc90707d18ed99918ade660f8d5d5a7a7142a25c6c223/litert_lm_api-0.21.0-py3-none-manylinux_2_27_x86_64.whl", hash = "sha256:abd1741a9236016f6d43d0ee64a5bc9e40752181021a314eaac48e2879656709", size = 31594965, upload-time = "2026-12-17T18:23:37.038Z" },
+    { url = "https://files.pythonhosted.org/packages/6f/31/b4b2ef6b65193ee61dcb6aeb1c211bfc86f4f063596948710fe4785e75af/litert_lm_api-0.21.0-py3-none-win_amd64.whl", hash = "sha256:61cb47b03af6fb0627dd3e426aa3d98577ef35c33ed2a82d4d212014d3c73dde", size = 30906538, upload-time = "2026-12-17T18:23:39.924Z" },
+    { url = "https://files.pythonhosted.org/packages/f2/67/714e56933909e420e797f30ab5582c1820ebb5109b177b6a01c3580c852a/litert_lm_api-0.21.0-py3-none-win_arm64.whl", hash = "sha256:0370532ad5698f25488589e7d0d9562acf3c16dff44b4309fb74e3af532a3d13", size = 28990281, upload-time = "2026-12-17T18:23:42.635Z" },
 ]
 
 [[package]]
@@ -219,7 +220,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "litert-lm-api", specifier = "==0.20.1" },
+    { name = "litert-lm-api", specifier = "==0.21.0" },
     { name = "numpy", specifier = "==2.5.5" },
     { name = "onnxruntime", specifier = "==1.32.0" },
     { name = "opencv-contrib-python-headless", specifier = "==5.1.0.95" },
