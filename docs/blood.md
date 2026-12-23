@@ -76,6 +76,26 @@ The runtime tests used native release builds. [Rust 1.100.1 at `ca6955a`](https:
 
 For **executable size only**, a separate Rust release build linked system SQLite and served all 27 dashboard files from disk, as Blood does. This reduced the Rust binary from 37.3 MB to 35.1 MB.
 
+## Porting process
+
+The first verified port took **57 minutes and 51 seconds** from the initial request, including research, implementation and the NASA benchmark. The lead agent kept Rust runnable while integrating the work of **11 subagents**. Ten worked on backend components in parallel and one built the comparison harness.
+
+| Model | Reasoning effort | Agents | Responsibilities |
+| --- | --- | ---: | --- |
+| GPT-6.3 Astra | `xhigh` | 1 lead | Architecture, HTTP server, uploads, integration and builds |
+| GPT-6.3 Astra | `high` | 5 | SQLite, photo selection, device discovery and I/O, catalog edits, subjects |
+| GPT-6.2 Sol | `xhigh` | 5 | Calendar, image rendering, frame protocol, migrations and queue, NASA harness |
+| GPT-6.2 Sol | `high` | 1 | Theme gallery and review |
+
+### Implementation size
+
+The Blood backend used **419 fewer lines (6.8%)**. Counts include migrations, comments and blank lines in `.rs` and `.blood` files, but exclude tests, package manifests, generated code and shared SQL.
+
+| Backend implementation | Rust | Blood |
+| --- | ---: | ---: |
+| Lines | 6,130 | 5,711 |
+| Source files | 41 | 29 |
+
 ## How the port works
 
 - **Services.** [The executable](../src/main.blood) runs `migrate`, `serve` or `queue:work`. Blood functions declare services with `needs` and errors with `fails`. [Ranking](../src/ranking.blood) needs no services, [planning](../src/selection.blood) needs SQLite, and [the HTTP server](../src/server.blood) needs nine services.
