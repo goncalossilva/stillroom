@@ -1,0 +1,35 @@
+namespace stillroom
+
+priv fn upload(settings: Settings, resources: Resources, name: str, fd: std.os.Fd,
+    mut conn: http.Conn, config: http.Config, timer: std.time.Timer) -> http.Response
+    needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Process, Sqlite, std.os.Libc } fails { http.Answered, std.sys.IoError } {
+    let error = "Could not import photo"
+    let id = uuid() catch { _ => fail reject(500, error) }
+    let path = "${settings.root}/.upload-$id"
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384) catch { _ => fail reject(500, error) }
+    defer { let _ = try std.sys.Fs.remove(path) }
+    defer std.sys.Fs.close_quiet(move file)
+    receive_body(fd, mut conn, config, timer) { chunk => std.sys.Fs.write_all(file, chunk)? }?
+    let elapsed = timer.elapsed_ms()
+    if elapsed >= config.idle_ms || !resources.files.acquire_timeout(FILE_PERMITS, std.time.millis((config.idle_ms - elapsed).to_i64())) {
+        fail reject(408, "Request timed out")
+    }
+    defer resources.files.release(FILE_PERMITS)
+    // Blood's child stdin modes are inherit, pipe and null. Use fixed shell
+    // redirection to give the worker a seekable file. Neither argument is code.
+    let cmd = std.sys.command("/bin/sh")
+    cmd.args = ["-c", "PHOTO_NAME=\"$$2\" exec python3 -m worker.library < \"$$1\"", "stillroom", path.clone(), name.clone()]
+    let used = timer.elapsed_ms()
+    if used >= config.idle_ms { fail reject(408, "Request timed out") }
+    std.sys.timeout(mut cmd, (config.idle_ms - used) * 1_000_000)
+    let output = std.sys.Process.run_status(cmd) catch { _ => fail reject(500, error) }
+    if output.status is .Code { code: 2 } { fail reject(422, "Use JPEG, PNG, HEIC or HEIF up to 64 MP.") }
+    if !(output.status is .Code { code: 0 }) { fail reject(500, error) }
+    let result = std.json.Value.parse(output.stdout) catch { _ => fail reject(500, error) }
+    if field(result, "status").as_str() == .Some("added") {
+        let db = Db.open(settings.path) catch { _ => fail reject(500, error) }
+        defer Db.close(move db)
+        enqueue(db) catch { _ => fail reject(500, error) }
+    }
+    json_response(result.encode())
+}

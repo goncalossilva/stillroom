@@ -1,0 +1,158 @@
+namespace stillroom
+
+/// Normalized coordinates in the upright source, before any firmware rotation.
+@derive(Copy, std.Json)
+priv struct CropRect {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+@derive(Copy)
+priv struct CropSubject {
+    rect: CropRect,
+    face: bool,
+    named: bool,
+    cat_head: Option<CropRect>,
+}
+
+priv fn cover_crop(sw: i64, sh: i64, width: i64, height: i64, orientation: str, subjects: [CropSubject]) -> CropRect fails { Problem } {
+    let (w, h, _) = rendition_layout(width, height, orientation)?
+    if sw <= 0 || sh <= 0 || sw > std.u32.MAX.to_i64() || sh > std.u32.MAX.to_i64() {
+        fail problem("Invalid photo dimensions")
+    }
+    let wide = w.to_f64() * sh.to_f64()
+    let tall = h.to_f64() * sw.to_f64()
+    let crop = CropRect { x: 0.0, y: 0.0, w: std.f64.min(wide / tall, 1.0), h: std.f64.min(tall / wide, 1.0) }
+    // Cover keeps one dimension untouched, so the crop can only slide along a single axis.
+    if crop.w < 1.0 {
+        crop.x = crop_subject_offset(crop.w, subjects, true)
+    } else if crop.h < 1.0 {
+        crop.y = crop_subject_offset(crop.h, subjects, false)
+    }
+    crop
+}
+
+priv const RENDITION_PANEL_EDGE: i64 = 4096
+
+priv fn rendition_layout(width: i64, height: i64, orientation: str) -> (u32, u32, bool) fails { Problem } {
+    let short = std.num.min(width, height)
+    let long = std.num.max(width, height)
+    if short <= 0 || short == long || long > RENDITION_PANEL_EDGE {
+        fail problem("Invalid BLOOMIN8 panel dimensions")
+    }
+    if orientation == "portrait" { return (short.to_u32(), long.to_u32(), false) }
+    if orientation == "landscape" { return (long.to_u32(), short.to_u32(), true) }
+    fail problem("Frame orientation must be portrait or landscape")
+}
+
+@derive(Copy)
+priv struct CropSpan {
+    lo: f64,
+    hi: f64,
+    face: bool,
+    weight: f64,
+}
+
+priv fn crop_subject_offset(length: f64, subjects: [CropSubject], horizontal: bool) -> f64 {
+    let spans: Vec<CropSpan> = []
+    let sole_head: Option<CropRect> = .None
+    let limit = 1.0 - length
+    let edges: Vec<f64> = []
+    edges.push(0.0)
+    edges.push(limit)
+    for subject in subjects {
+        let rect = subject.rect
+        if !crop_rect_finite(rect) { continue }
+        let x = std.f64.clamp(rect.x, 0.0, 1.0)
+        let y = std.f64.clamp(rect.y, 0.0, 1.0)
+        let right = std.f64.clamp(rect.x + rect.w, 0.0, 1.0)
+        let bottom = std.f64.clamp(rect.y + rect.h, 0.0, 1.0)
+        if right <= x || bottom <= y { continue }
+        let area = (right - x) * (bottom - y)
+        let lo = if horizontal { x } else { y }
+        let hi = if horizontal { right } else { bottom }
+        // Bounded weights favor prominent named subjects without making area the first priority.
+        let named = if subject.named { 1.0 } else { 0.0 }
+        spans.push(CropSpan { lo, hi, face: subject.face, weight: 1.0 + std.f64.sqrt(area) + named })
+        sole_head = subject.cat_head
+        for edge in [lo, hi, lo - length, hi - length] {
+            edges.push(std.f64.clamp(edge, 0.0, limit))
+        }
+    }
+
+    // Only use a head estimate for a lone cat that cannot fit. Move its centered crop
+    // just far enough to retain the head with 15% breathing room on either side.
+    if spans.len() == 1 {
+        let span = spans[0]
+        if sole_head is .Some(head) && span.hi - span.lo > length {
+            let size = if horizontal { head.w } else { head.h }
+            let middle = (if horizontal { head.x } else { head.y }) + size / 2.0
+            if size > 0.0 && middle >= span.lo && middle <= span.hi {
+                let slack = std.f64.max((length - 1.3 * size) / 2.0, 0.0)
+                let target = std.f64.clamp((span.lo + span.hi) / 2.0, middle - slack, middle + slack)
+                return std.f64.clamp(target - length / 2.0, 0.0, limit)
+            }
+        }
+    }
+
+    let center = limit / 2.0
+    let best = center
+    let best_score = crop_score(center, length, center, spans)
+    // Compare edge crossings first, then midpoints between them, then subject centers.
+    edges.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    for edge in edges {
+        crop_consider(mut best, mut best_score, edge, length, center, spans)
+    }
+    let previous: f64 = 0.0
+    for edge in edges {
+        if edge > previous {
+            crop_consider(mut best, mut best_score, (previous + edge) / 2.0, length, center, spans)
+            previous = edge
+        }
+    }
+    for span in spans {
+        let start = std.f64.clamp((span.lo + span.hi - length) / 2.0, 0.0, limit)
+        crop_consider(mut best, mut best_score, start, length, center, spans)
+    }
+    best
+}
+
+priv fn crop_consider(mut best: f64, mut best_score: [f64; 6], start: f64, length: f64, center: f64, spans: [CropSpan]) {
+    let score = crop_score(start, length, center, spans)
+    for i in 0..6 {
+        let difference = score[i] - best_score[i]
+        if std.f64.abs(difference) > 1e-9 {
+            if difference > 0.0 {
+                best = start
+                best_score = score
+            }
+            return
+        }
+    }
+}
+
+priv fn crop_score(start: f64, length: f64, center: f64, spans: [CropSpan]) -> [f64; 6] {
+    let end = start + length
+    let score: [f64; 6] = [0.0; 6]
+    for span in spans {
+        let visible = std.f64.clamp((std.f64.min(span.hi, end) - std.f64.max(span.lo, start)) / (span.hi - span.lo), 0.0, 1.0)
+        let kind: u64 = if span.face { 0 } else { 2 }
+        // Whole faces first, then visible face coverage, then other subjects. Break ties
+        // by how well the crop centers the visible subjects, then by the image center.
+        if start <= span.lo + std.f64.EPSILON && end + std.f64.EPSILON >= span.hi {
+            score[kind] += 1.0
+        }
+        let weighted = visible * span.weight
+        score[kind + 1] += weighted
+        let distance = span.lo + span.hi - start - end
+        score[4] -= weighted * (distance * distance)
+    }
+    score[5] = -std.f64.abs(start - center)
+    score
+}
+
+priv fn crop_rect_finite(rect: CropRect) -> bool {
+    std.f64.is_finite(rect.x) && std.f64.is_finite(rect.y) && std.f64.is_finite(rect.w) && std.f64.is_finite(rect.h)
+}

@@ -1,6 +1,6 @@
 # CPU photo indexer
 
-The Rust queue invokes `python -m worker.index` in the network-isolated worker. Inference runs on CPU, and the worker disables ONNX Runtime telemetry before loading it. The image build fetches the six pinned files in [`artifacts.json`](artifacts.json), checks their sizes and SHA-256 digests, and bundles them read-only at `/models`. Indexing jobs do not rehash the weights. If a needed file is missing, inference fails. See [deployment](../DEPLOYMENT.md) and [model notices](licenses/NOTICE.md).
+The [analysis queue](../src/jobs.blood) invokes `python -m worker.index` in the network-isolated worker. Inference runs on CPU, and the worker disables ONNX Runtime telemetry before loading it. The image build fetches the six pinned files in [`artifacts.json`](artifacts.json), checks their sizes and SHA-256 digests, and bundles them read-only at `/models`. Indexing jobs do not rehash the weights. If a needed file is missing, inference fails. See [deployment](../DEPLOYMENT.md) and [model notices](licenses/NOTICE.md).
 
 ## What the models do
 

@@ -1,0 +1,274 @@
+namespace stillroom
+
+priv const RENDITION_SOURCE_EDGE: u32 = 12000
+priv const RENDITION_SOURCE_PIXELS: u64 = 64000000
+priv const RENDITION_DECODE_BYTES: u64 = 256 * 1024 * 1024
+priv const RENDITION_JPEG_BYTES: u64 = 16 * 1024 * 1024
+priv const RENDITION_JPEG_QUALITY: u32 = 90
+priv const RENDITION_PORTRAIT_EDGE: u32 = 2560
+priv const RENDITION_PORTRAIT_SIZE: u32 = 320
+priv const RENDITION_PREVIEW_SIZE: u32 = 512
+
+/// Render the indexer's already upright pixels into a portrait-layout JPEG.
+/// A completed output is never regenerated; a stale empty output is replaced.
+priv fn render(source: str, out: str, width: i64, height: i64, orientation: str, crop: CropRect, smart_enhance: bool) needs { std.sys.Fs, std.sys.Random } fails { Problem } {
+    let (w, h, landscape) = rendition_layout(width, height, orientation)?
+    let suffix = if landscape { "_L.jpg" } else { "_P.jpg" }
+    if !(std.path.file_name_view(out) ?? "").ends_with(suffix) {
+        fail problem("Rendition filename must end with $suffix")
+    }
+    if rendition_cached(out)? { return }
+
+    let frame = rendition_frame(source, w, h, landscape, crop, smart_enhance)?
+    let bytes = rendition_jpeg(frame, RENDITION_JPEG_QUALITY)?
+    rendition_save(out, bytes)?
+}
+
+/// Render only a review crop from the importer's upright source JPEG.
+priv fn render_portrait(source: str, rect: CropRect) -> Vec<u8> needs { std.sys.Fs } fails { Problem } {
+    let bytes = rendition_read(source, RENDITION_JPEG_BYTES, "Portrait source is too large")?
+    let caps = image.Caps { max_pixels: RENDITION_PORTRAIT_EDGE.to_u64() * RENDITION_PORTRAIT_EDGE.to_u64() }
+    let header = rendition_header(bytes, caps)?
+    if header.format != .Jpeg { fail problem("Cannot decode the photo raster: expected JPEG") }
+    if header.w > RENDITION_PORTRAIT_EDGE || header.h > RENDITION_PORTRAIT_EDGE {
+        fail problem("Invalid portrait source dimensions")
+    }
+    let square = rendition_portrait_region(rect, header.w, header.h)?
+    let photo = rendition_decode(bytes, caps)?
+    let portrait = rendition_crop(move photo, square)
+    let size = std.num.min(square.w, RENDITION_PORTRAIT_SIZE)
+    let resized = image.resample(portrait, size, size, .Bicubic) catch {
+        _ => fail problem("Cannot resize the portrait")
+    }
+    rendition_jpeg(resized, RENDITION_JPEG_QUALITY)?
+}
+
+/// Apply the same full-photo treatment as a delivery render, without changing the source.
+priv fn enhanced_thumbnail(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Problem } {
+    let bytes = rendition_read(path, RENDITION_DECODE_BYTES, "Photo raster is too large to render")?
+    let photo = rendition_raster(bytes)?
+    if !rendition_enhance(mut photo) { return std.bytes.Bytes.into_vec(move bytes) }
+    rendition_jpeg(photo, RENDITION_JPEG_QUALITY)?
+}
+
+/// Make a bounded dashboard JPEG from the frame's gallery response, stripping metadata.
+priv fn preview_jpeg(bytes: [u8], landscape: bool) -> Vec<u8> fails { Problem } {
+    if bytes.len() < 4 || bytes.len() > RENDITION_JPEG_BYTES || !std.bytes.eq(bytes[bytes.len() - 2..bytes.len()], b"\xff\xd9") {
+        fail problem("Invalid frame JPEG")
+    }
+    let edge = RENDITION_PANEL_EDGE.to_u32()
+    let caps = image.Caps { max_pixels: edge.to_u64() * edge.to_u64() }
+    let header = rendition_header(bytes, caps)?
+    if header.format != .Jpeg || header.w > edge || header.h > edge { fail problem("Invalid frame JPEG") }
+    let photo = rendition_decode(bytes, caps)?
+    let ratio = RENDITION_PREVIEW_SIZE.to_f64() / std.num.max(photo.w, photo.h).to_f64()
+    let w = std.f64.max(1.0, std.f64.round(photo.w.to_f64() * ratio)).to_u32()
+    let h = std.f64.max(1.0, std.f64.round(photo.h.to_f64() * ratio)).to_u32()
+    let filter: image.Filter = if ratio <= 1.0 { .Box } else { .Bilinear }
+    let thumb = image.resample(photo, w, h, filter) catch {
+        _ => fail problem("Cannot resize the frame JPEG")
+    }
+    // The firmware displays a clockwise-stored _L.jpg by rotating it back.
+    let preview = if landscape { rendition_rotate(move thumb, false) } else { move thumb }
+    rendition_jpeg(preview, 75)?
+}
+
+priv fn rendition_frame(source: str, w: u32, h: u32, landscape: bool, crop: CropRect, smart_enhance: bool) -> image.Image needs { std.sys.Fs } fails { Problem } {
+    let photo = {
+        let bytes = rendition_read(source, RENDITION_DECODE_BYTES, "Photo raster is too large to render")?
+        rendition_raster(bytes)?
+    }
+    if smart_enhance { let _ = rendition_enhance(mut photo) }
+    if !rendition_valid_rect(crop) { fail problem("Invalid rendition crop") }
+    let (x, right) = rendition_pixel_span(crop.x, crop.w, photo.w)
+    let (y, bottom) = rendition_pixel_span(crop.y, crop.h, photo.h)
+    if x >= right || y >= bottom { fail problem("Invalid rendition crop") }
+    let cropped = rendition_crop(move photo, image.Rect { x, y, w: right - x, h: bottom - y })
+    if cropped.w == w && cropped.h == h {
+        return if landscape { rendition_rotate(move cropped, true) } else { move cropped }
+    }
+    let frame = image.resize(cropped, w, h) catch { _ => fail problem("Cannot resize the photo raster") }
+    if landscape { rendition_rotate(move frame, true) } else { move frame }
+}
+
+priv fn rendition_portrait_region(rect: CropRect, w: u32, h: u32) -> image.Rect fails { Problem } {
+    if !rendition_valid_rect(rect) { fail problem("Invalid portrait region") }
+    // Match the indexer's review context (45%), quantize the square, then slide it inside the raster.
+    let side = std.f64.clamp(std.f64.max(rect.w * w.to_f64(), rect.h * h.to_f64()) * 1.45, 1.0, std.num.min(w, h).to_f64()).to_u32()
+    let x = std.f64.round((rect.x + rect.w / 2.0) * w.to_f64() - side.to_f64() / 2.0)
+    let y = std.f64.round((rect.y + rect.h / 2.0) * h.to_f64() - side.to_f64() / 2.0)
+    image.Rect {
+        x: std.f64.clamp(x, 0.0, (w - side).to_f64()).to_u32(),
+        y: std.f64.clamp(y, 0.0, (h - side).to_f64()).to_u32(),
+        w: side,
+        h: side,
+    }
+}
+
+priv fn rendition_valid_rect(rect: CropRect) -> bool {
+    crop_rect_finite(rect) && rect.x >= 0.0 && rect.x <= 1.0 && rect.y >= 0.0 && rect.y <= 1.0
+        && rect.w > 0.0 && rect.w <= 1.0 && rect.h > 0.0 && rect.h <= 1.0
+        && rect.x + rect.w <= 1.0 + std.f64.EPSILON && rect.y + rect.h <= 1.0 + std.f64.EPSILON
+}
+
+// Round outward to retain partially covered pixels at a subject edge.
+priv fn rendition_pixel_span(start: f64, length: f64, pixels: u32) -> (u32, u32) {
+    let scale = pixels.to_f64()
+    let first = std.f64.floor(start * scale).to_u32()
+    let end = std.num.min(std.f64.ceil((start + length) * scale).to_u32(), pixels)
+    (first, end)
+}
+
+priv fn rendition_crop(move source: image.Image, rect: image.Rect) -> image.Image {
+    if rect.w == source.w && rect.h == source.h { return move source }
+    let row = rect.w.to_u64() * 4
+    let stride = source.w.to_u64() * 4
+    let start = rect.y.to_u64() * stride + rect.x.to_u64() * 4
+    let pixels = Vec.with_capacity_u8(row * rect.h.to_u64())
+    for y in 0..rect.h.to_u64() {
+        let offset = start + stride * y
+        pixels.push_bytes(source.pixels.view_of()[offset..offset + row])
+    }
+    image.Image { w: rect.w, h: rect.h, pixels: move pixels }
+}
+
+priv fn rendition_rotate(move source: image.Image, clockwise: bool) -> image.Image {
+    let w = source.w.to_u64()
+    let h = source.h.to_u64()
+    let pixels = Vec.with_capacity_u8(source.pixels.len())
+    for y in 0..w {
+        for x in 0..h {
+            let at = if clockwise { (h - 1 - x) * w + y } else { x * w + (w - 1 - y) }
+            pixels.push_bytes(source.pixels.view_of()[4 * at..4 * at + 4])
+        }
+    }
+    image.Image { w: source.h, h: source.w, pixels: move pixels }
+}
+
+priv fn rendition_raster(bytes: [u8]) -> image.Image fails { Problem } {
+    let caps = image.Caps { max_pixels: RENDITION_SOURCE_PIXELS }
+    let header = rendition_header(bytes, caps)?
+    if header.format != .Png && header.format != .Jpeg {
+        fail problem("Cannot decode the photo raster: expected JPEG or PNG")
+    }
+    if header.w > RENDITION_SOURCE_EDGE || header.h > RENDITION_SOURCE_EDGE {
+        fail problem("Photo raster is too large to render")
+    }
+    // A PNG may originally have 16-bit channels, including alpha expanded from tRNS.
+    if header.format == .Png && bytes[24] == 16 {
+        let channels = header.channels.to_u64()
+        let expanded = if header.has_alpha && channels % 2 == 1 { channels + 1 } else { channels }
+        if header.w.to_u64() * header.h.to_u64() * expanded * 2 > RENDITION_DECODE_BYTES {
+            fail problem("Photo raster is too large to render")
+        }
+    }
+    let photo = rendition_decode(bytes, caps)?
+    if header.has_alpha { rendition_matte(mut photo) }
+    photo
+}
+
+priv fn rendition_header(bytes: [u8], caps: image.Caps) -> image.Header fails { Problem } {
+    image.inspect(bytes, caps) catch {
+        image.Error.PixelLimit { .. } => fail problem("Photo raster is too large to render"),
+        _ => fail problem("Cannot decode the photo raster"),
+    }
+}
+
+priv fn rendition_decode(bytes: [u8], caps: image.Caps) -> image.Image fails { Problem } {
+    image.decode(bytes, caps) catch { _ => fail problem("Cannot decode the photo raster") }
+}
+
+priv fn rendition_jpeg(frame: image.Image, quality: u32) -> Vec<u8> fails { Problem } {
+    image.jpeg_encode(frame, quality) catch { _ => fail problem("Cannot encode frame JPEG") }
+}
+
+priv fn rendition_matte(mut photo: image.Image) {
+    for i in 0..photo.pixels.len() / 4 {
+        let at = 4 * i
+        let alpha = photo.pixels[at + 3].to_u32()
+        if alpha != 255 {
+            let white = 255 * (255 - alpha)
+            for k in at..at + 3 {
+                photo.pixels[k] = ((photo.pixels[k].to_u32() * alpha + white + 127) / 255).to_u8()
+            }
+            photo.pixels[at + 3] = 255
+        }
+    }
+}
+
+/// Judge the whole photo, so the chosen crop doesn't change the strength of the correction.
+priv fn rendition_enhance(mut photo: image.Image) -> bool {
+    let light: u64 = 0
+    let shadows: u64 = 0
+    let n = photo.pixels.len() / 4
+    for i in 0..n {
+        let y = rendition_luma(photo.pixels, 4 * i)
+        light += y
+        if y < 128 { shadows += 128 - y }
+    }
+    let darkness = (180.0 - light.to_f32() / n.to_f32()) / 52.0
+    let deficit = (shadows.to_f32() / n.to_f32() - 4.0) / 32.0
+    let strength = std.f32.clamp(std.f32.min(darkness, deficit), 0.0, 1.0)
+    if strength == 0.0 { return false }
+
+    // Lift dark tones without raising black, and taper a small chroma boost into the highlights.
+    let curve: [(f32, f32); 256] = [(0.0, 0.0); 256]
+    for level in 0..256 {
+        let y = level.to_f32()
+        let fade = std.f32.max(1.0 - y / 224.0, 0.0)
+        let lift = strength * 0.85 * y * fade * fade
+        let saturation = strength * 0.16 * fade
+        curve[level] = (1.0 + saturation, lift - y * saturation)
+    }
+    for i in 0..n {
+        let at = i * 4
+        let (scale, offset) = curve[rendition_luma(photo.pixels, at)]
+        for k in at..at + 3 {
+            let value = photo.pixels[k].to_f32() * scale + offset + 0.5
+            photo.pixels[k] = std.f32.clamp(value, 0.0, 255.0).to_u8()
+        }
+    }
+    true
+}
+
+priv fn rendition_luma(pixels: [u8], at: u64) -> u64 {
+    (2126 * pixels[at].to_u64() + 7152 * pixels[at + 1].to_u64() + 722 * pixels[at + 2].to_u64()) / 10000
+}
+
+priv fn rendition_read(source: str, limit: u64, too_big: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { Problem } {
+    std.sys.Fs.read_regular_bounded_nofollow(source, limit) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .Invalid { fail problem(too_big) }
+            fail problem("Cannot open the photo raster")
+        },
+    }
+}
+
+priv fn rendition_cached(out: str) -> bool needs { std.sys.Fs } fails { Problem } {
+    let meta = std.sys.Fs.lstat(out) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return false,
+        std.sys.IoError { .. } => fail problem("Cannot read the rendition cache"),
+    }
+    if meta.kind != .File { fail problem("Rendition cache path is not a regular file") }
+    meta.len > 0
+}
+
+priv fn rendition_save(out: str, bytes: [u8]) needs { std.sys.Fs, std.sys.Random } fails { Problem } {
+    let parent = std.path.parent(out) catch { std.NotFound { .. } => "." }
+    let directory = if parent.is_empty() { "." } else { move parent }
+    std.sys.Fs.make_dir_all(directory) catch { std.sys.IoError { .. } => fail problem("Cannot create rendition cache") }
+    let id = uuid()?
+    let tmp = std.path.join(directory, ".rendition-$id.tmp")
+    let fd = std.sys.Fs.open(tmp, .CreateNew) catch {
+        std.sys.IoError { .. } => fail problem("Cannot open a cache temporary file"),
+    }
+    errdefer { let _ = try std.sys.Fs.remove(tmp) }
+    std.sys.Fs.write_all(fd, bytes) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Fs.close_quiet(move fd)
+            fail problem("Cannot write frame JPEG")
+        },
+    }
+    std.sys.Fs.close(move fd) catch { std.sys.IoError { .. } => fail problem("Cannot write frame JPEG") }
+    std.sys.Fs.rename(tmp, out) catch { std.sys.IoError { .. } => fail problem("Cannot publish frame JPEG") }
+}

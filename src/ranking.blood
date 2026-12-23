@@ -1,0 +1,405 @@
+namespace stillroom
+
+priv const NEAR_DUPLICATE: f64 = 0.92
+
+priv struct RankPhoto {
+    id: str,
+    eligible: bool,
+    names: Map<str, RankName> = Map.new(),
+    regions: Vec<RankRegion> = [],
+    width: i64,
+    height: i64,
+    themes: Map<str, f64> = Map.new(),
+    captured: Option<std.time.Date>,
+    filename_date: bool,
+    vector: Vec<f32>,
+    model: str,
+    offers: i64,
+    rotation_age: f64,
+}
+
+@derive(Copy)
+priv struct RankName {
+    area: f64 = 0.0,
+    tagged: bool = false,
+}
+
+priv struct RankRegion {
+    subject: CropSubject,
+    name: Option<str>,
+    is_cat: bool,
+    preference: f64,
+}
+
+priv struct RankFilter {
+    label: str,
+    key: str,
+}
+
+priv struct RankRule {
+    title: str = "Household rotation",
+    names: Vec<RankFilter> = [],
+    themes: Vec<RankFilter> = [],
+    occasion: Option<std.time.Date> = .None,
+    fixed_name: Option<str> = .None,
+}
+
+priv fn reserve_cached_plan(mut planned: RankWeights, i: u64, photo: RankPhoto, panel: PlanPanel) {
+    planned.reserve_photo(i, photo.visible_subjects(panel), 0.9)
+}
+
+priv fn RankRule.from_active(active: Option<Active>) -> RankRule {
+    let .Some(rule) = active else { return RankRule {} }
+    let result = RankRule { title: rule.title.clone() }
+    for name in rule.names {
+        result.names.push(RankFilter { label: name.clone(), key: std.text.ascii_lower_str(name) })
+    }
+    for theme in rule.themes {
+        result.themes.push(RankFilter { label: theme.clone(), key: std.text.ascii_lower_str(theme) })
+    }
+    if !result.names.is_empty() {
+        result.occasion = (try std.time.parse_date(rule.start)).ok()
+        result.fixed_name = .Some(result.names[0].key.clone())
+        for name in result.names {
+            if name.key != result.names[0].key {
+                result.fixed_name = .None
+                break
+            }
+        }
+    }
+    result
+}
+
+priv fn choose_plan(slot: PendingPlan, active: Option<Active>, photos: [RankPhoto], history: [OfferHistory], mut planned: RankWeights) -> (Option<str>, str) {
+    let rule = RankRule.from_active(active)
+    let refs = RankReferences.new(slot.frame, history, planned, photos)
+    let best: Option<(u64, RankMatch, RankScore)> = .None
+    let best_score: f64 = 0.0
+    let count: u64 = 0
+    // Photos come in ID order. Keep the first photo on a tie.
+    for i in 0..photos.len() {
+        if !photos[i].eligible { continue }
+        let .Some(hit) = rule.match_photo(photos[i], slot.panel) else { continue }
+        count += 1
+        let score = refs.score(i, photos, hit, rule, planned)
+        if best.is_none() || score.total > best_score {
+            best_score = score.total
+            best = .Some((i, hit, score))
+        }
+    }
+    let .Some((i, hit, score)) = best else { return (.None, rule.no_match()) }
+    let repeat = refs.repeat_reason(i, photos[i], planned)
+    let reason = rule.explain(count, photos[i], hit, score, repeat)
+    planned.reserve_photo(i, hit.visible, 1.0)
+    (.Some(photos[i].id.clone()), reason)
+}
+
+priv struct RankMatch {
+    name: Option<str> = .None,
+    tagged: bool = false,
+    theme: Option<str> = .None,
+    theme_score: f64 = 0.0,
+    prominence: f64 = 0.0,
+    visible: VisibleSubjects = VisibleSubjects {},
+}
+
+priv fn RankRule.match_photo(rule: RankRule, photo: RankPhoto, panel: PlanPanel) -> Option<RankMatch> {
+    let hit = RankMatch {}
+    for theme in rule.themes {
+        if photo.themes.lookup(theme.key) is .Some(score) && score >= hit.theme_score {
+            hit.theme = .Some(theme.label.clone())
+            hit.theme_score = score
+        }
+    }
+    if !rule.themes.is_empty() && hit.theme.is_none() { return .None }
+    // Full-photo labels and live suggestions decide eligibility. Only then
+    // does the crop determine the most prominent match, including ties at zero.
+    if !rule.names.is_empty() {
+        for name in rule.names {
+            if photo.names.contains(name.key) { break }
+        } else { return .None }
+    }
+    hit.visible = photo.visible_subjects(panel)
+    let shown: f64 = 0.0
+    let original: f64 = 0.0
+    for name in rule.names {
+        let .Some(subject) = photo.names.lookup(name.key) else { continue }
+        let area = hit.visible.names.lookup(name.key) ?? 0.0
+        // Ties between equally prominent names favor the last rule entry.
+        if area > shown || (area == shown && subject.area >= original) {
+            hit.name = .Some(name.label.clone())
+            hit.tagged = subject.tagged
+            shown = area
+            original = subject.area
+        }
+    }
+    hit.prominence = if hit.name.is_some() { shown.sqrt() } else { hit.visible.subject_prominence() }
+    .Some(hit)
+}
+
+priv fn RankRule.no_match(rule: RankRule) -> str {
+    if rule.names.is_empty() && rule.themes.is_empty() {
+        return "No available photos. Keep the current picture."
+    }
+    let filters = if rule.themes.is_empty() { "names" } else if rule.names.is_empty() { "themes" } else { "names and themes" }
+    "${rule.title}: no available photo matches the selected $filters. Keep the current picture."
+}
+
+priv fn RankRule.explain(rule: RankRule, count: u64, photo: RankPhoto, hit: RankMatch, score: RankScore, repeat: Option<str>) -> str {
+    let pool = if count == 1 { "The only available photo" } else { "Picked from $count available photos" }
+    let fit = if hit.name.is_some() || hit.theme.is_some() { " matching this rule" } else { "" }
+    let reason = "${rule.title}: $pool$fit."
+    if hit.name is .Some(name) {
+        let source = if hit.tagged { "You tagged" } else { "Stillroom suggested" }
+        reason.push(" $source $name.")
+    }
+    if hit.theme is .Some(theme) { reason.push(" It matches the “$theme” theme.") }
+    if repeat is .Some(message) {
+        reason.push(message)
+    } else if count > 1 {
+        let taken = if photo.filename_date { "The filename suggests it was taken" } else { "Taken" }
+        if rule.occasion is .Some(event) && photo.captured is .Some(day) && event_proximity(day, event) > 0.0 {
+            reason.push(" $taken ${capture_label(day)}, close to ${month_day_label(event)} on the calendar.")
+        } else if photo.captured is .Some(day) && score.year_variety > 0.0 {
+            reason.push(" $taken in ${day.year}, a change from recent or upcoming picks.")
+        } else if score.scene_variety >= 0.1 && !score.near_duplicate {
+            reason.push(" The scene differs from recent or upcoming picks.")
+        } else if hit.name.is_none() && hit.visible.main_subject >= 0.1 {
+            if hit.visible.main_is_cat { reason.push(" A cat stands out in this photo.") }
+            else { reason.push(" A person stands out in this photo.") }
+        } else if photo.captured is .Some(day) {
+            reason.push(" $taken ${capture_label(day)}.")
+        }
+    }
+    reason
+}
+
+priv fn month_day_label(day: std.time.Date) -> str {
+    "${std.time.month_long(day.month)} ${day.day.to_u64()}"
+}
+
+priv fn capture_label(day: std.time.Date) -> str {
+    let iso = std.time.format_date(day)
+    "${month_day_label(day)}, ${iso[0..4]}"
+}
+
+priv struct RankWeights {
+    photos: Map<u64, f64> = Map.new(),
+    names: Map<str, f64> = Map.new(),
+}
+
+priv fn RankWeights.reserve_photo(mut weights: RankWeights, i: u64, visible: VisibleSubjects, weight: f64) {
+    for name in visible.names.keys_view() {
+        let area = visible.names.lookup(name) ?? 0.0
+        add_rank_weight(mut weights.names, name, weight * visible.name_weight(area))
+    }
+    add_rank_weight(mut weights.photos, i, weight)
+}
+
+priv fn add_rank_weight<K: std.Eq + std.Hash + std.Clone>(mut weights: Map<K, f64>, key: K, weight: f64) {
+    if weights.lookup(key) is .Some(prior) && prior >= weight { return }
+    weights.insert(key.clone(), weight)
+}
+
+priv struct RankReferences {
+    weights: RankWeights = RankWeights {},
+    confirmed: Set<u64> = Set.new(),
+    comparisons: Vec<(u64, f64)> = [],
+}
+
+priv fn RankReferences.new(frame: str, history: [OfferHistory], planned: RankWeights, photos: [RankPhoto]) -> RankReferences {
+    let refs = RankReferences {}
+    for offers in history {
+        if offers.frame == frame {
+            for i in 0..offers.recent.len() {
+                if offers.recent[i] is .Some(index) {
+                    let age = i.to_f64() / 3.0
+                    add_rank_weight(mut refs.weights.photos, index, 1.0 / (1.0 + age * age))
+                }
+            }
+        } else if offers.recent[0] is .Some(index) {
+            add_rank_weight(mut refs.weights.photos, index, 0.9)
+        }
+        if offers.confirmed is .Some(index) {
+            let _ = refs.confirmed.insert(index)
+            add_rank_weight(mut refs.weights.photos, index, 0.9)
+        }
+    }
+    // History counts all named subjects. Plans contribute only the subjects
+    // actually visible on their frame, weighted by prominence in that crop.
+    for i in refs.weights.photos.keys_view() {
+        let weight = refs.weights.photos.lookup(i) ?? 0.0
+        for name in photos[i].names.keys_view() { add_rank_weight(mut refs.weights.names, name, weight) }
+    }
+    for i in planned.photos.keys_view() {
+        add_rank_weight(mut refs.weights.photos, i, planned.photos.lookup(i) ?? 0.0)
+    }
+    for i in refs.weights.photos.keys_view() {
+        refs.comparisons.push((i, refs.weights.photos.lookup(i) ?? 0.0))
+    }
+    refs
+}
+
+priv fn RankReferences.repeat_reason(refs: RankReferences, i: u64, photo: RankPhoto, planned: RankWeights) -> Option<str> {
+    if planned.photos.contains(i) { return .Some(" This photo is also planned for another frame.") }
+    if refs.confirmed.contains(i) { return .Some(" A frame previously confirmed displaying this photo.") }
+    if refs.weights.photos.contains(i) || photo.offers > 0 { return .Some(" This photo was offered before.") }
+    .None
+}
+
+@derive(Copy)
+priv struct RankScore {
+    total: f64,
+    scene_variety: f64,
+    year_variety: f64,
+    near_duplicate: bool,
+}
+
+priv fn RankReferences.score(refs: RankReferences, i: u64, photos: [RankPhoto], hit: RankMatch, rule: RankRule, planned: RankWeights) -> RankScore {
+    let quality = 0.55 * hit.prominence + 0.35 * hit.theme_score
+    let exact = refs.weights.photos.lookup(i) ?? 0.0
+    let bonus = hit.visible.preference_bonus
+    // Only ease rotation in its second half. Recent repeats remain penalized.
+    let relaxation = (2.0 * photos[i].rotation_age - 1.0).clamp(0.0, 1.0)
+    let rotation = std.num.min(photos[i].offers, 2).to_f64() * (1.0 - bonus * relaxation)
+    let duplicate: f64 = 0.0
+    let scene: f64 = 0.0
+    let year: f64 = 0.0
+    let scene_exposure: f64 = 0.0
+    let year_exposure: f64 = 0.0
+    for (other, weight) in refs.comparisons {
+        if photos[i].similarity(photos[other]) is .Some(similarity) {
+            if similarity >= NEAR_DUPLICATE { duplicate = duplicate.max(weight) }
+            scene_exposure = scene_exposure.max(weight)
+            scene = scene.max(similarity * weight)
+        }
+        if photos[i].captured is .Some(a) && photos[other].captured is .Some(b) {
+            let years = (a.year - b.year).abs().to_f64()
+            year_exposure = year_exposure.max(weight)
+            year = year.max(weight / (1.0 + years / 2.0))
+        }
+    }
+    // Missing dates and embeddings are not evidence of variety.
+    let (scene_weight, year_weight): (f64, f64) = if rule.occasion.is_some() { (0.75, 0.6) } else { (0.45, 0.35) }
+    let scene_variety = scene_weight * (scene_exposure - scene)
+    let year_variety = year_weight * (year_exposure - year)
+    let proximity = if rule.occasion is .Some(event) && photos[i].captured is .Some(day) {
+        event_proximity(day, event)
+    } else { 0.0 }
+    let subjects = refs.subject_variety(hit.visible, rule.fixed_name, planned)
+    let penalty = (6.0 * exact).max(3.0 * duplicate).max(rotation)
+    let total = quality + subjects + scene_variety + year_variety + 0.25 * proximity + bonus - penalty
+    RankScore { total, scene_variety, year_variety, near_duplicate: duplicate > 0.0 }
+}
+
+priv fn RankReferences.subject_variety(refs: RankReferences, visible: VisibleSubjects, fixed: Option<str>, plans: RankWeights) -> f64 {
+    let repetition: f64 = 0.0
+    let novelty: f64 = 0.0
+    for name in visible.names.keys_view() {
+        if fixed is .Some(required) && name == required { continue }
+        let prominence = visible.name_weight(visible.names.lookup(name) ?? 0.0)
+        let planned = plans.names.lookup(name) ?? 0.0
+        let historical = refs.weights.names.lookup(name)
+        repetition = repetition.max(prominence * planned.max(historical ?? 0.0))
+        if historical.is_none() { novelty = novelty.max(prominence * (1.0 - planned)) }
+    }
+    0.4 * novelty - 0.7 * repetition
+}
+
+priv fn event_proximity(capture: std.time.Date, event: std.time.Date) -> f64 {
+    let a = std.time.days_from_civil(std.time.Date { year: 2000, ..capture })
+    let b = std.time.days_from_civil(std.time.Date { year: 2000, ..event })
+    let gap = (a - b).abs()
+    (1.0 - std.num.min(gap, 366 - gap).to_f64() / 31.0).max(0.0)
+}
+
+priv fn RankPhoto.similarity(photo: RankPhoto, other: RankPhoto) -> Option<f64> {
+    if photo.model.is_empty() || photo.model != other.model || photo.vector.is_empty() || photo.vector.len() != other.vector.len() {
+        return .None
+    }
+    let dot: f32 = 0.0
+    for i in 0..photo.vector.len() { dot += photo.vector[i] * other.vector[i] }
+    .Some(dot.clamp(0.0, 1.0).to_f64())
+}
+
+priv struct VisibleSubjects {
+    names: Map<str, f64> = Map.new(),
+    main_subject: f64 = 0.0,
+    main_is_cat: bool = false,
+    preference_bonus: f64 = 0.0,
+}
+
+priv fn RankPhoto.visible_subjects(photo: RankPhoto, panel: PlanPanel) -> VisibleSubjects {
+    let visible = VisibleSubjects {}
+    if photo.regions.is_empty() { return visible }
+    let subjects: Vec<CropSubject> = Vec.with_capacity(photo.regions.len())
+    for detection in photo.regions { subjects.push(detection.subject) }
+    // Missing/invalid geometry must not stop previewing a plan.
+    let crop = cover_crop(photo.width, photo.height, panel.width, panel.height, panel.orientation, subjects)
+        ?? CropRect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }
+    let preferred: Vec<RankPreference> = []
+    for detection in photo.regions {
+        let r = detection.subject.rect
+        if !r.x.is_finite() || !r.y.is_finite() || !r.w.is_finite() || !r.h.is_finite() { continue }
+        let width = rank_overlap(r.x, r.w, crop.x, crop.w)
+        let height = rank_overlap(r.y, r.h, crop.y, crop.h)
+        let area = (width * height / (crop.w * crop.h)).min(1.0)
+        if area <= 0.0 { continue }
+        if detection.name is .Some(name) {
+            add_rank_weight(mut visible.names, name, area)
+            if detection.preference > 0.0 { add_rank_preference(mut preferred, name, detection, area) }
+        }
+        if area > visible.main_subject {
+            visible.main_subject = area
+            visible.main_is_cat = detection.is_cat
+        }
+    }
+    let scale = visible.main_subject.max(0.0625)
+    let preference: f64 = 0.0
+    preferred.sort_by { a, b =>
+        if a.name == b.name { a.is_cat.cmp(b.is_cat) } else { std.text.cmp(a.name, b.name) }
+    }
+    for item in preferred { preference += item.strength * (item.area / scale).sqrt() }
+    visible.preference_bonus = 0.9 * preference.min(1.0)
+    visible
+}
+
+priv struct RankPreference {
+    name: str,
+    is_cat: bool,
+    strength: f64,
+    area: f64,
+}
+
+// A reflection is not a second subject. People and cats can share a name.
+priv fn add_rank_preference(mut preferred: Vec<RankPreference>, name: str, detection: RankRegion, area: f64) {
+    for item in mut preferred {
+        if item.name == name && item.is_cat == detection.is_cat {
+            item.area = item.area.max(area)
+            return
+        }
+    }
+    preferred.push(RankPreference { name: name.clone(), is_cat: detection.is_cat, strength: detection.preference, area })
+}
+
+priv fn rank_overlap(start: f64, length: f64, edge: f64, span: f64) -> f64 {
+    let end = start + length
+    let far = edge + span
+    if start >= edge && end <= far { return length.max(0.0) }
+    (end.min(far) - start.max(edge)).max(0.0)
+}
+
+priv fn VisibleSubjects.subject_prominence(visible: VisibleSubjects) -> f64 {
+    let largest: f64 = 0.0
+    for name in visible.names.keys_view() { largest = largest.max(visible.names.lookup(name) ?? 0.0) }
+    visible.named_prominence(largest).max(0.25 * visible.main_subject.sqrt())
+}
+
+priv fn VisibleSubjects.name_weight(visible: VisibleSubjects, area: f64) -> f64 {
+    (2.0 * visible.named_prominence(area)).min(1.0)
+}
+
+priv fn VisibleSubjects.named_prominence(visible: VisibleSubjects, area: f64) -> f64 {
+    if visible.main_subject <= 0.0 { return 0.0 }
+    area.sqrt() * (area / visible.main_subject)
+}

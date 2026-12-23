@@ -1,0 +1,146 @@
+namespace stillroom
+
+pub fn enqueue(db: Db) needs { Sqlite, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let now = now_seconds()
+    let payload = json_object([
+        ("version", "1"), ("id", quote(jobs_uuid()?)), ("job", quote("library.analyze")),
+        ("data", "null"), ("dispatched_at", std.json.encode(now)),
+    ])
+    // Coalesce pending analysis; a reserved pass might already have missed the change.
+    let _ = db.exec("INSERT INTO jobs(queue,payload,available_at,created_at)
+        SELECT 'analysis',?1,t,t FROM (SELECT strftime('%Y-%m-%dT%H:%M:%S',?2,'unixepoch') || '+00:00' AS t)
+        WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE queue='analysis' AND reserved_at IS NULL)", [.Text(payload), .Int(now)])?
+}
+
+pub fn work(db: Db, once: bool) needs { Sqlite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { Problem } {
+    provide { std.sys.Signals.Live } {
+        let stop = std.sys.Signals.open([.Int, .Term]) catch { e => fail problem(std.text.show(e)) }
+        defer { let _ = try std.sys.Signals.close(move stop) }
+        while true {
+            // Honor shutdown between attempts so a running pass can finish and acknowledge.
+            let stopping = std.sys.Signals.try_recv(stop) catch { e => fail problem(std.text.show(e)) }
+            if stopping.is_some() { return }
+            let .Some(job) = jobs_claim(db, now_seconds())? else {
+                if once { return }
+                let signaled = std.sys.Signals.wait(stop, .Some(3_000_000_000)) catch { e => fail problem(std.text.show(e)) }
+                if signaled.is_some() { return }
+                continue
+            }
+            jobs_process(db, job)?
+            if once { return }
+        }
+    }
+}
+
+priv struct AnalysisJob {
+    id: i64,
+    payload: str,
+    attempts: i64,
+}
+
+priv fn jobs_claim(db: Db, now: i64) -> Option<AnalysisJob> needs { Sqlite } fails { Problem } {
+    // Laravel's SQLite driver uses ISO timestamps with +00:00 and a 60-second lease.
+    let claimed = db.query("UPDATE jobs
+        SET attempts=attempts+1, reserved_at=strftime('%Y-%m-%dT%H:%M:%S',?1,'unixepoch') || '+00:00'
+        WHERE id=(SELECT id FROM jobs WHERE queue='analysis' AND (
+            (reserved_at IS NULL AND available_at<=strftime('%Y-%m-%dT%H:%M:%S',?1,'unixepoch') || '+00:00')
+            OR reserved_at<=strftime('%Y-%m-%dT%H:%M:%S',?1-60,'unixepoch') || '+00:00'
+        ) ORDER BY id LIMIT 1)
+        RETURNING id,payload,attempts", [.Int(now)])?
+    if claimed.is_empty() { return .None }
+    let row = claimed[0]
+    .Some(AnalysisJob { id: row.int(0)?, payload: row.text(1)?, attempts: row.int(2)? })
+}
+
+priv fn jobs_process(db: Db, job: AnalysisJob) needs { Sqlite, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { Problem } {
+    let payload = std.json.Value.parse(job.payload) catch { std.json.Bad { .. } => std.json.Value.Null }
+    let uuid_field = field(payload, "id").as_str() ?? ""
+    let recognized = field(payload, "version").as_i64() == .Some(1) &&
+        (field(payload, "job").as_str() ?? "") == "library.analyze" && jobs_is_uuid(uuid_field)
+    if !recognized || job.attempts > 3 {
+        let message = if recognized { "library.analyze exceeded its three attempts" } else { "unrecognized analysis job payload" }
+        let key = if jobs_is_uuid(uuid_field) { uuid_field.clone() } else { jobs_uuid()? }
+        jobs_fail(db, job, key, message, now_seconds())?
+        std.sys.Stdio.eprintln(message)
+        return
+    }
+    if jobs_run_python(db, job)? is .Some(message) {
+        if job.attempts >= 3 {
+            jobs_fail(db, job, uuid_field, message, now_seconds())?
+        } else {
+            jobs_retry(db, job, now_seconds())?
+        }
+        std.sys.Stdio.eprintln(message)
+    } else {
+        jobs_acknowledge(db, job)?
+    }
+}
+
+priv fn jobs_run_python(db: Db, job: AnalysisJob) -> Option<str> needs { Sqlite, std.sys.Clock, std.sys.Process } fails { Problem } {
+    let cmd = std.sys.command("python3")
+    cmd.args.push("-m")
+    cmd.args.push("worker.index")
+    std.sys.timeout(mut cmd, 43_200_000_000_000)
+    let options = std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: true, reset_sigpipe: true,
+    }
+    let child = std.sys.spawn_io(cmd, options) catch {
+        e => return .Some("could not start photo indexer: ${std.text.show(e)}"),
+    }
+    defer std.sys.IoChild.abort(move child)
+    while true {
+        let finished = child.wait_within(15_000_000_000) catch {
+            e => return .Some("photo indexer wait failed: ${std.text.show(e)}"),
+        }
+        if finished is .Some(status) {
+            if status is .Code { code: 0 } { return .None }
+            return .Some("photo indexer exited with ${std.text.show(status)}")
+        }
+        // Refresh the lease only for this attempt; a stale worker must not settle its replacement.
+        let changed = db.exec("UPDATE jobs SET reserved_at=strftime('%Y-%m-%dT%H:%M:%S',?,'unixepoch') || '+00:00'
+            WHERE id=? AND attempts=? AND reserved_at IS NOT NULL", [.Int(now_seconds()), .Int(job.id), .Int(job.attempts)])?
+        if changed != 1 { fail problem("analysis job reservation lost") }
+    }
+    .None
+}
+
+priv fn jobs_acknowledge(db: Db, job: AnalysisJob) needs { Sqlite } fails { Problem } {
+    let changed = db.exec("DELETE FROM jobs WHERE id=? AND attempts=? AND reserved_at IS NOT NULL", [.Int(job.id), .Int(job.attempts)])?
+    if changed != 1 { fail problem("analysis job reservation lost") }
+}
+
+priv fn jobs_retry(db: Db, job: AnalysisJob, now: i64) needs { Sqlite } fails { Problem } {
+    let delay: i64 = if job.attempts == 1 { 30 } else { 300 }
+    let changed = db.exec("UPDATE jobs SET reserved_at=NULL,
+        available_at=strftime('%Y-%m-%dT%H:%M:%S',?,'unixepoch') || '+00:00'
+        WHERE id=? AND attempts=? AND reserved_at IS NOT NULL", [.Int(now + delay), .Int(job.id), .Int(job.attempts)])?
+    if changed != 1 { fail problem("analysis job reservation lost") }
+}
+
+priv fn jobs_fail(db: Db, job: AnalysisJob, key: str, message: str, now: i64) needs { Sqlite } fails { Problem } {
+    db.script("BEGIN IMMEDIATE")?
+    errdefer { let _ = try db.script("ROLLBACK") }
+    jobs_acknowledge(db, job)?
+    let _ = db.exec("INSERT OR REPLACE INTO failed_jobs(job_id,connection,queue,payload,error,failed_at)
+        VALUES (?,'database','analysis',?,?,strftime('%Y-%m-%dT%H:%M:%S',?,'unixepoch') || '+00:00')",
+        [.Text(key.clone()), .Text(job.payload.clone()), .Text(message.clone()), .Int(now)])?
+    db.script("COMMIT")?
+}
+
+priv fn jobs_uuid() -> str needs { std.sys.Random } fails { Problem } {
+    let id = uuid()?
+    "${id[0..8]}-${id[8..12]}-${id[12..16]}-${id[16..20]}-${id[20..32]}"
+}
+
+priv fn jobs_is_uuid(value: str) -> bool {
+    if value.len() != 36 { return false }
+    for i in 0..value.len() {
+        let byte = value.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if byte != 45 { return false }
+        } else if !(byte >= 48 && byte <= 57 || byte >= 65 && byte <= 70 || byte >= 97 && byte <= 102) {
+            return false
+        }
+    }
+    true
+}

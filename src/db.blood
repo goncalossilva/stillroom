@@ -1,0 +1,242 @@
+namespace stillroom
+
+/// A connection belongs to one request. Closing it also rolls back an unfinished transaction.
+pub linear struct Db { priv handle: std.ffi.MutPtr<u8> }
+
+pub enum Cell { Null, Int(i64), Real(f64), Text(str), Blob(Vec<u8>) }
+pub struct Row { pub cells: Vec<Cell> }
+
+pub fn db_text(value: Option<str>) -> Cell {
+    match value { .Some(s) => .Text(s.clone()), .None => .Null }
+}
+
+pub fn db_int(value: Option<i64>) -> Cell {
+    match value { .Some(n) => .Int(n), .None => .Null }
+}
+
+pub fn db_bool(value: bool) -> Cell { .Int(if value { 1 } else { 0 }) }
+
+pub fn Db.open(path: str) -> Db needs { Sqlite } fails { Problem } {
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => fail problem("Invalid database path") }
+        let out: Option<std.ffi.MutPtr<u8>> = .None
+        let code = Sqlite.open(name, mut out)
+        let .Some(handle) = out else { fail problem("Cannot open database") }
+        let db = Db { handle }
+        errdefer Db.close(move db)
+        db.check(code)?
+        db.check(Sqlite.busy_timeout(handle, 10000))?
+        db.script("PRAGMA foreign_keys=ON")?
+        move db
+    }
+}
+
+pub fn Db.close(move db: Db) needs { Sqlite } {
+    let Db { handle } = move db
+    let _ = Sqlite.close(handle)
+}
+
+pub fn Db.script(db: Db, sql: str) needs { Sqlite } fails { Problem } {
+    provide { std.mem.Arena } {
+        let source = sql_source(sql)?
+        db.check(Sqlite.exec(db.handle, source, .None, .None, .None))?
+    }
+}
+
+pub fn Db.exec(db: Db, sql: str, params: [Cell]) -> i64 needs { Sqlite } fails { Problem } {
+    let stmt = db.prepare(sql, params)?
+    defer sql_finalize(stmt)
+    if db.step(stmt)? { fail problem("Statement unexpectedly returned rows") }
+    Sqlite.changes(db.handle)
+}
+
+pub fn Db.one(db: Db, sql: str, params: [Cell]) -> Row needs { Sqlite } fails { Problem } {
+    let stmt = db.prepare(sql, params)?
+    defer sql_finalize(stmt)
+    if !db.step(stmt)? { fail problem("Query returned no rows") }
+    sql_row(stmt)?
+}
+
+pub fn Db.query(db: Db, sql: str, params: [Cell]) -> Vec<Row> needs { Sqlite } fails { Problem } {
+    let stmt = db.prepare(sql, params)?
+    defer sql_finalize(stmt)
+    let rows: Vec<Row> = []
+    while db.step(stmt)? { rows.push(sql_row(stmt)?) }
+    move rows
+}
+
+pub fn Row.is_null(row: Row, i: u64) -> bool {
+    i < row.cells.len() && row.cells[i] is .Null
+}
+
+pub fn Row.text(row: Row, i: u64) -> str fails { Problem } {
+    let .Text(value) = row.cell(i)? else { fail problem("Expected text in column $i") }
+    value.clone()
+}
+
+pub fn Row.int(row: Row, i: u64) -> i64 fails { Problem } {
+    let .Int(value) = row.cell(i)? else { fail problem("Expected integer in column $i") }
+    value
+}
+
+pub fn Row.real(row: Row, i: u64) -> f64 fails { Problem } {
+    match row.cell(i)? {
+        .Real(value) => value,
+        .Int(value) => value.to_f64(),
+        _ => fail problem("Expected number in column $i"),
+    }
+}
+
+pub fn Row.flag(row: Row, i: u64) -> bool fails { Problem } { row.int(i)? != 0 }
+
+pub fn Row.blob(row: Row, i: u64) -> Vec<u8> fails { Problem } {
+    let .Blob(value) = row.cell(i)? else { fail problem("Expected blob in column $i") }
+    value.clone()
+}
+
+pub fn Row.opt_text(row: Row, i: u64) -> Option<str> fails { Problem } {
+    if row.is_null(i) { return .None }
+    .Some(row.text(i)?)
+}
+
+pub fn Row.opt_int(row: Row, i: u64) -> Option<i64> fails { Problem } {
+    if row.is_null(i) { return .None }
+    .Some(row.int(i)?)
+}
+
+pub fn Row.json(row: Row, i: u64) -> str fails { Problem } {
+    match row.cell(i)? {
+        .Null => "null",
+        .Text(s) => std.json.encode(s),
+        .Int(n) => std.json.encode(n),
+        .Real(n) => std.json.encode(n),
+        .Blob(_) => fail problem("Cannot encode blob in column $i as JSON"),
+    }
+}
+
+priv fn Row.cell(row: Row, i: u64) -> view Cell from { row } fails { Problem } {
+    if i >= row.cells.len() { fail problem("Missing column $i") }
+    row.cells[i]
+}
+
+priv fn Db.check(db: Db, code: i32) needs { Sqlite } fails { Problem } {
+    if code != 0 { fail problem(Sqlite.errmsg(db.handle) ?? "SQLite error $code") }
+}
+
+priv fn sql_source(sql: str) -> std.ffi.CStr needs { std.mem.Arena } fails { Problem } {
+    std.ffi.CStr.from_str(sql) catch { std.Malformed { .. } => fail problem("NUL in SQL statement") }
+}
+
+priv fn Db.prepare(db: Db, sql: str, params: [Cell]) -> std.ffi.MutPtr<u8> needs { Sqlite } fails { Problem } {
+    provide { std.mem.Arena } {
+        let source = sql_source(sql)?
+        let out: Option<std.ffi.MutPtr<u8>> = .None
+        let tail: Option<std.ffi.Ptr<u8>> = .None
+        db.check(Sqlite.prepare(db.handle, source, -1, mut out, mut tail))?
+        let .Some(stmt) = out else { fail problem("Empty SQL statement") }
+        errdefer sql_finalize(stmt)
+        if tail is .Some(end) && !sql[end.raw() - source.as_ptr()..sql.len()].trim().is_empty() {
+            fail problem("Expected one SQL statement")
+        }
+        let count = Sqlite.bind_count(stmt).to_u64()
+        if params.len() != count { fail problem("Expected $count SQL parameters, got ${params.len()}") }
+        for i in 0..count { db.check(sql_bind(stmt, (i + 1).to_i32(), params[i]))? }
+        stmt
+    }
+}
+
+priv fn sql_finalize(stmt: std.ffi.MutPtr<u8>) needs { Sqlite } {
+    let _ = Sqlite.finalize(stmt)
+}
+
+priv fn sql_bind(stmt: std.ffi.MutPtr<u8>, i: i32, cell: Cell) -> i32 needs { Sqlite } {
+    // SQLITE_TRANSIENT is the pointer-sized sentinel -1 on Blood's 64-bit targets.
+    // SQLite copies borrowed bytes before the call returns.
+    let transient: i64 = -1
+    match cell {
+        .Null => Sqlite.bind_null(stmt, i),
+        .Int(n) => Sqlite.bind_int(stmt, i, n),
+        .Real(n) => Sqlite.bind_real(stmt, i, n),
+        // A null pointer binds SQL NULL even with zero length. Keep empty values distinct.
+        .Text(s) => if s.is_empty() {
+            Sqlite.bind_text(stmt, i, " ", 0, transient, 1)
+        } else {
+            Sqlite.bind_text(stmt, i, s, s.len(), transient, 1)
+        },
+        .Blob(b) => if b.is_empty() {
+            Sqlite.bind_zero_blob(stmt, i, 0)
+        } else {
+            Sqlite.bind_blob(stmt, i, b, transient)
+        },
+    }
+}
+
+priv fn Db.step(db: Db, stmt: std.ffi.MutPtr<u8>) -> bool needs { Sqlite } fails { Problem } {
+    match Sqlite.step(stmt) {
+        100 => true,  // SQLITE_ROW
+        101 => false, // SQLITE_DONE
+        code => fail problem(Sqlite.errmsg(db.handle) ?? "SQLite error $code"),
+    }
+}
+
+priv fn sql_row(stmt: std.ffi.MutPtr<u8>) -> Row needs { Sqlite } fails { Problem } {
+    let count = Sqlite.column_count(stmt).to_u64()
+    let cells = Vec.with_capacity<Cell>(count)
+    for i in 0..count { cells.push(sql_column(stmt, i.to_i32())?) }
+    Row { cells: move cells }
+}
+
+priv fn sql_column(stmt: std.ffi.MutPtr<u8>, i: i32) -> Cell needs { Sqlite } fails { Problem } {
+    match Sqlite.column_type(stmt, i) {
+        1 => .Int(Sqlite.column_int(stmt, i)),
+        2 => .Real(Sqlite.column_real(stmt, i)),
+        3 => {
+            let text = Sqlite.column_text(stmt, i)
+            if text.is_none() { fail problem("Failed to read text in column $i") }
+            let bytes = sql_bytes(stmt, i, text)?
+            let s = std.text.from_utf8(bytes) catch { std.Malformed { .. } => fail problem("Invalid UTF-8 in column $i") }
+            .Text(move s)
+        },
+        4 => .Blob(sql_bytes(stmt, i, Sqlite.column_blob(stmt, i))?),
+        5 => .Null,
+        _ => fail problem("Unknown SQLite column type"),
+    }
+}
+
+/// The pointer is valid for exactly column_bytes bytes until the next step or finalize.
+priv fn sql_bytes(stmt: std.ffi.MutPtr<u8>, i: i32, ptr: Option<std.ffi.Ptr<u8>>) -> Vec<u8> needs { Sqlite } fails { Problem } {
+    let len = Sqlite.column_bytes(stmt, i).to_u64()
+    if len == 0 { return [] }
+    let .Some(data) = ptr else { fail problem("Failed to read column $i") }
+    let bytes = Vec.zeroed_u8(len)
+    let _ = Sqlite.copy(mut bytes.items.slice_mut(0, len), data, len)
+    move bytes
+}
+
+/// Requests can run concurrently with independent connections. No native handles escape Db.
+priv shareable extern service Sqlite {
+    priv fn copy(@ptr mut dst: [u8], src: std.ffi.Ptr<u8>, size: u64) -> std.ffi.MutPtr<u8> = "memcpy"
+    fn open(path: std.ffi.CStr, mut out: Option<std.ffi.MutPtr<u8>>) -> i32 = "sqlite3_open"
+    fn close(db: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_close_v2"
+    fn busy_timeout(db: std.ffi.MutPtr<u8>, ms: i32) -> i32 = "sqlite3_busy_timeout"
+    fn errmsg(db: std.ffi.MutPtr<u8>) -> Option<str> = "sqlite3_errmsg"
+    fn changes(db: std.ffi.MutPtr<u8>) -> i64 = "sqlite3_changes64"
+    fn exec(db: std.ffi.MutPtr<u8>, sql: std.ffi.CStr, callback: Option<std.ffi.Ptr<u8>>, ctx: Option<std.ffi.Ptr<u8>>, error: Option<std.ffi.Ptr<u8>>) -> i32 = "sqlite3_exec"
+    fn prepare(db: std.ffi.MutPtr<u8>, sql: std.ffi.CStr, size: i32, mut stmt: Option<std.ffi.MutPtr<u8>>, mut tail: Option<std.ffi.Ptr<u8>>) -> i32 = "sqlite3_prepare_v2"
+    fn finalize(stmt: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_finalize"
+    fn step(stmt: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_step"
+    fn bind_count(stmt: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_bind_parameter_count"
+    fn bind_null(stmt: std.ffi.MutPtr<u8>, i: i32) -> i32 = "sqlite3_bind_null"
+    fn bind_int(stmt: std.ffi.MutPtr<u8>, i: i32, n: i64) -> i32 = "sqlite3_bind_int64"
+    fn bind_real(stmt: std.ffi.MutPtr<u8>, i: i32, n: f64) -> i32 = "sqlite3_bind_double"
+    fn bind_text(stmt: std.ffi.MutPtr<u8>, i: i32, @ptr s: [u8], len: u64, destroy: i64, encoding: u8) -> i32 = "sqlite3_bind_text64"
+    fn bind_blob(stmt: std.ffi.MutPtr<u8>, i: i32, bytes: [u8], destroy: i64) -> i32 = "sqlite3_bind_blob64"
+    fn bind_zero_blob(stmt: std.ffi.MutPtr<u8>, i: i32, len: i32) -> i32 = "sqlite3_bind_zeroblob"
+    fn column_count(stmt: std.ffi.MutPtr<u8>) -> i32 = "sqlite3_column_count"
+    fn column_type(stmt: std.ffi.MutPtr<u8>, i: i32) -> i32 = "sqlite3_column_type"
+    fn column_int(stmt: std.ffi.MutPtr<u8>, i: i32) -> i64 = "sqlite3_column_int64"
+    fn column_real(stmt: std.ffi.MutPtr<u8>, i: i32) -> f64 = "sqlite3_column_double"
+    fn column_text(stmt: std.ffi.MutPtr<u8>, i: i32) -> Option<std.ffi.Ptr<u8>> = "sqlite3_column_text"
+    fn column_blob(stmt: std.ffi.MutPtr<u8>, i: i32) -> Option<std.ffi.Ptr<u8>> = "sqlite3_column_blob"
+    fn column_bytes(stmt: std.ffi.MutPtr<u8>, i: i32) -> i32 = "sqlite3_column_bytes"
+}

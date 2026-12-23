@@ -1,0 +1,251 @@
+/// DNS-SD resolves an HTTP instance (PTR) to a host and port (SRV), then an IPv4
+/// address (A). None of these records establish identity: always verify /deviceInfo.
+namespace stillroom
+
+priv const MDNS_HTTP: str = "\x05_http\x04_tcp\x05local\x00"
+priv const MDNS_PORT: u16 = 5353
+priv const MDNS_MAX_CANDIDATES: u64 = 25
+priv const MDNS_CACHE_LIMIT: u64 = 256
+
+priv fn discover() -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks, std.os.Libc } fails { Problem } {
+    let addresses = mdns_browse() catch { _ => fail problem("mDNS unavailable: could not browse for awake frames") }
+    // A small task pool must not turn a two-second probe window into 25 sequential waits.
+    let deadline = std.sys.Clock.now() + DEVICE_TIMEOUT_MS * 1_000_000
+    let probes: Vec<Option<(Panel, str)>> = std.tasks.for_n_bounded(addresses.len(), MDNS_MAX_CANDIDATES) { i =>
+        let now = std.sys.Clock.now()
+        if now >= deadline { .None } else {
+            let host = std.sys.Ipv4Addr.from_bits(addresses[i]).text()
+            (try verify_at(host, (deadline - now + 999_999) / 1_000_000)).ok()
+        }
+    }
+    device_candidates(probes)
+}
+
+/// The lowest address for each serial wins. Sort by serial, not response time or display name.
+priv fn device_candidates(probes: [Option<(Panel, str)>]) -> str {
+    let by_serial: Map<str, str> = Map.new()
+    for result in probes {
+        let .Some((panel, name)) = result else { continue }
+        if !by_serial.contains(panel.id) {
+            by_serial.insert(panel.id.clone(), json_object([("host", quote(panel.host)), ("name", quote(name))]))
+        }
+    }
+    let ids = by_serial.keys_view().to_vec()
+    ids.sort()
+    let rows: Vec<str> = []
+    for id in ids {
+        if by_serial.lookup(id) is .Some(row) { rows.push(row) }
+    }
+    json_object([("candidates", json_array(rows))])
+}
+
+priv fn mdns_browse() -> Vec<u32> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc }
+    fails { std.sys.IoError, std.os.Errno } {
+    let fd = std.sys.Net.socket(.V4, .Datagram)?
+    defer std.sys.Net.close_quiet(move fd)
+    // Share 5353 with the OS responder. A legacy query from an ephemeral port would
+    // miss multicast announcements and many devices' additional records.
+    std.os.set_option(fd, std.os.SOL_SOCKET, std.os.SO_REUSEADDR, 1)?
+    std.os.set_option(fd, std.os.SOL_SOCKET, std.os.SO_REUSEPORT, 1)?
+    std.sys.Net.bind(fd, std.sys.SocketAddr.unspecified(MDNS_PORT))?
+    std.sys.Net.set_nonblocking(fd, true)?
+    let group = std.sys.Ipv4Addr.from_bits(0xe00000fb)
+    let interfaces: Vec<std.sys.Ipv4Addr> = []
+    for ip in std.sys.Net.local_addrs()? {
+        if !device_private(ip) { continue }
+        std.sys.Net.join_multicast_v4(fd, group, ip) catch { std.sys.IoError { .. } => continue }
+        interfaces.push(ip)
+    }
+    if interfaces.is_empty() { return [] }
+    let poller = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut poller) ?? () }
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    let cache = mdns_cache()
+    let packet = std.bytes.Bytes.new()
+    let start = std.sys.Clock.now()
+    let end = start + 5_000_000_000
+    let next = start
+    let interval: u64 = 1_000_000_000
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= end || cache.addresses.len() >= MDNS_MAX_CANDIDATES { break }
+        if now >= next {
+            cache.asked.clear()
+            cache.ask(fd, interfaces, MDNS_HTTP, 12)?
+            next = std.num.min(end, now + interval)
+            interval *= 2
+        }
+        cache.resolve(fd, interfaces)?
+        let before_wait = std.sys.Clock.now()
+        if before_wait >= next { continue }
+        let ready = std.sys.Poll.wait(mut poller, mut events, .Some(next - before_wait))?
+        if ready == 0 { continue }
+        packet.clear()
+        let received = std.sys.Net.recv_from(fd, mut packet, 9001) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => continue,
+            e => fail e,
+        }
+        if received.addr.port() != MDNS_PORT || packet.len() > 9000 { continue }
+        let .V4(source) = received.addr.ip() else { continue }
+        if !device_private(source) { continue }
+        mdns_accept(mut cache, packet)
+    }
+    let addresses = cache.addresses.items()
+    addresses.sort()
+    addresses
+}
+
+/// Keep partial answers across packets. Bound both retained state and the number of
+/// follow-up questions an unsolicited reply can trigger during each browse round.
+priv struct MdnsCache {
+    instances: Set<Vec<u8>>,
+    targets: Map<Vec<u8>, Vec<u8>>,
+    hosts: Map<Vec<u8>, Vec<u32>>,
+    addresses: Set<u32>,
+    asked: Set<(u16, Vec<u8>)>,
+}
+
+priv fn mdns_cache() -> MdnsCache {
+    MdnsCache { instances: Set.new(), targets: Map.new(), hosts: Map.new(), addresses: Set.new(), asked: Set.new() }
+}
+
+priv fn MdnsCache.ask(mut cache: MdnsCache, fd: std.os.Fd, interfaces: [std.sys.Ipv4Addr], name: [u8], kind: u16)
+    needs { std.sys.Net, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+    if cache.asked.len() >= MDNS_CACHE_LIMIT || !cache.asked.insert((kind, name.to_vec())) { return }
+    let packet = std.bytes.Bytes.new()
+    packet.push_u32_be(0)
+    packet.push_u16_be(1)
+    packet.push_u32_be(0)
+    packet.push_u16_be(0)
+    packet.push_bytes(name)
+    packet.push_u16_be(kind)
+    packet.push_u16_be(1)
+    let group = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0xe00000fb), MDNS_PORT)
+    // IPPROTO_IP / IP_MULTICAST_IF takes an in_addr in network byte order.
+    let option: i32 = if std.os.target() is .MacOs { 9 } else { 32 }
+    for ip in interfaces {
+        std.os.set_option(fd, 0, option, std.os.htonl(ip.bits()).cast_signed())?
+        let _ = std.sys.Net.send_to(fd, group, packet)?
+    }
+}
+
+priv fn MdnsCache.resolve(mut cache: MdnsCache, fd: std.os.Fd, interfaces: [std.sys.Ipv4Addr])
+    needs { std.sys.Net, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+    for instance in cache.instances.items() {
+        let .Some(target) = cache.targets.lookup(instance) else {
+            cache.ask(fd, interfaces, instance, 33)?
+            continue
+        }
+        if !target.is_empty() && !cache.hosts.contains(target) { cache.ask(fd, interfaces, target, 1)? }
+    }
+}
+
+priv enum MdnsRecord {
+    Instance(Vec<u8>),
+    Service(Vec<u8>, Vec<u8>),
+    Host(Vec<u8>, u32),
+}
+
+priv fn mdns_accept(mut cache: MdnsCache, packet: [u8]) {
+    let .Some(records) = mdns_records(packet) else { return }
+    for record in records {
+        match record.clone() {
+            .Instance(name) => if cache.instances.len() < MDNS_CACHE_LIMIT { let _ = cache.instances.insert(name) },
+            .Service(name, target) => if cache.targets.len() < MDNS_CACHE_LIMIT { cache.targets.insert(name, target) },
+            .Host(name, bits) => if cache.hosts.len() < MDNS_CACHE_LIMIT {
+                let ips: Vec<u32> = cache.hosts.remove(name) ?? []
+                if ips.len() < MDNS_MAX_CANDIDATES && !ips.contains(bits) { ips.push(bits) }
+                cache.hosts.insert(name, ips)
+            },
+        }
+    }
+    for instance in cache.instances.items_view() {
+        let .Some(target) = cache.targets.get_view(instance) else { continue }
+        let .Some(ips) = cache.hosts.get_view(target) else { continue }
+        for ip in ips.view_of() {
+            if cache.addresses.len() >= MDNS_MAX_CANDIDATES { return }
+            let _ = cache.addresses.insert(ip)
+        }
+    }
+}
+
+/// Validate the entire packet before merging any answer, including additional records.
+priv fn mdns_records(packet: [u8]) -> Option<Vec<MdnsRecord>> {
+    let r = std.bytes.Reader.new(packet)
+    let .Some(_) = r.skip(2) else { return .None }
+    let .Some(flags) = r.u16_be() else { return .None }
+    if (flags & 0xf80f) != 0x8000 { return .None }
+    let .Some(questions) = r.u16_be() else { return .None }
+    let count: u64 = 0
+    for _ in 0..3 {
+        let .Some(n) = r.u16_be() else { return .None }
+        count += n.to_u64()
+    }
+    for _ in 0..questions.to_u64() {
+        if mdns_name(mut r).is_none() || r.skip(4).is_none() { return .None }
+    }
+    let records: Vec<MdnsRecord> = []
+    for _ in 0..count {
+        let .Some(owner) = mdns_name(mut r) else { return .None }
+        let .Some(kind) = r.u16_be() else { return .None }
+        let .Some(class) = r.u16_be() else { return .None }
+        let .Some(ttl) = r.u32_be() else { return .None }
+        let .Some(size) = r.u16_be() else { return .None }
+        let end = r.pos() + size.to_u64()
+        if end > packet.len() { return .None }
+        if (class & 0x7fff) != 1 || ttl == 0 {
+            let _ = r.seek(end)
+            continue
+        }
+        if kind == 12 && std.bytes.eq(owner, MDNS_HTTP) {
+            let .Some(instance) = mdns_name(mut r) else { return .None }
+            if std.bytes.ends_with(instance, MDNS_HTTP) && instance.len() == 1 + instance[0].to_u64() + MDNS_HTTP.len() {
+                records.push(.Instance(instance))
+            }
+        } else if kind == 33 && std.bytes.ends_with(owner, MDNS_HTTP) {
+            if r.skip(4).is_none() { return .None }
+            let .Some(port) = r.u16_be() else { return .None }
+            let .Some(target) = mdns_name(mut r) else { return .None }
+            records.push(.Service(owner, if port == 80 && target.len() > 1 { target } else { [] }))
+        } else if kind == 1 && size == 4 {
+            let .Some(ip) = r.u32_be() else { return .None }
+            if device_private(std.sys.Ipv4Addr.from_bits(ip)) { records.push(.Host(owner, ip)) }
+        } else {
+            let _ = r.seek(end)
+        }
+        if r.pos() != end { return .None }
+    }
+    if r.is_empty() { .Some(records) } else { .None }
+}
+
+/// Preserve label boundaries (instance labels may contain dots). Only follow backwards
+/// compression references; the shrinking ceiling also rejects pointers into the current name.
+priv fn mdns_name(mut r: std.bytes.Reader) -> Option<Vec<u8>> {
+    let name: Vec<u8> = []
+    let ceiling = r.pos()
+    let resume: u64 = 0
+    let jumps: u64 = 0
+    loop {
+        let .Some(size) = r.u8() else { return .None }
+        if size == 0 {
+            name.push(0)
+            if resume != 0 { let _ = r.seek(resume) }
+            return .Some(name)
+        }
+        if size >= 192 {
+            let .Some(low) = r.u8() else { return .None }
+            let offset = (size.to_u64() - 192) * 256 + low.to_u64()
+            if offset < 12 || offset >= ceiling || jumps >= 32 { return .None }
+            if resume == 0 { resume = r.pos() }
+            jumps += 1
+            ceiling = offset
+            let _ = r.seek(offset)
+        } else {
+            if size > 63 || name.len() + 1 + size.to_u64() >= 255 { return .None }
+            let .Some(label) = r.take(size.to_u64()) else { return .None }
+            name.push(size)
+            for b in label { name.push(std.text.ascii_lower(b)) }
+        }
+    }
+}

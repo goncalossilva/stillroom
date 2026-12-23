@@ -1,0 +1,148 @@
+namespace stillroom
+
+priv const RULE_CHANGED: str = "This special date changed. Reopen it to review the latest version."
+priv const RULE_COLUMNS: str = """
+    SELECT id, title, kind, start, end, frame_ids, names, themes,
+           cadence, times, cadence_unit FROM rules
+    """
+// Preserve the effective order of existing rules, including ties, without exposing priority.
+priv const RULE_ORDER: str = "ORDER BY priority DESC, id"
+
+priv fn catalog_rules(db: Db) -> str needs { Sqlite } fails { Problem } {
+    let rules: Vec<str> = []
+    for row in db.query("$RULE_COLUMNS $RULE_ORDER", [])? {
+        rules.push(json_object(rule_fields(row)?))
+    }
+    json_array(rules)
+}
+
+priv fn rule_fields(row: Row) -> Vec<(str, str)> fails { Problem } {
+    [
+        ("id", row.json(0)?), ("title", row.json(1)?), ("kind", row.json(2)?),
+        ("start", row.json(3)?), ("end", row.json(4)?), ("frame_ids", catalog_json(row, 5)?),
+        ("names", catalog_json(row, 6)?), ("themes", catalog_json(row, 7)?),
+        ("cadence", row.json(8)?), ("cadence_unit", row.json(10)?), ("times", catalog_json(row, 9)?),
+    ]
+}
+
+priv fn catalog_json(row: Row, index: u64) -> str fails { Problem } {
+    let .Some(raw) = row.opt_text(index)? else { return "null" }
+    let parsed = std.json.Value.parse(raw) catch {
+        std.json.Bad { .. } => fail problem("Catalog database: Invalid JSON in column $index"),
+    }
+    parsed.encode()
+}
+
+priv fn check_rule(db: Db, id: i64, previous: std.json.Value) needs { Sqlite } fails { Problem } {
+    // Subject and theme renames can rewrite filters while the editor is open. Compare
+    // every field (including explicit nulls), independently of JSON object key order.
+    let rows = db.query("$RULE_COLUMNS WHERE id=?", [.Int(id)])?
+    if rows.is_empty() || !previous.is_object() { fail problem(RULE_CHANGED) }
+    let fields = rule_fields(rows[0])?
+    if previous.len() != fields.len() { fail problem(RULE_CHANGED) }
+    for (key, value) in fields {
+        let .Some(old) = previous.get_view(key) else { fail problem(RULE_CHANGED) }
+        if old.encode() != value { fail problem(RULE_CHANGED) }
+    }
+}
+
+priv fn save_rule(db: Db, input: std.json.Value) needs { Sqlite } fails { Problem } {
+    let id = optional_integer(input, "id", 1, std.i64.MAX)?
+    if id is .Some(key) { check_rule(db, key, field(input, "previous"))? }
+    let title = text(input, "title", NAME_LIMIT)?
+    let kind = text(input, "kind", 32)?
+    let (start, end) = rule_dates(kind, optional_text(input, "start", 10)?, optional_text(input, "end", 10)?)?
+    let frame_ids = string_list(input, "frame_ids", ID_LIMIT)?
+    let names = string_list(input, "names", NAME_LIMIT)?
+    let themes = string_list(input, "themes", NAME_LIMIT)?
+    let schedule = catalog_schedule(input)?
+    for frame in frame_ids {
+        if !db.one("SELECT EXISTS(SELECT 1 FROM frames WHERE id = ?1)", [.Text(frame.clone())])?.flag(0)? {
+            fail problem("Frame '$frame' was not found")
+        }
+    }
+    let sql = if id.is_some() {
+        """
+        UPDATE rules SET title = ?2, kind = ?3, start = ?4, end = ?5, frame_ids = ?6,
+            names = ?7, themes = ?8, cadence = ?9, times = ?10, cadence_unit = ?11 WHERE id = ?1
+        """
+    } else {
+        """
+        INSERT INTO rules (id, title, kind, start, end, frame_ids, names, themes, cadence, times, cadence_unit, priority)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
+                (SELECT coalesce(min(priority) - 1, 0) FROM rules))
+        """
+    }
+    require_change(db.exec(sql, [
+        db_int(id), .Text(title), .Text(kind), db_text(start), db_text(end),
+        .Text(std.json.encode(frame_ids)), .Text(std.json.encode(names)), .Text(std.json.encode(themes)),
+        db_int(schedule.cadence), db_text(schedule.times), .Text(schedule.unit),
+    ])?, "Rule")?
+}
+
+priv fn order_rules(db: Db, input: std.json.Value) needs { Sqlite } fails { Problem } {
+    let current: Vec<i64> = []
+    for row in db.query("SELECT id FROM rules $RULE_ORDER", [])? { current.push(row.int(0)?) }
+    if field(input, "previous").encode() != std.json.encode(current) { fail problem(RULE_CHANGED) }
+    let order = field(input, "ids").encode()
+    let ids = std.json.decode<Vec<i64>>(order) catch {
+        std.json.Bad { .. } => fail problem("Expected a list of special date IDs"),
+    }
+    ids.sort_unstable()
+    current.sort_unstable()
+    if ids != current { fail problem("Include each special date exactly once") }
+    let _ = db.exec("""
+        UPDATE rules SET priority = -ordered.key FROM json_each(?1) AS ordered
+        WHERE rules.id = ordered.value
+        """, [.Text(order)])?
+}
+
+priv fn delete_rule(db: Db, input: std.json.Value) needs { Sqlite } fails { Problem } {
+    let id = integer(input, "id", 1, std.i64.MAX)?
+    check_rule(db, id, field(input, "previous"))?
+    require_change(db.exec("DELETE FROM rules WHERE id = ?1", [.Int(id)])?, "Rule")?
+}
+
+priv fn save_settings(db: Db, input: std.json.Value) needs { Sqlite, std.sys.Clock, std.sys.Fs } fails { Problem } {
+    let timezone = text(input, "timezone", NAME_LIMIT)?
+    let today = local_day(timezone, now_seconds())?
+    let schedule = catalog_schedule(input)?
+    let .Some(cadence) = schedule.cadence else { fail problem("Enter a refresh interval") }
+    let .Some(times) = schedule.times else { fail problem("Enter at least one refresh time") }
+    // Intervals such as five hours need a stable phase across midnight and restarts.
+    require_change(db.exec("""
+        UPDATE config SET timezone=?1, cadence=?2, times=?3, cadence_unit=?4,
+            hourly_anchor=CASE WHEN ?4='days' THEN NULL
+                WHEN cadence_unit=?4 AND timezone=?1 AND cadence=?2 AND times=?3 THEN hourly_anchor
+                ELSE ?5 END WHERE id=1
+        """, [.Text(timezone), .Int(cadence), .Text(times.clone()), .Text(schedule.unit), .Text(today)])?, "Household settings")?
+}
+
+priv struct CatalogSchedule {
+    cadence: Option<i64>,
+    unit: str,
+    times: Option<str>,
+}
+
+priv fn catalog_schedule(input: std.json.Value) -> CatalogSchedule fails { Problem } {
+    let unit = match input.get_view("cadence_unit") {
+        .None => "days",
+        .Some(.Str { value }) => value.clone(),
+        _ => fail problem("Choose days or hours"),
+    }
+    let interval = field(input, "cadence")
+    let cadence = interval.as_i64()
+    if !interval.is_null() && cadence.is_none() { fail problem("Enter a whole refresh interval") }
+    let times: Option<str> = if field(input, "times").is_null() {
+        validate_cadence(cadence, unit, 0)?
+        .None
+    } else {
+        let values = string_list(input, "times", 5)?
+        validate_times(values)?
+        values.sort_unstable()
+        values.dedup()
+        validate_cadence(cadence, unit, values.len())?
+        .Some(std.json.encode(values))
+    }
+    CatalogSchedule { cadence, unit, times }
+}

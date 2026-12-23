@@ -1,0 +1,202 @@
+namespace stillroom
+
+priv fn rendition_test_face(x: f64, y: f64, w: f64, h: f64) -> CropSubject {
+    CropSubject { rect: CropRect { x, y, w, h }, face: true, named: false, cat_head: .None }
+}
+
+test "cover favors whole faces and centers oversized faces" {
+    let crop = cover_crop(180, 90, 120, 180, "portrait", [
+        rendition_test_face(0.02, 0.3, 0.08, 0.16),
+        rendition_test_face(0.55, 0.3, 0.08, 0.16),
+        rendition_test_face(0.77, 0.3, 0.08, 0.16),
+    ])?
+    assert crop.x <= 0.55 && crop.x + crop.w >= 0.85 && crop.h == 1.0
+
+    let cat = CropSubject {
+        rect: CropRect { x: 0.3, y: 0.05, w: 0.4, h: 0.2 },
+        face: false,
+        named: false,
+        cat_head: .None,
+    }
+    let invalid = rendition_test_face(0.2, std.f64.NAN, 0.7, 0.55)
+    let landscape = cover_crop(120, 240, 180, 120, "landscape", [rendition_test_face(0.15, 0.42, 0.7, 0.55), cat, invalid])?
+    assert std.f64.abs(landscape.y + landscape.h / 2.0 - 0.695) < 1e-9
+    let centered = cover_crop(120, 240, 120, 180, "landscape", [invalid])?
+    assert std.f64.abs(centered.y + centered.h / 2.0 - 0.5) < 1e-9
+    let decoded = std.json.decode<CropRect>(std.json.encode(centered))?
+    assert decoded.x == centered.x && decoded.y == centered.y
+    assert decoded.w == centered.w && decoded.h == centered.h
+    let square_panel = try cover_crop(400, 800, 120, 120, "portrait", [])
+    assert square_panel.is_err()
+}
+
+test "an oversized solitary cat uses a valid head estimate" {
+    let cat = CropSubject {
+        rect: CropRect { x: 0.15, y: 0.2, w: 0.75, h: 0.6 },
+        face: false,
+        named: false,
+        cat_head: .Some(CropRect { x: 0.19, y: 0.3, w: 0.15, h: 0.2 }),
+    }
+    let crop = cover_crop(200, 100, 120, 180, "portrait", [cat])?
+    assert std.f64.abs(crop.x - 0.1675) < 1e-9
+    assert crop.x + crop.w >= 0.34
+    let with_face = cover_crop(200, 100, 120, 180, "portrait", [cat, rendition_test_face(0.8, 0.4, 0.1, 0.1)])?
+    assert with_face.x <= 0.8 && with_face.x + with_face.w >= 0.9 - 1e-9
+}
+
+test "landscape preview is rotated, resized and strips metadata" {
+    let w: u32 = 400
+    let h: u32 = 800
+    let pixels = Vec.with_capacity_u8(w.to_u64() * h.to_u64() * 4)
+    for _ in 0..h.to_u64() {
+        for x in 0..w.to_u64() {
+            let y: u8 = if x < 200 { 32 } else { 224 }
+            pixels.push_bytes([y, y, y, 255])
+        }
+    }
+    let stored = image.jpeg_encode(image.Image { w, h, pixels: move pixels }, 90)?
+    let marked = Vec.with_capacity_u8(stored.len() + 14)
+    marked.push_bytes(stored.view_of()[0..2])
+    marked.push_bytes(b"\xff\xfe\x00\x0csample-tag")
+    marked.push_bytes(stored.view_of()[2..stored.len()])
+    let preview = preview_jpeg(marked, true)?
+    assert !rendition_test_contains(preview, b"sample-tag")
+    let decoded = image.decode(preview, image.Caps.default())?
+    assert decoded.w == 512 && decoded.h == 256
+    assert decoded.pixels[(20 * 512 + 256) * 4] > 200
+    assert decoded.pixels[(236 * 512 + 256) * 4] < 55
+
+    let oversized = image.jpeg_encode(image.Image { w: 4097, h: 8, pixels: Vec.filled(4097 * 8 * 4, 255) }, 90)?
+    let rejected = try preview_jpeg(oversized, false)
+    assert rejected.is_err()
+    let truncated = try preview_jpeg(stored.view_of()[0..stored.len() - 2], true)
+    assert truncated.is_err()
+}
+
+test "rendition composites PNG transparency, stores clockwise baseline JPEG and reuses the cache" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("stillroom-rendition")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let source = dir.join("source.png")?
+        let out = dir.join("frames/photo_L.jpg")?
+        let crop = cover_crop(360, 240, 120, 180, "landscape", [])?
+        std.sys.Fs.write(source, std.bytes.of_str("unfinished copy"))?
+        let rejected = try render(source, out, 120, 180, "landscape", crop, false)
+        assert rejected.is_err()
+        assert !std.sys.Fs.exists(out)?
+
+        let pixels = Vec.with_capacity_u8(360 * 240 * 4)
+        for _ in 0..240 {
+            for x in 0..360 {
+                pixels.push_bytes(if x < 180 { [0, 0, 0, 0] } else { [0, 0, 0, 128] })
+            }
+        }
+        let png = image.png_encode(image.Image { w: 360, h: 240, pixels: move pixels })?
+        std.sys.Fs.write(source, png)?
+        std.sys.Fs.make_dir_all(dir.join("frames")?)?
+        std.sys.Fs.write(out, [])?
+        render(source, out, 120, 180, "landscape", crop, false)?
+        let stored = std.sys.Fs.read(out)?
+        assert rendition_test_contains(stored, b"\xff\xc0\x00\x11\x08\x00\xb4\x00\x78\x03")
+        let decoded = image.decode(stored, image.Caps.default())?
+        assert decoded.w == 120 && decoded.h == 180
+        assert decoded.pixels[(25 * 120 + 60) * 4] >= 247
+        let gray = decoded.pixels[(155 * 120 + 60) * 4]
+        assert gray >= 119 && gray <= 135
+
+        std.sys.Fs.remove(source)?
+        render(source, out, 120, 180, "landscape", crop, false)?
+        assert std.bytes.eq(stored, std.sys.Fs.read(out)?)
+
+        let link = dir.join("frames/linked_L.jpg")?
+        std.sys.Fs.symlink(out, link)?
+        let refused = try render(source, link, 120, 180, "landscape", crop, false)
+        assert refused.is_err()
+    }
+}
+
+test "portrait context slides inside the source, without upscaling small crops" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("stillroom-portrait")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let source = dir.join("source.jpg")?
+        let pixels = Vec.with_capacity_u8(640 * 480 * 4)
+        for y in 0..480 {
+            for x in 0..640 {
+                let rgb: [u8; 4] = if x >= 624 && y >= 464 { [30, 60, 200, 255] }
+                    else if x >= 511 && y >= 351 { [30, 185, 40, 255] }
+                    else { [200, 30, 30, 255] }
+                pixels.push_bytes(rgb)
+            }
+        }
+        std.sys.Fs.write(source, image.jpeg_encode(image.Image { w: 640, h: 480, pixels: move pixels }, 90)?)?
+        let edge = render_portrait(source, CropRect { x: 0.85, y: 0.88, w: 0.14, h: 0.12 })?
+        let decoded = image.decode(edge, image.Caps.default())?
+        assert decoded.w == 129 && decoded.h == 129
+        assert decoded.pixels[(10 * 129 + 10) * 4 + 1] > 175
+        assert decoded.pixels[(120 * 129 + 120) * 4 + 2] > 185
+        let small = render_portrait(source, CropRect { x: 0.2, y: 0.2, w: 0.02, h: 0.02 })?
+        let full = render_portrait(source, CropRect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 })?
+        assert image.inspect(small, image.Caps.default())?.w == 18
+        assert image.inspect(full, image.Caps.default())?.w == 320
+
+        let rect = CropRect { x: 0.1, y: 0.1, w: 0.2, h: 0.2 }
+        let png = image.png_encode(image.Image { w: 8, h: 8, pixels: Vec.filled(8 * 8 * 4, 255) })?
+        std.sys.Fs.write(source, png)?
+        let wrong_format = try render_portrait(source, rect)
+        assert wrong_format.is_err()
+        let wide = image.jpeg_encode(image.Image { w: 2561, h: 8, pixels: Vec.filled(2561 * 8 * 4, 255) }, 90)?
+        std.sys.Fs.write(source, wide)?
+        let too_wide = try render_portrait(source, rect)
+        assert too_wide.is_err()
+    }
+}
+
+test "enhancement lifts shadows and leaves bright originals byte-for-byte unchanged" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("stillroom-enhancement")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let source = dir.join("thumb.jpg")?
+        let out = dir.join("delivery_P.jpg")?
+        let rect = cover_crop(160, 240, 160, 240, "portrait", [])?
+        let pixels = Vec.with_capacity_u8(160 * 240 * 4)
+        for _ in 0..240 {
+            for x in 0..160 {
+                let rgb: [u8; 4] = if x < 32 { [0, 0, 0, 255] }
+                    else if x < 64 { [50, 50, 50, 255] }
+                    else if x < 128 { [85, 40, 35, 255] }
+                    else { [240, 240, 240, 255] }
+                pixels.push_bytes(rgb)
+            }
+        }
+        let jpeg = image.jpeg_encode(image.Image { w: 160, h: 240, pixels: move pixels }, 90)?
+        let original = Vec.with_capacity_u8(jpeg.len() + 36)
+        original.push_bytes(jpeg.view_of()[0..2])
+        // The worker has normalized the pixels, even if stale EXIF still says to rotate 90°.
+        original.push_bytes(b"\xff\xe1\x00\x22Exif\x00\x00II\x2a\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00")
+        original.push_bytes(jpeg.view_of()[2..jpeg.len()])
+        std.sys.Fs.write(source, original)?
+        let preview = enhanced_thumbnail(source)?
+        assert !rendition_test_contains(preview, b"Exif\x00\x00")
+        let decoded = image.decode(preview, image.Caps.default())?
+        assert decoded.w == 160 && decoded.h == 240
+        assert decoded.pixels[(120 * 160 + 16) * 4] <= 8
+        assert decoded.pixels[(120 * 160 + 48) * 4] > 60
+        assert decoded.pixels[(120 * 160 + 96) * 4] > decoded.pixels[(120 * 160 + 96) * 4 + 2] + 50
+        assert decoded.pixels[(120 * 160 + 144) * 4] >= 232
+        render(source, out, 160, 240, "portrait", rect, true)?
+        assert std.bytes.eq(std.sys.Fs.read(out)?, preview)
+        assert std.bytes.eq(std.sys.Fs.read(source)?, original)
+        let bright = image.jpeg_encode(image.Image { w: 32, h: 48, pixels: Vec.filled(32 * 48 * 4, 225) }, 90)?
+        std.sys.Fs.write(source, bright)?
+        assert std.bytes.eq(enhanced_thumbnail(source)?, bright)
+    }
+}
+
+priv fn rendition_test_contains(haystack: [u8], needle: [u8]) -> bool {
+    if haystack.len() < needle.len() { return false }
+    for i in 0..=haystack.len() - needle.len() {
+        if std.bytes.eq(haystack[i..i + needle.len()], needle) { return true }
+    }
+    false
+}

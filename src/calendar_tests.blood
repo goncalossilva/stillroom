@@ -1,0 +1,135 @@
+namespace stillroom
+
+test "frame timestamps require an offset and floor to whole UTC seconds" {
+    assert stamp(parse_stamp("2027-01-02T00:01:02.999+01:00")?) == "2027-01-01T23:01:02Z"
+    assert stamp(parse_stamp("1969-12-31T23:59:59.999Z")?) == "1969-12-31T23:59:59Z"
+    assert parse_stamp("1970-01-01T00:19:32.37+00:19:32.37")? == 0
+    assert parse_stamp("20270102 0001+01[Europe/Lisbon][u-ca=iso8601]")? == parse_stamp("2027-01-01T23:01:00Z")?
+    assert stamp(parse_stamp("2024-12-31T23:59:60Z")?) == "2024-12-31T23:59:59Z"
+    assert stamp(parse_stamp("-009999-01-02T01:59:59Z")?) == "-009999-01-02T01:59:59Z"
+    assert stamp(parse_stamp("9999-12-30T22:00:00.999999999Z")?) == "9999-12-30T22:00:00Z"
+    for invalid in [
+        "2027-01-01T23:01:02", "2027-02-30T00:00:00Z", "not a timestamp",
+        "2027-01-01T23:01:02Z[!u-ca=iso8601]", "9999-12-30T22:00:01Z",
+    ] {
+        assert (try parse_stamp(invalid)).is_err()
+    }
+}
+
+test "Lisbon skips to the first valid minute and offers only the earlier folded time" {
+    provide { std.sys.Host, Sqlite } {
+        let db = Db.open(":memory:")?
+        defer Db.close(move db)
+        db.script(SCHEMA)?
+        db.script(r#"UPDATE config SET times='["01:30"]'"#)?
+        let cal = Calendar.load(db)?
+        assert cal.next("hall", parse_stamp("2026-03-29T00:00:00Z")?)? == parse_stamp("2026-03-29T01:00:00Z")?
+        let early = cal.next("hall", parse_stamp("2026-10-25T00:00:00Z")?)?
+        assert early == parse_stamp("2026-10-25T00:30:00Z")?
+        assert cal.next("hall", early)? == parse_stamp("2026-10-26T01:30:00Z")?
+        // 2050 exercises the recurring TZif rules beyond its explicit transitions.
+        assert cal.next("hall", parse_stamp("2050-03-27T00:00:00Z")?)? == parse_stamp("2050-03-27T01:00:00Z")?
+        let midnight = parse_stamp("2026-06-24T23:30:00Z")?
+        assert cal.day(midnight) == "2026-06-25"
+        assert local_day("europe/lisbon", midnight)? == "2026-06-25"
+        assert local_day("UTC", midnight)? == "2026-06-24"
+        assert (try local_day("Europe/../UTC", midnight)).is_err()
+        assert (try local_day("/etc/localtime", midnight)).is_err()
+    }
+}
+
+test "hourly household cadence keeps its civil phase through filter-only dates" {
+    provide { std.sys.Host, Sqlite } {
+        let db = Db.open(":memory:")?
+        defer Db.close(move db)
+        db.script(SCHEMA)?
+        db.script("""
+            UPDATE config SET cadence=5, cadence_unit='hours', times='["06:30"]', hourly_anchor='2026-06-23';
+            INSERT INTO rules (title,kind,start,frame_ids,names,themes,priority)
+                VALUES ('Birthday','annual','06-24','[]','[]','[]',1);
+            """)?
+        let after = parse_stamp("2026-06-23T23:00:00Z")?
+        assert Calendar.load(db)?.next("hall", after)? == parse_stamp("2026-06-24T01:30:00Z")?
+        db.script(r#"UPDATE rules SET times='["19:00","09:00"]'"#)?
+        let cal = Calendar.load(db)?
+        assert cal.next("hall", after)? == parse_stamp("2026-06-24T08:00:00Z")?
+        assert cal.next("hall", parse_stamp("2026-06-24T18:00:00Z")?)? == parse_stamp("2026-06-25T02:30:00Z")?
+    }
+}
+
+test "rule priority ties, frame membership and annual wrap preserve the winning rule" {
+    provide { std.sys.Host, Sqlite } {
+        let db = Db.open(":memory:")?
+        defer Db.close(move db)
+        db.script(SCHEMA)?
+        db.script("""
+            INSERT INTO rules (id,title,kind,start,end,frame_ids,names,themes,priority,cadence,times)
+            VALUES (1,'Holidays','annual','12-30','01-03','[]','[]','["New Year"]',1,2,'["10:00"]'),
+                   (2,'Hall lunch','once','2027-01-01',NULL,'["hall"]','["Ana"]','[]',9,NULL,'["12:00"]'),
+                   (3,'Hall afternoon','once','2027-01-01',NULL,'["hall"]','["Pip"]','[]',9,NULL,'["13:00"]');
+            """)?
+        let cal = Calendar.load(db)?
+        let start = parse_stamp("2027-01-01T00:00:00Z")?
+        assert cal.next("hall", start)? == parse_stamp("2027-01-01T12:00:00Z")?
+        assert cal.next("kitchen", start)? == parse_stamp("2027-01-01T10:00:00Z")?
+        assert cal.next("kitchen", parse_stamp("2027-01-03T11:00:00Z")?)? == parse_stamp("2027-01-04T04:00:00Z")?
+        assert cal.active("hall", "2027-01-01")? is .Some(hall) && hall.id == 2 && hall.title == "Hall lunch" && hall.names == ["Ana"]
+        assert cal.active("kitchen", "2027-01-01")? is .Some(kitchen) && kitchen.start == "2026-12-30" && kitchen.themes == ["New Year"]
+        db.script("UPDATE rules SET priority=10 WHERE id=3")?
+        assert Calendar.load(db)?.next("hall", start)? == parse_stamp("2027-01-01T13:00:00Z")?
+    }
+}
+
+test "hourly overrides start at their anchor time and stop at the local date boundary" {
+    provide { std.sys.Host, Sqlite } {
+        let db = Db.open(":memory:")?
+        defer Db.close(move db)
+        db.script(SCHEMA)?
+        db.script("""
+            INSERT INTO rules (title,kind,start,end,frame_ids,names,themes,priority,cadence,cadence_unit,times)
+            VALUES ('Holidays','annual','12-31','01-01','["hall"]','[]','[]',1,5,'hours','["21:15"]');
+            """)?
+        let cal = Calendar.load(db)?
+        let before = parse_stamp("2026-12-30T23:00:00Z")?
+        assert cal.next("kitchen", before)? == parse_stamp("2026-12-31T04:00:00Z")?
+        assert cal.next("hall", before)? == parse_stamp("2026-12-31T21:15:00Z")?
+        assert cal.next("hall", parse_stamp("2026-12-31T21:19:00Z")?)? == parse_stamp("2027-01-01T02:15:00Z")?
+        assert cal.next("hall", parse_stamp("2027-01-01T22:15:00Z")?)? == parse_stamp("2027-01-02T04:00:00Z")?
+    }
+}
+
+test "calculated rules, leap birthdays and validation match storage and review" {
+    let (a, b) = rule_dates("annual", .Some("2028-02-29"), .Some("03-01"))?
+    assert a == .Some("02-29") && b == .Some("03-01")
+    let (c, d) = rule_dates("easter", .None, .None)?
+    assert c.is_none() && d.is_none()
+    assert validate_date("02-29", true, "start")? == "2000-02-29"
+    assert (try validate_date("02-29", false, "start")).is_err()
+    assert (try validate_date("0000-02-29", false, "start")).is_err()
+    assert (try rule_dates("once", .Some("2026-06-24"), .Some("2026-06-23"))).is_err()
+    assert (try rule_dates("carnival", .Some("2026-02-17"), .None)).is_err()
+    assert (try validate_times(["24:00"])).is_err()
+    assert (try validate_times(["7:00"])).is_err()
+    assert (try validate_cadence(.Some(5), "hours", 2)).is_err()
+    let leap = RuleDates.parse("annual", .Some("02-29"), .None)?
+    assert leap.near("2028-03-01") && !leap.near("2027-02-28")
+    let easter = RuleDates.parse("easter", .None, .None)?
+    assert easter.near("2027-03-29") && !easter.near("2027-03-30")
+    assert calculated_dates(2026) == r#"{"carnival":["2026-02-17","2027-02-09","2028-02-29"],"easter":["2026-04-05","2027-03-28","2028-04-16"],"first_sunday_of_may":["2026-05-03","2027-05-02","2028-05-07"]}"#
+}
+
+test "stored rules with invalid range, cadence or times fail loading instead of silently rescheduling" {
+    provide { std.sys.Host, Sqlite } {
+        let db = Db.open(":memory:")?
+        defer Db.close(move db)
+        db.script(SCHEMA)?
+        db.script("""
+            INSERT INTO rules (title,kind,start,frame_ids,names,themes,priority)
+            VALUES ('Birthday','once','2026-06-24','[]','[]','[]',1);
+            """)?
+        for assignment in ["end='2026-06-23'", "cadence=0", "times='[]'", "times='[13]'"] {
+            db.script("UPDATE rules SET end=NULL, cadence=NULL, times=NULL; UPDATE rules SET $assignment")?
+            assert (try Calendar.load(db)).is_err()
+        }
+    }
+}

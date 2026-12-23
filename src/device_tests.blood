@@ -1,0 +1,169 @@
+namespace stillroom
+
+priv const DEVICE_FIXTURE: str = """
+{"name":"Living Room Canvas","sn":" TEST-01 ","bt_mac":"02:00:00:00:00:01","ms_code":"ARPO",
+ "width":800,"height":480,"battery":0,"version":" 1.0.0 ","sta_ip":"192.168.10.95","image":"/gallerys/default/f1.jpg"}
+"""
+
+test "frame endpoints accept only RFC 1918 IPv4 literals on the fixed port" {
+    for ip in ["192.168.10.33", "10.40.2.3", "172.16.0.1", "172.31.0.2"] {
+        assert endpoint(" $ip ")? == ip
+    }
+    for host in ["http://10.1.1.3", "10.1.1.3:80", "10.1.1.3/deviceInfo", "10.1.1.03", "canvas.local",
+                 "127.0.0.1", "169.254.169.254", "100.100.100.200", "224.0.0.251", "172.32.0.2", "[::ffff:10.1.1.3]"] {
+        assert (try endpoint(host)).is_err()
+    }
+}
+
+test "Canvas verification uses the serial, not the name or advertised IP" {
+    let info: DeviceInfo = std.json.decode(DEVICE_FIXTURE)?
+    let (a, name) = verify_device_info(info, "192.168.10.3")?
+    assert a.id == "TEST-01" && name == "Living Room Canvas"
+    assert a.width == 480 && a.height == 800 && a.battery == .Some(0)
+    assert a.version == .Some("1.0.0") && a.image == .Some("/gallerys/default/f1.jpg")
+    let fallback: DeviceInfo = std.json.decode(r#"{"sn":"TEST-01","type":"warptrek","bt_mac":"020000000001","battery":101,"version":{},"image":"/gallerys/../x.jpg"}"#)?
+    let (b, label) = verify_device_info(fallback, "192.168.10.7")?
+    assert b.width == 1200 && b.height == 1600 && label == "BLOOMIN8 Canvas (TEST-01)"
+    assert b.battery.is_none() && b.version.is_none() && b.image.is_none()
+    assert device_candidates([.Some((a, name)), .None, .Some((b, label))]) == r#"{"candidates":[{"host":"192.168.10.3","name":"Living Room Canvas"}]}"#
+    for bad in [DEVICE_FIXTURE.replace("ARPO", "other"), DEVICE_FIXTURE.replace("TEST-01", " "),
+                DEVICE_FIXTURE.replace("00:01", "00:0x"), DEVICE_FIXTURE.replace("800", "480"), DEVICE_FIXTURE.replace("800", "4097")] {
+        let invalid: DeviceInfo = std.json.decode(bad)?
+        assert (try verify_device_info(invalid, "10.1.2.3")).is_err()
+    }
+    assert (try std.json.decode<DeviceInfo>(r#"{"sn":"one","sn":"two"}"#)).is_err()
+}
+
+test "gallery paths have exactly two safe components and a JPEG extension" {
+    assert device_gallery("/gallerys/My room/朝.jpeg") == .Some(("My room", "朝.jpeg"))
+    for path in ["//host/gallerys/default/f1.jpg", "/gallerys/%2e%2e/f.jpg", "/gallerys/default/f.jpg?token=example",
+                 "/gallerys/default/private/f1.jpg", "/gallerys/default/.jpg", "/gallerys/default/a\\b.jpg", "/gallerys/./x.png"] {
+        assert device_gallery(path).is_none()
+    }
+}
+
+test "scheduled pulls require a future timestamp and a safe token" {
+    let wake = "2099-11-01T10:30:00+02:00"
+    let settings = device_settings("https://example.test", "test_token-1", wake, 0)?
+    assert settings.cron_time == "2099-11-01T08:30:00Z"
+    assert (try device_settings("", "token/with/slashes", wake, 0)).is_err()
+    assert (try device_settings("", "token", wake, parse_stamp(wake)?)).is_err()
+    assert (try device_settings("", "token", "2099-11-01T10:30:00", 0)).is_err()
+}
+
+test "loopback: enrollment verifies the lease and rejects redirects and oversized replies" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        device_enrollment_test(listener)?
+    }
+}
+
+priv fn device_enrollment_test(listener: std.os.Fd)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { Problem, std.sys.IoError } {
+    let address = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+    let settings = device_settings("https://example.test", "test_token-1", "2099-11-01T10:30:00+02:00", 0)?
+    scope {
+        let client = fork { (try device_enroll(address, "TEST-01", settings)).is_ok() }
+        let get = device_mock_reply(listener, "200 OK", DEVICE_FIXTURE) ?? ""
+        let put = device_mock_reply(listener, "200 OK", r#"{"upstream_on":true}"#) ?? ""
+        assert client.join_ok()
+        assert get.starts_with("GET /deviceInfo HTTP/1.1\r\n") && !get.contains("test_token")
+        assert put.starts_with("PUT /upstream/pull_settings HTTP/1.1\r\n")
+        assert put.ends_with(r#"{"upstream_on":true,"upstream_url":"https://example.test","token":"test_token-1","cron_time":"2099-11-01T08:30:00Z"}"#)
+    }
+    scope {
+        let client = fork {
+            try { device_enroll(address, "different", settings)?; "" } catch { Problem { message } => message }
+        }
+        let _ = device_mock_reply(listener, "200 OK", DEVICE_FIXTURE) ?? ""
+        assert client.join_ok() == DEVICE_SERIAL_ERROR
+    }
+    scope {
+        let client = fork {
+            try { let _ = verify_at(address, 2000)?; "" } catch { Problem { message } => message }
+        }
+        let _ = device_mock_reply(listener, "302 Found\r\nLocation: http://$address/elsewhere", "") ?? ""
+        assert client.join_ok().contains("HTTP 302")
+    }
+    scope {
+        let client = fork { (try verify_at(address, 2000)).is_err() }
+        let padded = "${DEVICE_FIXTURE}${std.text.repeat(" ", 32768)}"
+        let _ = device_mock_reply(listener, "200 OK", padded) ?? ""
+        assert client.join_ok()
+    }
+}
+
+test "loopback: a multipart upload must receive HTTP 200 and firmware status 100" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let address = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        for (status, reply, ok) in [("200 OK", 100i64, true), ("201 Created", 100i64, false), ("200 OK", 99i64, false)] {
+            scope {
+                let client = fork { (try device_upload(address, "stillroom_L.jpg", b"jpeg", "sample")).is_ok() }
+                let request = device_mock_reply(listener, status, "{\"status\":$reply}") ?? ""
+                assert client.join_ok() == ok
+                assert request.starts_with("POST /upload?show_now=1&gallery=default&filename=stillroom_L.jpg HTTP/1.1\r\n")
+                assert request.contains("multipart/form-data; boundary=sample")
+                assert request.contains("Content-Disposition: form-data; name=\"image\"; filename=\"stillroom_L.jpg\"")
+                assert request.ends_with("Content-Type: image/jpeg\r\n\r\njpeg\r\n--sample--\r\n")
+            }
+        }
+    }
+}
+
+priv fn device_mock_reply(listener: std.os.Fd, status: str, body: str) -> str
+    needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError, std.Malformed, Problem } {
+    let poller = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut poller) ?? () }
+    std.sys.Poll.register_fd(mut poller, listener.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    if std.sys.Poll.wait(mut poller, mut events, .Some(3_000_000_000))? == 0 { fail problem("No loopback connection") }
+    let peer = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move peer)
+    let data = std.bytes.Bytes.new()
+    loop {
+        if data.len() >= 8192 || std.sys.Net.recv_upto(peer, mut data, 8192)? == 0 { fail problem("Incomplete loopback request") }
+        let request = data.to_str()?
+        let parts = request.split_once("\r\n\r\n") catch { NotFound { .. } => continue }
+        let length: u64 = 0
+        for line in parts.before.lines() {
+            if std.text.ascii_lower_str(line).starts_with("content-length:") {
+                length = std.num.parse_u64(line[15..line.len()].trim()) ?? 0
+            }
+        }
+        if parts.after.len() < length { continue }
+        std.sys.Net.send(peer, "HTTP/1.1 $status\r\nContent-Type: text/javascript\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body")?
+        return request
+    }
+}
+
+test "mDNS follows compressed PTR, SRV and A records across packets, only for private port 80" {
+    let service = std.bytes.Bytes.new()
+    service.push_bytes(b"\x00\x00\x84\x00\x00\x00\x00\x01\x00\x00\x00\x00")
+    service.push_str(MDNS_HTTP)
+    service.push_bytes(b"\x00\x0c\x00\x01\x00\x00\x00\x78\x00\x09\x06Canvas\xc0\x0c")
+    let cache = mdns_cache()
+    mdns_accept(mut cache, service)
+    assert cache.addresses.is_empty()
+    for port in [8080u16, 80u16] {
+        let packet = std.bytes.Bytes.new()
+        packet.push_bytes(b"\x00\x00\x84\x00\x00\x00\x00\x01\x00\x00\x00\x02")
+        packet.push_bytes(b"\x06CANVAS")
+        packet.push_str(MDNS_HTTP)
+        packet.push_bytes(b"\x00\x21\x80\x01\x00\x00\x00\x78\x00\x0e\x00\x00\x00\x00")
+        packet.push_u16_be(port)
+        packet.push_bytes(b"\x05frame\xc0\x1e")
+        for ip in [0x08080808u32, 0xc0a80109u32] {
+            packet.push_bytes(b"\xc0\x35\x00\x01\x80\x01\x00\x00\x00\x78\x00\x04")
+            packet.push_u32_be(ip)
+        }
+        for n in 0..packet.len() { mdns_accept(mut cache, packet.view_range(0, n)) }
+        assert cache.addresses.is_empty()
+        mdns_accept(mut cache, packet)
+        assert cache.addresses.contains(0xc0a80109) == (port == 80)
+        assert !cache.addresses.contains(0x08080808)
+    }
+    assert mdns_records(b"\x00\x00\x84\x00\x00\x00\x00\x01\x00\x00\x00\x00\xc0\x0c").is_none()
+}

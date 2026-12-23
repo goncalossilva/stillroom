@@ -1,0 +1,215 @@
+namespace stillroom
+
+// Jiff's civil and instant ranges. Instants reserve enough room for every
+// supported offset to convert back to a civil datetime.
+priv const CALENDAR_FIRST_DAY: i64 = -4371587
+priv const CALENDAR_LAST_DAY: i64 = 2932896
+priv const STAMP_MIN: i64 = -377705023201
+priv const STAMP_MAX: i64 = 253402207200
+
+pub fn stamp(seconds: i64) -> str {
+    let day = std.i64.div_floor(seconds, 86400)
+    let secs = std.i64.rem_floor(seconds, 86400)
+    let clock = std.time.TimeOfDay {
+        hour: std.time.Hour((secs / 3600).to_u8()),
+        minute: std.time.Minute((secs / 60 % 60).to_u8()),
+        second: std.time.Second((secs % 60).to_u8()),
+        nano: 0,
+    }
+    "${stamp_day(day)}T${std.time.format_time(clock)}Z"
+}
+
+/// Parse an instant, not a local date-time. Keep seconds wide (unlike the
+/// standard library's nanosecond timestamp) and floor only after applying the offset.
+pub fn parse_stamp(value: str) -> i64 fails { Problem } {
+    let (date, after_date) = stamp_read_date(value)?
+    let separator = stamp_byte(value, after_date)
+    if separator != 'T' && separator != 't' && separator != ' ' {
+        fail problem("Timestamp must include a time and UTC offset")
+    }
+    let (seconds, fraction, after_time) = stamp_clock(value, after_date + 1, 23, 60)?
+    let (offset, offset_fraction, suffix) = stamp_offset(value, after_time)?
+    stamp_annotations(value, suffix)?
+    let borrow = if fraction < offset_fraction { 1i64 } else { 0i64 }
+    let instant = std.time.days_from_civil(date) * 86400 + seconds - offset - borrow
+    if instant < STAMP_MIN || instant > STAMP_MAX { fail problem("Timestamp is out of range") }
+    instant
+}
+
+priv fn stamp_day(day: i64) -> str {
+    let bounded = std.num.clamp(day, std.time.CIVIL_MIN_DAY, std.time.CIVIL_MAX_DAY)
+    let date = std.time.civil_from_days(bounded)
+    let s = std.time.format_date(date)
+    if date.year < 0 && date.year >= -9999 { "-00${s[1..s.len()]}" } else { s }
+}
+
+priv fn stamp_read_date(value: str) -> (std.time.Date, u64) fails { Problem } {
+    let first = stamp_byte(value, 0)
+    let signed = first == '+' || first == '-'
+    let width: u64 = if signed { 6 } else { 4 }
+    let begin: u64 = if signed { 1 } else { 0 }
+    let magnitude = stamp_number(value, begin, width)?
+    if magnitude > 9999 || (first == '-' && magnitude == 0) { fail problem("Invalid civil year") }
+    let year = if first == '-' { -magnitude } else { magnitude }
+    let p = begin + width
+    let extended = stamp_byte(value, p) == '-'
+    if extended { p += 1 }
+    let month = stamp_number(value, p, 2)?
+    p += 2
+    if extended {
+        if stamp_byte(value, p) != '-' { fail problem("Invalid civil date") }
+        p += 1
+    }
+    let day = stamp_number(value, p, 2)?
+    (stamp_build_date(year.to_i32(), month, day)?, p + 2)
+}
+
+priv fn stamp_build_date(year: i32, month: i64, day: i64) -> std.time.Date fails { Problem } {
+    if month < 1 || month > 12 || day < 1 || day > 31 { fail problem("Invalid civil date") }
+    std.time.date(year, std.time.Month(month.to_u8()), std.time.Day(day.to_u8())) catch {
+        std.Malformed { .. } => fail problem("Invalid civil date"),
+    }
+}
+
+// Parse HH, HHMM, HH:MM and their second/fraction variants. The clock and
+// offset share this grammar, but only the clock accepts a leap second.
+priv fn stamp_clock(value: str, begin: u64, max_hour: i64, max_second: i64) -> (i64, i64, u64) fails { Problem } {
+    let hour = stamp_number(value, begin, 2)?
+    if hour > max_hour { fail problem("Invalid timestamp hour") }
+    let p = begin + 2
+    let extended = stamp_byte(value, p) == ':'
+    if !stamp_clock_part(value, p, extended) { return (hour * 3600, 0, p) }
+    if extended { p += 1 }
+    let minute = stamp_number(value, p, 2)?
+    if minute > 59 { fail problem("Invalid timestamp minute") }
+    p += 2
+    let base = hour * 3600 + minute * 60
+    if !stamp_clock_part(value, p, extended) { return (base, 0, p) }
+    if extended { p += 1 }
+    let second = stamp_number(value, p, 2)?
+    if second > max_second { fail problem("Invalid timestamp second") }
+    let (fraction, end) = stamp_fraction(value, p + 2)?
+    (base + std.num.min(second, 59), fraction, end)
+}
+
+priv fn stamp_clock_part(value: str, at: u64, extended: bool) -> bool {
+    if extended { stamp_byte(value, at) == ':' } else {
+        stamp_digit(stamp_byte(value, at)) && stamp_digit(stamp_byte(value, at + 1))
+    }
+}
+
+priv fn stamp_fraction(value: str, at: u64) -> (i64, u64) fails { Problem } {
+    let separator = stamp_byte(value, at)
+    if separator != '.' && separator != ',' { return (0, at) }
+    let frac: i64 = 0
+    let digits: u64 = 0
+    while digits < 9 && stamp_digit(stamp_byte(value, at + 1 + digits)) {
+        frac = frac * 10 + (value.byte(at + 1 + digits) - '0').to_i64()
+        digits += 1
+    }
+    if digits == 0 { fail problem("Invalid timestamp fraction") }
+    for _ in digits..9 { frac *= 10 }
+    (frac, at + 1 + digits)
+}
+
+priv fn stamp_offset(value: str, at: u64) -> (i64, i64, u64) fails { Problem } {
+    let sign = stamp_byte(value, at)
+    if sign == 'Z' || sign == 'z' { return (0, 0, at + 1) }
+    if sign != '+' && sign != '-' { fail problem("Timestamp must include a UTC offset") }
+    let (seconds, fraction, end) = stamp_clock(value, at + 1, 25, 59)?
+    if sign == '-' { (-seconds, -fraction, end) } else { (seconds, fraction, end) }
+}
+
+// RFC 9557 annotations do not change the instant; still require valid syntax
+// and do not accept unknown critical key/value annotations.
+priv fn stamp_annotations(value: str, start: u64) fails { Problem } {
+    let p = start
+    let first = true
+    while p < value.len() {
+        if stamp_byte(value, p) != '[' { fail problem("Invalid timestamp suffix") }
+        p += 1
+        let critical = stamp_byte(value, p) == '!'
+        if critical { p += 1 }
+        let prefix = stamp_byte(value, p)
+        if first && (prefix == '+' || prefix == '-') {
+            p = stamp_annotation_offset(value, p)?
+        } else {
+            let begin = p
+            p = stamp_annotation_zone_part(value, p)?
+            if stamp_byte(value, p) == '=' {
+                if critical { fail problem("Unsupported critical timestamp annotation") }
+                if prefix != '_' && !(prefix >= 'a' && prefix <= 'z') {
+                    fail problem("Invalid timestamp annotation key")
+                }
+                for i in begin + 1..p {
+                    let b = value.byte(i)
+                    if b != '_' && b != '-' && !(b >= 'a' && b <= 'z') && !stamp_digit(b) {
+                        fail problem("Invalid timestamp annotation key")
+                    }
+                }
+                p = stamp_annotation_value(value, p + 1)?
+            } else {
+                if !first { fail problem("Invalid timestamp annotation") }
+                while stamp_byte(value, p) == '/' { p = stamp_annotation_zone_part(value, p + 1)? }
+            }
+        }
+        if stamp_byte(value, p) != ']' { fail problem("Invalid timestamp annotation") }
+        p += 1
+        first = false
+    }
+}
+
+priv fn stamp_annotation_offset(value: str, at: u64) -> u64 fails { Problem } {
+    let hour = stamp_number(value, at + 1, 2)?
+    if hour > 25 { fail problem("Invalid timestamp annotation offset") }
+    let p = at + 3
+    let extended = stamp_byte(value, p) == ':'
+    if stamp_clock_part(value, p, extended) {
+        if extended { p += 1 }
+        let minute = stamp_number(value, p, 2)?
+        if minute > 59 { fail problem("Invalid timestamp annotation offset") }
+        p += 2
+    }
+    p
+}
+
+priv fn stamp_annotation_zone_part(value: str, start: u64) -> u64 fails { Problem } {
+    let first = stamp_byte(value, start)
+    if !stamp_alpha(first) && first != '_' && first != '.' { fail problem("Invalid timestamp annotation") }
+    let p = start + 1
+    while true {
+        let b = stamp_byte(value, p)
+        if !stamp_alpha(b) && !stamp_digit(b) && b != '_' && b != '.' && b != '+' && b != '-' { return p }
+        p += 1
+    }
+    p
+}
+
+priv fn stamp_annotation_value(value: str, start: u64) -> u64 fails { Problem } {
+    let p = start
+    while true {
+        let begin = p
+        while stamp_alpha(stamp_byte(value, p)) || stamp_digit(stamp_byte(value, p)) { p += 1 }
+        if p == begin { fail problem("Invalid timestamp annotation value") }
+        if stamp_byte(value, p) != '-' { return p }
+        p += 1
+    }
+    p
+}
+
+priv fn stamp_number(value: str, at: u64, digits: u64) -> i64 fails { Problem } {
+    let n: i64 = 0
+    for p in at..at + digits {
+        let b = stamp_byte(value, p)
+        if !stamp_digit(b) { fail problem("Expected timestamp digits") }
+        n = n * 10 + (b - '0').to_i64()
+    }
+    n
+}
+
+priv fn stamp_byte(value: str, at: u64) -> u8 {
+    if at < value.len() { value.byte(at) } else { 0 }
+}
+
+priv fn stamp_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+priv fn stamp_alpha(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }

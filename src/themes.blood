@@ -1,0 +1,229 @@
+namespace stillroom
+
+priv const THEME_CHANGED: str = "This theme or its photos changed. Review it again before saving."
+priv const THEME_NOT_FOUND: str = "Theme not found"
+priv const THEME_REVIEW_FLOOR: f64 = 0.60
+
+// Manual decisions take precedence, even before the worker has scored a photo.
+priv const THEME_MANUAL_SQL: str = """
+    FROM photo_themes m JOIN themes t ON t.name=m.name
+    JOIN photos p ON p.id=m.photo_id WHERE p.available AND NOT p.excluded
+    """
+priv const THEME_AUTOMATIC_SQL: str = """
+    FROM theme_scores s JOIN themes t ON t.id=s.theme_id
+    JOIN photos p ON p.id=s.photo_id WHERE p.available AND NOT p.excluded
+    AND NOT EXISTS (SELECT 1 FROM photo_themes m WHERE m.photo_id=s.photo_id AND m.name=t.name)
+    """
+
+priv fn theme_summaries(db: Db) -> str needs { Sqlite } fails { Problem } {
+    // Prefer a confirmed cover, then the best eligible suggestion.
+    let rows = db.query("""
+        WITH eligible AS (
+            SELECT t.id AS theme_id,m.photo_id,NULL AS score $THEME_MANUAL_SQL AND m.enabled
+            UNION ALL
+            SELECT s.theme_id,s.photo_id,s.score $THEME_AUTOMATIC_SQL AND s.score>=?1
+        ), ranked AS (
+            SELECT *,row_number() OVER (
+                PARTITION BY theme_id ORDER BY score IS NULL DESC,score DESC,photo_id
+            ) AS position FROM eligible
+        )
+        SELECT t.id,t.name,t.description,max(photo_id) FILTER (WHERE position=1),
+               count(photo_id) FILTER (WHERE score IS NULL),count(score)
+        FROM themes t LEFT JOIN ranked ON theme_id=t.id
+        GROUP BY t.id ORDER BY t.name COLLATE NOCASE,t.id
+        """, [.Real(THEME_FLOOR)])?
+    let items: Vec<str> = Vec.with_capacity(rows.len())
+    for row in rows {
+        items.push(json_object([
+            ("confirmed", std.json.encode(row.int(4)?)),
+            ("cover_id", std.json.encode(row.opt_text(3)?)),
+            ("description", quote(row.text(2)?)),
+            ("id", std.json.encode(row.int(0)?)),
+            ("name", quote(row.text(1)?)),
+            ("suggested", std.json.encode(row.int(5)?)),
+        ]))
+    }
+    json_array(items)
+}
+
+priv fn theme_detail(db: Db, id: i64) -> str needs { Sqlite } fails { Problem } {
+    let .Some((name, description)) = theme_identity(db, id)? else {
+        fail problem(THEME_NOT_FOUND)
+    }
+    let sections: Vec<Vec<str>> = [
+        theme_members(db, id, name, "confirmed")?,
+        theme_members(db, id, name, "suggested")?,
+        theme_members(db, id, name, "possible")?,
+        theme_members(db, id, name, "rejected")?,
+    ]
+    let groups = theme_thumbnails(db, sections)?
+    json_object([
+        ("confirmed", json_array(groups[0])),
+        ("description", quote(description)),
+        ("id", std.json.encode(id)),
+        ("name", quote(name)),
+        ("possible", json_array(groups[2])),
+        ("rejected", json_array(groups[3])),
+        ("suggested", json_array(groups[1])),
+    ])
+}
+
+priv fn review_theme(db: Db, input: std.json.Value) needs { Sqlite } fails { Problem } {
+    let id = integer(input, "id", 1, std.i64.MAX)?
+    let .Some(section) = field(input, "section").as_str() else {
+        fail problem("Choose a theme section")
+    }
+    let decision = field(input, "decision").as_str() ?? ""
+    let enabled: Option<bool> = match (section, decision) {
+        ("suggested" | "possible" | "rejected", "confirm") => .Some(true),
+        ("suggested" | "possible" | "confirmed", "reject") => .Some(false),
+        ("confirmed" | "rejected", "reset") => .None,
+        _ => fail problem("Invalid theme decision"),
+    }
+    let ids = field(input, "ids")
+    if !ids.is_array() || ids.len() < 1 || ids.len() > 800 {
+        fail problem("Select between 1 and 800 photos")
+    }
+    let .Some((name, description)) = theme_identity(db, id)? else {
+        fail problem(THEME_CHANGED)
+    }
+    if !(field(input, "name").as_str() is .Some(n) && n == name)
+        || !(field(input, "description").as_str() is .Some(d) && d == description) {
+        fail problem(THEME_CHANGED)
+    }
+
+    // Recheck all selections inside the caller's write transaction. Sorting the
+    // bounded list makes duplicate detection and lookup independent of hashing.
+    let selected: Vec<str> = Vec.with_capacity(ids.len())
+    for i in 0..ids.len() {
+        let .Some(value) = ids.at_view(i) else { fail problem(THEME_CHANGED) }
+        let .Some(photo) = value.as_str() else { fail problem(THEME_CHANGED) }
+        selected.push(move photo)
+    }
+    selected.sort()
+    for i in 1..selected.len() {
+        if selected[i - 1] == selected[i] { fail problem(THEME_CHANGED) }
+    }
+    let matched: u64 = 0
+    for photo in theme_members(db, id, name, section)? {
+        if (try selected.binary_search(photo)).is_ok() { matched += 1 }
+    }
+    if matched != selected.len() { fail problem(THEME_CHANGED) }
+
+    let encoded = ids.encode()
+    if enabled is .Some(enable) {
+        let _ = db.exec("""
+            INSERT INTO photo_themes (photo_id,name,enabled)
+            SELECT value,?2,?3 FROM json_each(?1) WHERE type='text'
+            ON CONFLICT (photo_id,name) DO UPDATE SET enabled=excluded.enabled
+            """, [.Text(encoded), .Text(name), db_bool(enable)])?
+    } else {
+        let _ = db.exec("""
+            DELETE FROM photo_themes WHERE name=?2 AND photo_id IN (SELECT value FROM json_each(?1))
+            """, [.Text(encoded), .Text(name)])?
+    }
+}
+
+priv fn theme_thumbnails(db: Db, sections: Vec<Vec<str>>) -> [Vec<str>; 4] needs { Sqlite } fails { Problem } {
+    // Keep membership order and aggregate badges for just these photos in the
+    // caller's read transaction.
+    let badges = thumbnail_badges_sql()
+    let rows = db.query("""
+        $MEMBERS, requested AS MATERIALIZED (
+            SELECT p.id,section.key AS section,photo.key AS position,
+                   coalesce(p.date_override,p.captured_at) AS captured_at
+            FROM json_each(?1) section, json_each(section.value) photo
+            JOIN photos p ON p.id=photo.value
+        ), $badges
+        SELECT section,id,captured_at,people,cats,themes FROM badges
+        ORDER BY section,position
+        """, [.Text(std.json.encode(sections)), .Real(THEME_FLOOR)])?
+    let groups: [Vec<str>; 4] = [[], [], [], []]
+    for row in rows {
+        let section = row.int(0)?
+        if section < 0 || section >= 4 { fail problem("Unknown theme section") }
+        groups[section.to_u64()].push(json_object([
+            ("captured_at", std.json.encode(row.opt_text(2)?)),
+            ("cats", std.json.encode(row.int(4)?)),
+            ("id", quote(row.text(1)?)),
+            ("people", std.json.encode(row.int(3)?)),
+            ("themes", std.json.encode(row.int(5)?)),
+        ]))
+    }
+    groups
+}
+
+priv fn theme_identity(db: Db, id: i64) -> Option<(str, str)> needs { Sqlite } fails { Problem } {
+    let rows = db.query("SELECT name,description FROM themes WHERE id=?", [.Int(id)])?
+    let .Some(row) = rows.get_view(0) else { return .None }
+    .Some((row.text(0)?, row.text(1)?))
+}
+
+priv fn theme_members(db: Db, id: i64, name: str, section: str) -> Vec<str> needs { Sqlite } fails { Problem } {
+    let rows = match section {
+        "confirmed" | "rejected" => db.query("""
+            SELECT m.photo_id $THEME_MANUAL_SQL AND t.id=?1 AND m.enabled=?2
+            ORDER BY coalesce(p.date_override,p.captured_at) DESC,m.photo_id
+            """, [.Int(id), db_bool(section == "confirmed")])?,
+        "suggested" => db.query("""
+            SELECT s.photo_id $THEME_AUTOMATIC_SQL AND s.theme_id=?1 AND s.score>=?2
+            ORDER BY s.score DESC,s.photo_id
+            """, [.Int(id), .Real(THEME_FLOOR)])?,
+        "possible" => return theme_possible(db, id, name)?,
+        _ => fail problem("Unknown theme section"),
+    }
+    let photos: Vec<str> = Vec.with_capacity(rows.len())
+    for row in rows { photos.push(row.text(0)?) }
+    photos
+}
+
+priv struct ThemeCandidate {
+    priv photo_id: str
+    priv score: f64
+}
+
+priv fn theme_possible(db: Db, id: i64, name: str) -> Vec<str> needs { Sqlite } fails { Problem } {
+    let dates = theme_linked_dates(db, name)?
+    let rows = db.query("""
+        SELECT s.photo_id,s.score,substr(coalesce(p.date_override,
+            CASE WHEN p.date_source IS NULL OR p.date_source IN ('camera','filename')
+            THEN p.captured_at END),1,10)
+        $THEME_AUTOMATIC_SQL AND s.theme_id=?1 AND s.score>=?2 AND s.score<?3
+        """, [.Int(id), .Real(THEME_REVIEW_FLOOR), .Real(THEME_FLOOR)])?
+    let ranked: Vec<ThemeCandidate> = Vec.with_capacity(rows.len())
+    for row in rows {
+        let score = row.real(1)?
+        // Calendar proximity never puts a photo in this band or on a frame.
+        if !dates.is_empty() && (row.opt_text(2) ?? .None) is .Some(day) && theme_near_date(day, dates) {
+            score += 0.02
+        }
+        ranked.push(ThemeCandidate { photo_id: row.text(0)?, score })
+    }
+    ranked.sort_by { left, right =>
+        if left.score > right.score { .Less }
+        else if left.score < right.score { .Greater }
+        else { std.text.cmp(left.photo_id, right.photo_id) }
+    }
+    let photos: Vec<str> = Vec.with_capacity(ranked.len())
+    for item in move ranked { photos.push(move item.photo_id) }
+    photos
+}
+
+priv fn theme_linked_dates(db: Db, name: str) -> Vec<RuleDates> needs { Sqlite } fails { Problem } {
+    let rows = db.query("""
+        SELECT kind,start,end FROM rules WHERE EXISTS (
+            SELECT 1 FROM json_each(rules.themes) WHERE value=?1 COLLATE NOCASE)
+        """, [.Text(name.clone())])?
+    let dates: Vec<RuleDates> = Vec.with_capacity(rows.len())
+    for row in rows {
+        dates.push(RuleDates.parse(row.text(0)?, row.opt_text(1)?, row.opt_text(2)?)?)
+    }
+    dates
+}
+
+priv fn theme_near_date(day: str, rules: [RuleDates]) -> bool {
+    for rule in rules {
+        if rule.near(day) { return true }
+    }
+    false
+}

@@ -1,3 +1,6 @@
+/.blood/
+/stillroom
+/src/resources.blood
 /target/
 /node_modules/
 /dist/

@@ -51,7 +51,7 @@ The clock is **offers, not days**. With one daily refresh and no manual uploads 
 
 These are comparison weights, not probabilities. If a person appears in several recent photos, the **strongest** historical weight counts, not the sum. Even the twelfth offer can keep a name from earning the novelty bonus.
 
-**Display history** in frame details shows the last eight photo offers, including failures, plus the latest confirmed one if it’s older. That’s a display limit, not a retention policy. Expiring a download doesn’t erase its history. [Deleting a photo](../src/engine/photos.rs) removes its images and labels but preserves the delivery record.
+**Display history** in frame details shows the last eight photo offers, including failures, plus the latest confirmed one if it’s older. That’s a display limit, not a retention policy. Expiring a download doesn’t erase its history. [Deleting a photo](../src/media.blood) removes its images and labels but preserves the delivery record.
 
 ### Repeating the exact photograph
 
@@ -69,7 +69,7 @@ Stillroom considers saved picks first, then fills missing ones in wake order. Ea
 
 ## Scoring reference for developers
 
-[The planner](../src/selection.rs) is deterministic. `PlanBatch` orders pending picks by the later of the scheduled wake and now, then by frame ID. `choose` breaks equal scores by ascending photo ID. `Match::of` filters first; `References::score` then adds the following terms. Larger scores win.
+[The planner](../src/selection.blood) is deterministic. `ensure_plans` orders pending picks by the later of the scheduled wake and now, then by frame ID. [Ranking](../src/ranking.blood) filters in `match_photo` before `score` adds the following terms. Larger scores win; `choose_plan` breaks ties by ascending photo ID.
 
 | Term | Calculation |
 | --- | --- |
@@ -82,8 +82,8 @@ Stillroom considers saved picks first, then fills missing ones in wake order. Ea
 
 The household penalty is `min(2, offers of this photo in the rotation) × (1 − bonus × clamp(2 × age − 1, 0, 1))`. Age is the position of its most recent qualifying household offer (newest = 1) divided by **N**.
 
-`References::new` uses `1 / (1 + (i / 3)²)` for this frame’s offers, with `i = 0` for the newest. Other frames’ latest offers, every frame’s latest confirmation and cached plans have weight 0.9. New plans have weight 1.0. Overlapping references keep the maximum. These weights affect names, scenes, years and recent repeats, not Calendar eligibility or the household window.
+`RankReferences.new` uses `1 / (1 + (i / 3)²)` for this frame’s offers, with `i = 0` for the newest. Other frames’ latest offers, every frame’s latest confirmation and cached plans have weight 0.9. New plans have weight 1.0. Overlapping references keep the maximum. These weights affect names, scenes, years and recent repeats, not Calendar eligibility or the household window.
 
-`Photo::visible_subjects` uses the same [cover crop](../src/device/rendition.rs) as rendering. For a named region covering fraction `a` of the crop, with largest visible subject area `m`, `VisibleSubjects::name_weight` is `min(1, 2 × √a × a/m)`. This discounts small companions even if the main subject is unnamed. `subject_variety` gives novelty only to names absent from history, reduced by their prominence in other plans. The square root applies to **visible area**, never to a person’s photo count.
+`RankPhoto.visible_subjects` uses the same [cover crop](../src/crop.blood) as rendering. For a named region covering fraction `a` of the crop, with largest visible subject area `m`, `VisibleSubjects.name_weight` is `min(1, 2 × √a × a/m)`. This discounts small companions even if the main subject is unnamed. `subject_variety` gives novelty only to names absent from history, reduced by their prominence in other plans. The square root applies to **visible area**, never to a person’s photo count.
 
-For changes, follow `load_history` and `load_photos` for the two windows, [plan invalidation](../src/engine.rs), [scheduled offers and acknowledgements](../src/engine/protocol.rs) and [Show now](../src/engine/frames.rs). The planner tests in `src/selection.rs` cover eligibility, cached plans, simultaneous wakes, crop visibility and rotation beyond 12 offers.
+For changes, follow `load_offer_history` and `RankLibrary.load` for the two windows, [plan invalidation](../src/migrations.blood), [scheduled offers and acknowledgements](../src/protocol.blood) and [Show now](../src/frames.blood). The [planner tests](../src/selection_tests.blood) cover eligibility, cached plans, wake order and rotation beyond 12 offers.

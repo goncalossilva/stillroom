@@ -1,0 +1,176 @@
+namespace stillroom
+
+/// Keep a bounded set of connections. Explicit HTTP/1 streaming lets us check
+/// headers before the body and spool a 256 MiB upload without retaining it in RAM.
+priv fn serve(settings: Settings, address: std.sys.SocketAddr)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Process, Sqlite, std.os.Libc, std.tasks.Tasks } fails { Problem } {
+    let listener = std.sys.Net.listen(address, std.sys.ListenOptions {}) catch { e => fail problem(std.text.show(e)) }
+    defer std.sys.Net.close_quiet(move listener)
+    let resources = Resources.new()
+    defer Resources.close(move resources)
+    scope {
+        let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..16 {
+            let worker = fork { accept_connections(settings, resources, listener) }
+            workers.push_linear(move worker)
+        }
+        for worker in move workers { std.tasks.Task.join_ok(move worker) }
+    }
+}
+
+priv fn accept_connections(settings: Settings, resources: Resources, listener: std.os.Fd)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Process, Sqlite, std.os.Libc, std.tasks.Tasks } {
+    while true {
+        let client = std.sys.Net.accept(listener) catch { e => {
+            if !e.is_interrupted() { std.time.sleep(std.time.millis(20)) }
+            continue
+        } }
+        defer std.sys.Net.close_quiet(move client)
+        // A disconnect ends this connection, not the worker accepting the next one.
+        connection(settings, resources, client) catch { std.sys.IoError { .. } => continue }
+    }
+}
+
+priv fn connection(settings: Settings, resources: Resources, fd: std.os.Fd)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Process, Sqlite, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+    std.sys.Net.set_nonblocking(fd, true)?
+    if !local_peer(fd) {
+        write_reply(fd, failure(403, "Trusted LAN access only"), true, false)?
+        return
+    }
+    let conn = http.Conn.open(http.Config {}, 0)
+    for i in 0..256 {
+        let timer = std.time.Timer.start()
+        let scan: u64 = 0
+        let (head, end) = loop {
+            match http.next_head(conn.rx.view_range(conn.at, conn.rx.len()), mut scan) {
+                .More => if !receive(fd, mut conn, timer, 15000)? { return },
+                .Refused { status, .. } => { write_reply(fd, failure(status, "Bad request"), true, false)?; return },
+                .Whole { head, end } => break (head, end),
+            }
+        }
+        let close = !head.keep_alive || i == 255
+        let reply = try {
+            let req = request(settings, conn.rx.view_range(conn.at, conn.rx.len()), head)?
+            let config = http.Config { max_body: req.limit(), idle_ms: if req.limit() == UPLOAD_LIMIT { 180000 } else { 60000 } }
+            let begin = conn.begin_body_stream(config, head, end, timer.elapsed_ms())
+            if begin is .Refused { status } { fail reject(status, "Request body too large") }
+            if head.expect_continue { std.sys.Net.send(fd, b"HTTP/1.1 100 Continue\r\n\r\n")? }
+            if req.method == .Post && req.path == "/api/photos" {
+                upload(settings, resources, req.name, fd, mut conn, config, timer)?
+            } else {
+                let body = std.bytes.Bytes.new()
+                receive_body(fd, mut conn, config, timer) { chunk => body.push_bytes(chunk) }?
+                if req.path == "/api/updates" && req.method == .Get {
+                    events(settings, resources, fd)?
+                    return
+                }
+                respond(settings, resources, req, body)?
+            }
+        } catch {
+            http.Answered { answer } => { close = true; answer },
+            _ => ?,
+        }
+        write_reply(fd, move reply, close, head.method == .Head)?
+        if close { return }
+    }
+}
+
+priv fn receive_body(fd: std.os.Fd, mut conn: http.Conn, config: http.Config, timer: std.time.Timer,
+    consume: |[u8]| -> () fails E)
+    needs { std.sys.Net, std.sys.Clock, std.os.Libc } fails { std.sys.IoError, http.Answered, E } {
+    let buf = std.bytes.Bytes.new()
+    loop {
+        match conn.take_body_chunk(config, mut buf, timer.elapsed_ms()) {
+            .Complete => return,
+            .Refused { status } => fail reject(status, "Invalid request body"),
+            .NeedMore => if !receive(fd, mut conn, timer, config.idle_ms)? { fail reject(408, "Request timed out") },
+            .Data { complete, .. } => {
+                consume(buf.view_of())?
+                if complete { return }
+                buf.clear()
+            },
+        }
+    }
+}
+
+priv fn receive(fd: std.os.Fd, mut conn: http.Conn, timer: std.time.Timer, timeout: u64) -> bool
+    needs { std.sys.Net, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+    let elapsed = timer.elapsed_ms()
+    if elapsed >= timeout || std.os.term_poll(fd.borrow().raw_fd(), std.os.POLLIN, (timeout - elapsed).to_i32()) <= 0 { return false }
+    std.sys.Net.recv_upto(fd, mut conn.rx, 65536)? != 0
+}
+
+priv fn write_reply(fd: std.os.Fd, move reply: http.Response, close: bool, head: bool)
+    needs { std.sys.Net, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+    reply.headers.push(POLICIES)
+    let bytes = std.bytes.Bytes.new()
+    http.write_response(mut bytes, move reply, http.date_header(std.sys.Clock.wall()), close, if head { .HeadOnly } else { .Full })
+    send_bytes(fd, bytes)?
+}
+
+priv fn send_bytes(fd: std.os.Fd, bytes: std.bytes.Bytes) needs { std.sys.Net, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+    let timer = std.time.Timer.start()
+    let sent: u64 = 0
+    while sent < bytes.len() {
+        let size = std.sys.Net.send_from(fd, bytes, sent) catch { e => {
+            if !(e.kind is .WouldBlock) { fail e }
+            let elapsed = timer.elapsed_ms()
+            if elapsed >= 30000 || std.os.term_poll(fd.borrow().raw_fd(), std.os.POLLOUT, (30000 - elapsed).to_i32()) <= 0 { fail e }
+            continue
+        } }
+        if size == 0 { fail std.sys.io(.BrokenPipe, "") }
+        sent += size
+    }
+}
+
+priv fn events(settings: Settings, resources: Resources, fd: std.os.Fd)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Fs, Sqlite, std.os.Libc } fails { std.sys.IoError, http.Answered } {
+    if !resources.events.try_acquire_one() { fail reject(503, "Too many event streams") }
+    defer resources.events.release(1)
+    let db = Db.open(settings.path) catch { _ => fail reject(500, "Could not open the catalog") }
+    defer Db.close(move db)
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Accel-Buffering: no\r\nConnection: close\r\n$POLICIES\r\n")
+    let last = ""
+    let idle: u64 = 0
+    loop {
+        let current = revisions(db) catch { Problem { .. } => return }
+        if last != current {
+            buf.push_str("event: update\ndata: $current\n\n")
+            last = move current
+            idle = 0
+        } else if idle >= 7 {
+            buf.push_str(": keep-alive\n\n")
+            idle = 0
+        }
+        if !buf.is_empty() { send_bytes(fd, buf)?; buf.clear() }
+        if std.os.term_poll(fd.borrow().raw_fd(), std.os.POLLIN, 2000) != 0 { return }
+        idle += 1
+    }
+}
+
+priv fn local_peer(fd: std.os.Fd) -> bool needs { std.os.Libc } {
+    let addr = std.os.SockAddrIn { len: 0, family: 0, port: 0, addr: 0, zero: [0u8; 120] }
+    let size = std.os.SockLen { len: 128 }
+    let _ = std.os.Libc.getpeername(fd.borrow().raw_fd(), mut addr, mut size) catch { std.os.Errno { .. } => return false }
+    let peer = std.os.sockaddr_decode(addr, size.len) catch { std.os.Errno { .. } => return false }
+    local_ip(peer.ip())
+}
+
+priv fn local_ip(ip: std.sys.IpAddr) -> bool {
+    match ip {
+        .V4(v4) => {
+            let b = v4.octets()
+            device_private(v4) || b[0] == 127 || (b[0] == 169 && b[1] == 254)
+        },
+        .V6(v6) => {
+            let b = v6.octets()
+            if (b[0] & 254) == 252 || (b[0] == 254 && (b[1] & 192) == 128) { return true }
+            for i in 0..10 { if b[i] != 0 { return false } }
+            if b[10] == 255 && b[11] == 255 { return local_ip(.V4(std.sys.Ipv4Addr.from_octets([b[12], b[13], b[14], b[15]]))) }
+            for i in 10..15 { if b[i] != 0 { return false } }
+            b[15] == 1
+        },
+    }
+}

@@ -1,0 +1,326 @@
+namespace stillroom
+
+priv const SUBJECT_CHANGED: str = "This group changed. Review it again before saving."
+priv const SUBJECT_NOT_FOUND: str = "Subject not found"
+
+// A photo edit can shrink a group before the worker refreshes its cached pair.
+priv const MATCH_PAIR: str = """
+    CASE WHEN count(pair) FILTER (
+        WHERE label IS NULL AND suggestion IS NULL AND NOT excluded AND pair > 0
+    ) = count(*) AND count(DISTINCT pair) = 1
+        AND count(DISTINCT group_size) = 1 AND count(*) = group_size THEN pair END
+    """
+
+priv fn subjects(db: Db) -> str needs { Sqlite } fails { Problem } {
+    // SQLite takes the bare columns from the single max(): favor a recognizable,
+    // large portrait, never a suggestion.
+    let sql = """
+        $MEMBERS
+        SELECT id,photo_id,x,y,w,h,recognizable,excluded,captured_at,body_only,subject,kind,label,
+               count(DISTINCT photo_id) FILTER (WHERE suggestion IS NULL) AS photos,
+               count(*) FILTER (WHERE suggestion IS NULL) AS appearances, count(suggestion),
+               count(DISTINCT photo_id) FILTER (WHERE label IS NOT NULL AND recognizable AND NOT excluded),
+               max(CASE WHEN suggestion IS NULL THEN recognizable + w*h ELSE -1 END) AS quality,
+               $MATCH_PAIR,
+               coalesce((SELECT preference FROM subject_preferences p
+                         WHERE p.kind=members.kind AND p.name=members.label),'normal') AS preference
+        FROM members LEFT JOIN subject_matches ON region_id=id
+        GROUP BY subject HAVING count(*) > count(suggestion)
+        ORDER BY label IS NULL, appearances DESC, label COLLATE NOCASE, quality DESC, subject
+        """
+    let groups: Vec<str> = []
+    for row in db.query(sql, [])? {
+        groups.push(json_object([
+            ("cover", subject_appearance(row)?), ("key", row.json(10)?), ("kind", row.json(11)?),
+            ("name", row.json(12)?), ("photos", row.json(13)?), ("count", row.json(14)?),
+            ("suggestions", row.json(15)?), ("examples", row.json(16)?),
+            ("match", row.json(18)?), ("preference", row.json(19)?)
+        ]))
+    }
+    json_array(groups)
+}
+
+priv fn subject(db: Db, id: str) -> str needs { Sqlite } fails { Problem } {
+    // Use a region id to keep names out of request URLs.
+    let sql = """
+        $MEMBERS, selected AS MATERIALIZED (
+            SELECT * FROM members WHERE subject=(SELECT subject FROM members WHERE id=?1)
+        ), requested AS MATERIALIZED (
+            SELECT DISTINCT photo_id AS id FROM selected WHERE suggestion IS NULL
+        ), ${thumbnail_badges_sql()}
+        SELECT s.id,s.photo_id,s.x,s.y,s.w,s.h,s.recognizable,s.excluded,s.captured_at,s.body_only,
+               s.subject,s.suggestion IS NOT NULL,
+               s.kind='person' AND s.label IS NULL AND s.suggestion IS NULL AND s.recognizable AND NOT s.excluded,
+               b.people,b.cats,b.themes
+        FROM selected s LEFT JOIN badges b ON b.id=s.photo_id
+        ORDER BY s.captured_at DESC,s.photo_id,s.id
+        """
+    let rows = db.query(sql, [.Text(id.clone()), .Real(THEME_FLOOR)])?
+    if rows.is_empty() { fail problem(SUBJECT_NOT_FOUND) }
+    let key = rows[0].text(10)?
+    let suggestions: Vec<str> = []
+    let members: Vec<str> = []
+    let can_match = true
+    for row in rows {
+        if !row.flag(12)? { can_match = false }
+        let member = subject_appearance(row)?
+        if row.flag(11)? {
+            suggestions.push(move member)
+        } else {
+            members.push(extend_json(member, [
+                ("people", row.json(13)?), ("cats", row.json(14)?), ("themes", row.json(15)?)
+            ]))
+        }
+    }
+    let likely = if can_match { likely_matches(db, key)? } else { "[]" }
+    json_object([
+        ("key", quote(key)), ("members", json_array(members)),
+        ("suggestions", json_array(suggestions)), ("likely_matches", likely)
+    ])
+}
+
+priv fn subject_appearance(row: Row) -> str fails { Problem } {
+    json_object([
+        ("id", row.json(0)?), ("photo_id", row.json(1)?), ("x", row.json(2)?), ("y", row.json(3)?),
+        ("w", row.json(4)?), ("h", row.json(5)?), ("recognizable", std.json.encode(row.flag(6)?)),
+        ("excluded", std.json.encode(row.flag(7)?)), ("captured_at", row.json(8)?),
+        ("body_only", std.json.encode(row.flag(9)?))
+    ])
+}
+
+// The caller owns the transaction and queues a worker pass only on true.
+priv fn edit_subject(db: Db, input: std.json.Value) -> bool needs { Sqlite, std.sys.Random } fails { Problem } {
+    let op = text(input, "op", 16)?
+    if op == "assign" {
+        assign_subjects(db, input)?
+        return true
+    }
+    if op == "review" {
+        review_subjects(db, input)?
+        return true
+    }
+    if op == "edit" { return edit_named_subject(db, input)? }
+
+    let key = text(input, "key", ID_LIMIT)?
+    let group = SubjectGroup.load(db, key, .None)?
+    let ids = subject_selection(input, "ids", false)?
+    match op {
+        "confirm" | "reject" => {
+            let .Some(name) = group.name else { fail problem(SUBJECT_CHANGED) }
+            if !ids.is_subset(group.suggestions) { fail problem(SUBJECT_CHANGED) }
+            for id in ids.items_view() {
+                if op == "confirm" { save_label(db, id, name)? } else { reject_name(db, id, name)? }
+            }
+            invalidate_matches(db, ids.items_view())?
+        },
+        "split" => {
+            let original = subject_selection(input, "member_ids", false)?
+            if !same_members(original, group.members) || !ids.is_subset(group.members) || ids.len() == group.members.len() {
+                fail problem(SUBJECT_CHANGED)
+            }
+            let rest = Set.difference(move original, ids)
+            record_separation(db, ids.items_view(), rest.items_view())?
+            pin_subject(db, ids.items_view(), group.name, op)?
+            invalidate_matches(db, group.members.items_view())?
+        },
+        "name" | "merge" | "separate" => {
+            // Never decide a new appearance that arrived after review began.
+            if !same_members(ids, group.members) { fail problem(SUBJECT_CHANGED) }
+            if op == "name" {
+                let name = text(input, "name", NAME_LIMIT)?
+                group.validate_name(db, name)?
+                let preference = group.preference(db)?
+                group.name_as(db, name)?
+                if preference != "normal" { group.save_preference(db, name, preference)? }
+                invalidate_matches(db, group.members.items_view())?
+            } else {
+                let target_key = text(input, "target", ID_LIMIT)?
+                let target = SubjectGroup.load(db, target_key, .None)?
+                if group.kind != target.kind || same_members(ids, target.members) { fail problem(SUBJECT_CHANGED) }
+                let target_ids = subject_selection(input, "target_ids", false)?
+                if !same_members(target_ids, target.members) { fail problem(SUBJECT_CHANGED) }
+                if op == "separate" || field(input, "recommended").as_bool() == .Some(true) {
+                    validate_review(db, [
+                        ReviewSide { key: move key, ids: move ids },
+                        ReviewSide { key: move target_key, ids: move target_ids }
+                    ])?
+                }
+                if op == "merge" && target.name is .Some(name) {
+                    group.name_as(db, name)?
+                } else if op == "merge" && group.name is .Some(name) {
+                    target.name_as(db, name)?
+                } else {
+                    decide_unnamed(db, op == "separate", group.members, target.members)?
+                }
+                let both = group.members.items()
+                both.append_move(target.members.items())
+                invalidate_matches(db, both)?
+            }
+        },
+        _ => fail problem("Unknown subject operation")
+    }
+    true
+}
+
+priv fn edit_named_subject(db: Db, input: std.json.Value) -> bool needs { Sqlite } fails { Problem } {
+    let key = exact_subject_text(input, "key", ID_LIMIT)?
+    let previous_name = exact_subject_text(input, "previous_name", NAME_LIMIT)?
+    let name = text(input, "name", NAME_LIMIT)?
+    let preference = subject_preference(input, "preference")?
+    let previous = subject_preference(input, "previous_preference")?
+    let group = SubjectGroup.load(db, key, .Some(previous_name.clone()))?
+    let ids = subject_selection(input, "ids", true)?
+    if !same_members(ids, group.members) || group.preference(db)? != previous { fail problem(SUBJECT_CHANGED) }
+    let renamed = previous_name != name
+    if renamed {
+        group.validate_name(db, name)?
+        group.name_as(db, name)?
+        invalidate_matches(db, group.members.items_view())?
+    }
+    if renamed || preference != previous {
+        group.save_preference(db, name, preference)?
+        invalidate_library(db)?
+    }
+    renamed
+}
+
+priv struct SubjectGroup {
+    name: Option<str>,
+    kind: str,
+    members: Set<str>,
+    suggestions: Set<str>
+}
+
+priv fn SubjectGroup.load(db: Db, key: str, previous: Option<str>) -> SubjectGroup needs { Sqlite } fails { Problem } {
+    let sql = "$MEMBERS SELECT id,kind,label,suggestion FROM members WHERE subject=?"
+    let group = SubjectGroup { name: .None, kind: "", members: Set.new(), suggestions: Set.new() }
+    // The cover and other confirmed members can spell the same name differently.
+    let name_matches = previous.is_none()
+    for row in db.query(sql, [.Text(key.clone())])? {
+        if row.is_null(3) {
+            group.kind = row.text(1)?
+            group.name = row.opt_text(2)?
+            let _ = group.members.insert(row.text(0)?)
+            if group.name == previous { name_matches = true }
+        } else {
+            let _ = group.suggestions.insert(row.text(0)?)
+        }
+    }
+    if group.members.is_empty() || !name_matches { fail problem(SUBJECT_CHANGED) }
+    group
+}
+
+priv fn SubjectGroup.validate_name(group: SubjectGroup, db: Db, name: str) needs { Sqlite } fails { Problem } {
+    if group.name is .Some(old) && old.eq_ignore_ascii_case(name) { return }
+    if db.one("SELECT EXISTS(SELECT 1 FROM labels WHERE name=?)", [.Text(name.clone())])?.flag(0)? {
+        fail problem("That name is already in use. Merge the subjects instead.")
+    }
+}
+
+priv fn SubjectGroup.preference(group: SubjectGroup, db: Db) -> str needs { Sqlite } fails { Problem } {
+    let sql = "SELECT coalesce((SELECT preference FROM subject_preferences WHERE kind=? AND name=?),'normal')"
+    db.one(sql, [.Text(group.kind.clone()), db_text(group.name)])?.text(0)?
+}
+
+priv fn SubjectGroup.save_preference(group: SubjectGroup, db: Db, name: str, preference: str) needs { Sqlite } fails { Problem } {
+    if preference == "normal" {
+        let _ = db.exec("DELETE FROM subject_preferences WHERE kind=? AND name=?",
+                        [.Text(group.kind.clone()), .Text(name.clone())])?
+    } else {
+        let sql = """
+            INSERT INTO subject_preferences (kind,name,preference) VALUES (?1,?2,?3)
+            ON CONFLICT (kind,name) DO UPDATE SET name=excluded.name,preference=excluded.preference
+            """
+        let _ = db.exec(sql, [.Text(group.kind.clone()), .Text(name.clone()), .Text(preference.clone())])?
+    }
+}
+
+priv fn SubjectGroup.name_as(group: SubjectGroup, db: Db, name: str) needs { Sqlite } fails { Problem } {
+    let .Some(old) = group.name else {
+        for id in group.members.items_view() { save_label(db, id, name)? }
+        return
+    }
+    let params: Vec<Cell> = [.Text(old.clone()), .Text(name.clone()), .Text(group.kind.clone())]
+    let regions = "(SELECT id FROM regions WHERE kind=?3)"
+    let _ = db.exec("UPDATE labels SET name=?2 WHERE name=?1 AND region_id IN $regions", params)?
+    let _ = db.exec("UPDATE OR IGNORE rejections SET name=?2 WHERE name=?1 AND region_id IN $regions", params)?
+    if !old.eq_ignore_ascii_case(name) {
+        let _ = db.exec("DELETE FROM rejections WHERE name=?1 AND region_id IN (SELECT id FROM regions WHERE kind=?2)",
+                        [.Text(old.clone()), .Text(group.kind.clone())])?
+    }
+    let _ = db.exec("UPDATE regions SET suggested_name=?2 WHERE suggested_name=?1 COLLATE NOCASE AND kind=?3", params)?
+    // Calendar names span kinds. Keep the old name if still used, and deduplicate on merge.
+    let sql = """
+        UPDATE rules SET names=(SELECT json_group_array(name) FROM (
+            SELECT DISTINCT CASE WHEN value=?1 COLLATE NOCASE THEN ?2 ELSE value END COLLATE NOCASE AS name
+            FROM json_each(rules.names)
+            UNION SELECT ?1 WHERE ?1<>?2 COLLATE NOCASE AND EXISTS(SELECT 1 FROM labels WHERE name=?1)))
+        WHERE EXISTS(SELECT 1 FROM json_each(rules.names) WHERE value=?1 COLLATE NOCASE)
+        """
+    let _ = db.exec(sql, params[..2])?
+}
+
+priv fn subject_preference(input: std.json.Value, key: str) -> str fails { Problem } {
+    let value = field(input, key).as_str() ?? ""
+    if value == "normal" || value == "more_often" || value == "favorite" { return value }
+    fail problem("$key must be normal, more_often or favorite")
+}
+
+priv fn exact_subject_text(input: std.json.Value, key: str, limit: u64) -> str fails { Problem } {
+    let value = text(input, key, limit)?
+    if field(input, key).as_str() != .Some(value.clone()) { fail problem(SUBJECT_CHANGED) }
+    value
+}
+
+priv fn subject_selection(input: std.json.Value, key: str, unique: bool) -> Set<str> fails { Problem } {
+    let .List(items) = field(input, key) else { fail problem("Select appearances first") }
+    if items.len() == 0 { fail problem("Select appearances first") }
+    let ids: Set<str> = Set.new()
+    for item in items.view_of() {
+        let .Some(id) = item.as_str() else { fail problem(SUBJECT_CHANGED) }
+        if !ids.insert(move id) && unique { fail problem(SUBJECT_CHANGED) }
+    }
+    ids
+}
+
+priv fn same_members(left: Set<str>, right: Set<str>) -> bool {
+    left.len() == right.len() && left.is_subset(right)
+}
+
+priv fn pin_subject(db: Db, ids: [str], old: Option<str>, op: str) needs { Sqlite, std.sys.Random } fails { Problem } {
+    let cluster = "manual:$op:${uuid()?}"
+    for id in ids {
+        if old is .Some(name) {
+            let _ = db.exec("DELETE FROM labels WHERE region_id=?", [.Text(id.clone())])?
+            reject_name(db, id, name)?
+        }
+        let _ = db.exec("UPDATE regions SET cluster_id=?,suggested_name=NULL WHERE id=?",
+                        [.Text(cluster.clone()), .Text(id.clone())])?
+    }
+}
+
+priv fn decide_unnamed(db: Db, separate: bool, left: Set<str>, right: Set<str>) needs { Sqlite, std.sys.Random } fails { Problem } {
+    if separate {
+        record_separation(db, left.items_view(), right.items_view())?
+    } else {
+        let ids = left.items()
+        ids.append_move(right.items())
+        pin_subject(db, ids, .None, "merge")?
+    }
+}
+
+priv fn record_separation(db: Db, left: [str], right: [str]) needs { Sqlite, std.sys.Random } fails { Problem } {
+    let decision = uuid()?
+    let sql = "INSERT INTO subject_separations VALUES (?,?,?)"
+    for id in left { let _ = db.exec(sql, [.Text(id.clone()), .Text(decision.clone()), .Int(0)])? }
+    for id in right { let _ = db.exec(sql, [.Text(id.clone()), .Text(decision.clone()), .Int(1)])? }
+}
+
+priv fn invalidate_matches(db: Db, ids: [str]) needs { Sqlite } fails { Problem } {
+    // Invalidate both halves even when only one side was edited.
+    let sql = """
+        DELETE FROM subject_matches WHERE pair IN
+        (SELECT pair FROM subject_matches WHERE region_id IN (SELECT value FROM json_each(?)))
+        """
+    let _ = db.exec(sql, [.Text(std.json.encode(ids.to_vec()))])?
+}

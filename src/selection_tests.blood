@@ -1,0 +1,120 @@
+namespace stillroom
+
+test "selection rejects malformed or unsafe embedding components before comparing scenes" {
+    let vector = embedding([0, 0, 128, 63, 0, 0, 0, 191])
+    assert vector.len() == 2 && vector[0] == 1.0 && vector[1] == -0.5
+    assert embedding([0, 0, 0]).is_empty()
+    assert embedding([0, 0, 128, 63, 0, 0, 192, 127]).is_empty()
+    assert embedding([1, 0, 128, 191]).is_empty()
+}
+
+test "selection ranks in wake order, honors cached plans and replans late frames by local day" {
+    provide { std.sys.SystemFs, Sqlite } {
+        let db = Db.open(":memory:")?
+        defer Db.close(move db)
+        db.script(SCHEMA)?
+        db.script("""
+            UPDATE config SET timezone='UTC';
+            INSERT INTO frames(id,name,host,orientation,width,height,token,next_wake) VALUES
+                ('hall','Hall','offline','portrait',480,800,'h','2026-06-24T10:00:00Z'),
+                ('kitchen','Kitchen','offline','portrait',480,800,'k','2026-06-24T08:00:00Z');
+            INSERT INTO photos(id,width,height,thumb,source) VALUES
+                ('second',480,800,'a','a'),('first',480,800,'b','b');
+            """)?
+        let cal = Calendar.load(db)?
+        ensure_plans(db, cal, 0)?
+        assert db.one("SELECT photo_id FROM plans WHERE frame_id='kitchen'", [])?.text(0)? == "first"
+        assert db.one("SELECT photo_id FROM plans WHERE frame_id='hall'", [])?.text(0)? == "second"
+        db.script("DELETE FROM plans WHERE frame_id='hall'; UPDATE plans SET reason='saved';")?
+        ensure_plans(db, cal, 0)?
+        assert db.one("SELECT reason FROM plans WHERE frame_id='kitchen'", [])?.text(0)? == "saved"
+        assert db.one("SELECT photo_id FROM plans WHERE frame_id='hall'", [])?.text(0)? == "second"
+        ensure_plans(db, cal, parse_stamp("2026-06-25T00:01:00Z")?)?
+        let first = db.one("SELECT photo_id,local_day,slot FROM plans WHERE frame_id='hall'", [])?
+        assert first.text(0)? == "first" && first.text(1)? == "2026-06-25"
+        assert first.text(2)? == "2026-06-24T10:00:00Z"
+    }
+}
+
+test "selection applies calendar filters before scoring scene, year and event proximity" {
+    provide { std.sys.SystemFs, Sqlite } {
+        let db = Db.open(":memory:")?
+        defer Db.close(move db)
+        db.script(SCHEMA)?
+        db.script("""
+            UPDATE config SET timezone='UTC';
+            INSERT INTO frames(id,name,host,orientation,width,height,token,next_wake)
+                VALUES ('hall','Hall','offline','portrait',480,800,'h','2026-06-24T08:00:00Z');
+            INSERT INTO rules(title,kind,start,frame_ids,names,themes,priority)
+                VALUES ('Birthday','annual','06-24','[]','["Ana"]','["Sea"]',1);
+            INSERT INTO photos(id,width,height,thumb,source,model,captured_at,embedding) VALUES
+                ('last',480,800,'a','a','m','2025-06-24',x'0000803f00000000'),
+                ('burst',480,800,'b','b','m','2012-06-24',x'0000803f00000000'),
+                ('other',480,800,'c','c','m','2025-06-24',x'000000000000803f'),
+                ('older',480,800,'d','d','m','2012-06-25T23:59:00-03:00',x'000000000000803f');
+            UPDATE photos SET date_source='filename' WHERE id='older';
+            INSERT INTO regions(id,photo_id,kind,x,y,w,h,embedding,model)
+                SELECT id,id,'person',.1,.1,.4,.4,x'01','yunet' FROM photos;
+            INSERT INTO labels SELECT id,'ANA' FROM regions WHERE id<>'older';
+            UPDATE regions SET suggested_name='ana' WHERE id='older';
+            INSERT INTO themes(id,name) VALUES (100,'Sea');
+            INSERT INTO theme_scores SELECT id,100,.65 FROM photos;
+            INSERT INTO deliveries(frame_id,slot,pull_id,photo_id,offered_at,next_wake,confirmed,expires_at,reason,width,height,orientation)
+                VALUES ('hall','slot','p','last','2026-06-23T08:00:00Z','',1,'','',480,800,'portrait');
+            """)?
+        let cal = Calendar.load(db)?
+        ensure_plans(db, cal, 0)?
+        let pick = db.one("SELECT photo_id,reason FROM plans", [])?
+        assert pick.text(0)? == "older"
+        assert pick.text(1)? == "Birthday: Picked from 4 available photos matching this rule. Stillroom suggested Ana. It matches the “Sea” theme. The filename suggests it was taken June 25, 2012, close to June 24 on the calendar."
+        db.script("DELETE FROM plans; INSERT INTO photo_themes SELECT id,'sea',0 FROM photos;")?
+        ensure_plans(db, cal, 0)?
+        let empty = db.one("SELECT photo_id,reason FROM plans", [])?
+        assert empty.is_null(0)
+        assert empty.text(1)? == "Birthday: no available photo matches the selected names and themes. Keep the current picture."
+        db.script("DELETE FROM plans; UPDATE photo_themes SET enabled=1 WHERE photo_id='last';")?
+        ensure_plans(db, cal, 0)?
+        assert db.one("SELECT reason FROM plans", [])?.text(0)? == "Birthday: The only available photo matching this rule. You tagged Ana. It matches the “Sea” theme. A frame previously confirmed displaying this photo."
+    }
+}
+
+test "selection balances favorites against the whole rotation, ignoring failed offers" {
+    provide { std.sys.SystemFs, Sqlite } {
+        let db = Db.open(":memory:")?
+        defer Db.close(move db)
+        db.script(SCHEMA)?
+        db.script("""
+            UPDATE config SET timezone='UTC';
+            INSERT INTO frames(id,name,host,orientation,width,height,token,next_wake) VALUES
+                ('hall','Hall','offline','portrait',480,800,'h','2026-06-24T08:00:00Z'),
+                ('kitchen','Kitchen','offline','portrait',480,800,'k','2026-06-24T08:00:00Z');
+            INSERT INTO plans(frame_id,slot,local_day,reason)
+                SELECT id,next_wake,'2026-06-24','Hold' FROM frames WHERE id='kitchen';
+            INSERT INTO rules(title,kind,start,frame_ids,names,themes,priority)
+                VALUES ('Birthday','annual','06-24','[]','["Ana","Pip"]','[]',1);
+            WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<128)
+            INSERT INTO photos(id,width,height,thumb,source,embedding,model)
+                SELECT printf('%03d',n),480,800,'t','s',zeroblob(2048),'fixture' FROM seq;
+            INSERT INTO regions(id,photo_id,kind,x,y,w,h) VALUES
+                ('a','001','person',.1,.1,.4,.4),('p','002','cat',.1,.1,.4,.4);
+            INSERT INTO labels VALUES ('a','Ana'),('p','Pip');
+            INSERT INTO subject_preferences VALUES ('cat','pip','favorite');
+            INSERT INTO deliveries(frame_id,slot,pull_id,photo_id,offered_at,next_wake,confirmed,expires_at,reason,width,height,orientation)
+                SELECT 'kitchen',id,id,id,id,'',1,'','',480,800,'portrait' FROM photos WHERE id BETWEEN '002' AND '065';
+            """)?
+        let cal = Calendar.load(db)?
+        ensure_plans(db, cal, 0)?
+        assert db.one("SELECT photo_id FROM plans WHERE frame_id='hall'", [])?.text(0)? == "001"
+        db.script("""
+            DELETE FROM plans WHERE frame_id='hall';
+            INSERT INTO deliveries(frame_id,slot,pull_id,photo_id,offered_at,next_wake,confirmed,expires_at,reason,width,height,orientation)
+                SELECT 'kitchen',id,id,id,id,'',1,'','',480,800,'portrait' FROM photos WHERE id BETWEEN '066' AND '097';
+            INSERT INTO deliveries(frame_id,slot,pull_id,photo_id,offered_at,next_wake,confirmed,expires_at,reason,width,height,orientation)
+                VALUES ('kitchen','098','098','002','098','',0,'','',480,800,'portrait');
+            """)?
+        ensure_plans(db, cal, 0)?
+        let late = db.one("SELECT photo_id,reason FROM plans WHERE frame_id='hall'", [])?
+        assert late.text(0)? == "002" && late.text(1)?.ends_with("This photo was offered before.")
+        assert db.one("SELECT reason FROM plans WHERE frame_id='kitchen'", [])?.text(0)? == "Hold"
+    }
+}

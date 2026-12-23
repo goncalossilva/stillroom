@@ -1,0 +1,105 @@
+namespace stillroom
+
+priv const OK_JSON: str = "{\"ok\":true}"
+priv const UPLOAD_LIMIT: u64 = 256 * 1024 * 1024
+priv const POLICIES: str = "Cross-Origin-Resource-Policy: same-origin\r\nReferrer-Policy: no-referrer\r\nCache-Control: private, no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n"
+
+pub struct WebRequest {
+    path: str,
+    query: Map<str, str>,
+    method: http.Method,
+    token: str,
+    name: str,
+}
+
+/// Check the peer and headers before accepting a single byte into an upload file.
+priv fn request(settings: Settings, rx: [u8], head: http.RequestHead) -> WebRequest fails { http.Answered } {
+    let target = span_text(rx, head.target)?
+    if !target.starts_with("/") { fail reject(400, "Bad request") }
+    let parts = std.text.splitn(target, "?", 2)
+    let path = parts[0]
+    let host = header(rx, head, "host")?
+    let health = path == "/up" && (trusted_host(host, "127.0.0.1") || trusted_host(host, "[::1]") || trusted_host(host, "localhost"))
+    if !trusted_host(host, settings.host) && !health { fail reject(400, "Bad request") }
+    if path.starts_with("/eink_") && head.method != .Get {
+        fail http.Answered { answer: failure(405, "Canvas requests require GET").with_header("Allow", "GET") }
+    }
+    if head.method == .Post {
+        if path != "/api/subjects" && path != "/api/photos" && path != "/api/action" { fail reject(405, "Method not allowed") }
+        if header(rx, head, "origin")? != settings.origin { fail reject(403, "Use the configured dashboard origin") }
+        let expected = if path == "/api/photos" { "application/octet-stream" } else { "application/json" }
+        let mime = std.text.splitn(header(rx, head, "content-type")?, ";", 2)[0].trim()
+        if !std.text.eq_ignore_ascii_case(mime, expected) { fail reject(415, "Expected $expected") }
+    } else if head.method != .Get && head.method != .Head {
+        fail reject(405, "Method not allowed")
+    }
+    let query = Map.new<str, str>()
+    if parts.len() > 1 {
+        let pairs = http.parse_query_pairs(parts[1]) catch { _ => fail reject(400, "Invalid query") }
+        for pair in pairs {
+            if query.contains(pair.0) { fail reject(400, "Duplicate query parameter") }
+            query.insert(pair.0.clone(), pair.1.clone())
+        }
+    }
+    WebRequest { path: path.clone(), query, method: head.method, token: header(rx, head, "x-access-token")?, name: header(rx, head, "x-photo-name")? }
+}
+
+priv fn trusted_host(value: str, host: str) -> bool {
+    let name = std.text.ascii_lower_str(value)
+    if name == host { return true }
+    if !name.starts_with("$host:") { return false }
+    let port = name[host.len() + 1..name.len()]
+    if port.is_empty() || port.len() > 5 { return false }
+    for i in 0..port.len() { if !std.text.is_ascii_digit(port.byte(i)) { return false } }
+    (std.num.parse_u64(port) catch { std.Malformed { .. } | std.Overflow { .. } => return false }) <= 65535
+}
+
+priv fn header(rx: [u8], head: http.RequestHead, name: str) -> str fails { http.Answered } {
+    let span = http.header_in(rx, head.headers, name) catch { NotFound {} => return "" }
+    span_text(rx, span)?
+}
+
+priv fn span_text(rx: [u8], span: std.bytes.Span) -> str fails { http.Answered } {
+    let at = span.off.to_u64()
+    std.text.from_utf8_slice(rx[at..at + span.len.to_u64()]) catch { _ => fail reject(400, "Bad request") }
+}
+
+pub fn WebRequest.limit(req: WebRequest) -> u64 {
+    if req.method != .Post { return 0 }
+    match req.path {
+        "/api/photos" => UPLOAD_LIMIT,
+        "/api/subjects" => 2 * 1024 * 1024,
+        _ => 64 * 1024,
+    }
+}
+
+pub fn WebRequest.number(req: WebRequest, key: str) -> Option<i64> fails { http.Answered } {
+    let .Some(s) = req.query.get_view(key) else { return .None }
+    .Some(std.num.parse_i64(s) catch { _ => fail reject(400, "Invalid $key") })
+}
+
+pub fn WebRequest.param(req: WebRequest, key: str) -> str fails { http.Answered } {
+    req.query.get(key) catch { _ => fail reject(400, "Missing $key") }
+}
+
+pub fn WebRequest.id(req: WebRequest, prefix: str) -> str fails { http.Answered } {
+    let raw = req.path[prefix.len()..req.path.len()]
+    if raw.is_empty() || raw.contains("/") { fail reject(404, "Not found") }
+    let result = ""
+    std.url.decode_segment(raw, mut result) catch { _ => fail reject(400, "Invalid path") }
+    result
+}
+
+priv fn reject(status: u16, message: str) -> http.Answered { http.Answered { answer: failure(status, message) } }
+
+priv fn failure(status: u16, message: str) -> http.Response {
+    http.Response.text(status, json_object([("error", quote(message))])).with_content_type("application/json")
+}
+
+priv fn json_response(move body: str) -> http.Response {
+    http.Response.text(200, move body).with_content_type("application/json")
+}
+
+priv fn jpeg(move bytes: Vec<u8>) -> http.Response {
+    http.Response.bytes(200, move bytes).with_content_type("image/jpeg")
+}

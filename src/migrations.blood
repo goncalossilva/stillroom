@@ -1,0 +1,276 @@
+namespace stillroom
+
+pub fn migrate(db: Db) needs { Sqlite } fails { Problem } {
+    db.script("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?
+    db.script("BEGIN IMMEDIATE")?
+    errdefer { let _ = try db.script("ROLLBACK") }
+    db.script("CREATE TABLE IF NOT EXISTS migrations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, migration VARCHAR NOT NULL, batch INTEGER NOT NULL
+    )")?
+    let last = db.one("SELECT coalesce(max(batch), 0) FROM migrations", [])?
+    let batch = last.int(0)? + 1
+    for name in MIGRATION_NAMES {
+        let known = db.query("SELECT 1 FROM migrations WHERE migration=? LIMIT 1", [.Text(name.clone())])?
+        if known.is_empty() {
+            migration_step(db, name)?
+            let _ = db.exec("INSERT INTO migrations(migration,batch) VALUES (?,?)", [.Text(name.clone()), .Int(batch)])?
+        }
+    }
+    db.script("COMMIT")?
+}
+
+priv const MIGRATION_NAMES: [str; 22] = [
+    "0001_01_01_000000_create_sessions",
+    "0001_01_01_000001_create_cache",
+    "0001_01_01_000002_create_jobs",
+    "0001_01_01_000003_create_catalog",
+    "2026_12_11_000000_switch_theme_encoder",
+    "2026_12_11_000002_drop_dashboard_sessions",
+    "2026_12_12_000000_use_uploaded_photos",
+    "2026_12_12_000001_group_subjects",
+    "2026_12_12_000002_subject_matches",
+    "2026_12_12_000003_dashboard_updates",
+    "2026_12_13_000000_frame_status_and_renditions",
+    "2026_12_14_000000_smart_enhance",
+    "2026_12_14_000001_background_people",
+    "2026_12_15_000000_hourly_schedules",
+    "2026_12_15_000001_cat_framing",
+    "2026_12_15_000002_plan_invalidation",
+    "2026_12_16_000000_photo_dates_and_suggestions",
+    "2026_12_16_000001_clear_file_dates",
+    "2026_12_16_000002_drawn_recognition",
+    "2026_12_16_000003_remove_redundant_bodies",
+    "2026_12_17_000001_verify_enclosed_faces",
+    "2026_12_17_000002_subject_preferences",
+]
+
+priv fn migration_step(db: Db, name: str) needs { Sqlite } fails { Problem } {
+    match name {
+        "0001_01_01_000000_create_sessions" => db.script(MIGRATION_SESSIONS)?,
+        "0001_01_01_000001_create_cache" => db.script(MIGRATION_CACHE)?,
+        "0001_01_01_000002_create_jobs" => db.script(MIGRATION_JOBS)?,
+        "0001_01_01_000003_create_catalog" => migration_catalog(db)?,
+        "2026_12_11_000000_switch_theme_encoder" => db.script("DELETE FROM plans;
+            DELETE FROM theme_scores;
+            DROP TABLE IF EXISTS worker_theme_text;
+            UPDATE photos SET embedding=NULL WHERE embedding IS NOT NULL;")?,
+        "2026_12_11_000002_drop_dashboard_sessions" => db.script("DROP TABLE IF EXISTS sessions")?,
+        "2026_12_12_000000_use_uploaded_photos" => migration_uploaded_photos(db)?,
+        "2026_12_12_000001_group_subjects" => {
+            if !migration_has_column(db, "regions", "cluster_id")? {
+                db.script("ALTER TABLE regions ADD COLUMN cluster_id TEXT")?
+            }
+        },
+        "2026_12_12_000002_subject_matches" => db.script("CREATE TABLE IF NOT EXISTS subject_separations (
+            region_id TEXT REFERENCES regions(id) ON DELETE CASCADE NOT NULL,
+            decision TEXT NOT NULL, side INTEGER NOT NULL, PRIMARY KEY (region_id,decision)
+        );
+        CREATE TABLE IF NOT EXISTS subject_matches (
+            region_id TEXT PRIMARY KEY REFERENCES regions(id) ON DELETE CASCADE,
+            pair INTEGER NOT NULL, group_size INTEGER NOT NULL
+        );")?,
+        "2026_12_12_000003_dashboard_updates" => {
+            if !migration_has_column(db, "config", "library_revision")? {
+                db.script("ALTER TABLE config ADD COLUMN library_revision INTEGER NOT NULL DEFAULT 0;
+                    ALTER TABLE config ADD COLUMN frame_revision INTEGER NOT NULL DEFAULT 0;")?
+            }
+            db.script(MIGRATION_NOTIFY_TRIGGERS)?
+        },
+        "2026_12_13_000000_frame_status_and_renditions" => {
+            if !migration_has_column(db, "frames", "snapshot")? {
+                db.script("ALTER TABLE frames ADD COLUMN version TEXT;
+                    ALTER TABLE frames ADD COLUMN snapshot BLOB;
+                    ALTER TABLE deliveries ADD COLUMN crop TEXT;
+                    ALTER TABLE deliveries ADD COLUMN immediate INTEGER NOT NULL DEFAULT 0;")?
+            }
+            db.script("DELETE FROM plans")?
+        },
+        "2026_12_14_000000_smart_enhance" => {
+            if !migration_has_column(db, "frames", "smart_enhance")? {
+                db.script("ALTER TABLE frames ADD COLUMN smart_enhance INTEGER NOT NULL DEFAULT 0;
+                    ALTER TABLE deliveries ADD COLUMN smart_enhance INTEGER NOT NULL DEFAULT 0;")?
+            }
+        },
+        "2026_12_14_000001_background_people" => migration_background_people(db)?,
+        "2026_12_15_000000_hourly_schedules" => {
+            if !migration_has_column(db, "config", "cadence_unit")? {
+                db.script("ALTER TABLE config ADD COLUMN cadence_unit TEXT NOT NULL DEFAULT 'days';
+                    ALTER TABLE config ADD COLUMN hourly_anchor TEXT;
+                    ALTER TABLE rules ADD COLUMN cadence_unit TEXT NOT NULL DEFAULT 'days';")?
+            }
+        },
+        "2026_12_15_000001_cat_framing" => {
+            if !migration_has_column(db, "regions", "cat_head")? {
+                db.script("ALTER TABLE regions ADD COLUMN cat_head TEXT")?
+            }
+        },
+        "2026_12_15_000002_plan_invalidation" => {
+            db.script(MIGRATION_PLAN_TRIGGERS)?
+            db.script("DELETE FROM plans")?
+        },
+        "2026_12_16_000000_photo_dates_and_suggestions" => {
+            if !migration_has_column(db, "photos", "date_source")? {
+                db.script("ALTER TABLE photos ADD COLUMN date_source TEXT;
+                    ALTER TABLE photos ADD COLUMN date_override TEXT;")?
+            }
+            db.script(MIGRATION_PLAN_TRIGGERS)?
+            db.script("DELETE FROM plans WHERE EXISTS (SELECT 1 FROM regions WHERE suggested_name IS NOT NULL)")?
+        },
+        "2026_12_16_000001_clear_file_dates" => db.script("CREATE TEMP TABLE saved_plans AS SELECT * FROM plans;
+            UPDATE photos SET captured_at=NULL, date_source=NULL WHERE date_source='file';
+            INSERT OR IGNORE INTO plans SELECT * FROM saved_plans;
+            DROP TABLE saved_plans;")?,
+        "2026_12_16_000002_drawn_recognition" => {
+            if !migration_has_column(db, "regions", "manual_model")? {
+                db.script("ALTER TABLE regions ADD COLUMN manual_model TEXT;
+                    ALTER TABLE regions ADD COLUMN manual_conflict INTEGER NOT NULL DEFAULT 0;")?
+            }
+        },
+        "2026_12_16_000003_remove_redundant_bodies" => {
+            if db.exec(REMOVE_REDUNDANT_BODIES, [.Null])? > 0 {
+                db.script("UPDATE config SET library_revision=library_revision+1")?
+            }
+        },
+        "2026_12_17_000001_verify_enclosed_faces" => migration_enclosed_faces(db)?,
+        "2026_12_17_000002_subject_preferences" => db.script(SUBJECT_PREFERENCES_SCHEMA)?,
+        _ => fail problem("unknown migration: $name"),
+    }
+}
+
+priv fn migration_catalog(db: Db) needs { Sqlite } fails { Problem } {
+    db.script(SCHEMA)?
+    db.script(MIGRATION_PLAN_TRIGGERS)?
+    migration_invalidate(db, "photos", ["INSERT", "UPDATE OF available,excluded,embedding,model"])?
+    for table in ["theme_scores", "labels", "photo_themes"] {
+        migration_invalidate(db, table, ["INSERT", "UPDATE", "DELETE"])?
+    }
+}
+
+priv fn migration_invalidate(db: Db, table: str, events: [str]) needs { Sqlite } fails { Problem } {
+    for i in 0..events.len() {
+        db.script("CREATE TRIGGER IF NOT EXISTS invalidate_${table}_$i AFTER ${events[i]} ON $table WHEN EXISTS(SELECT 1 FROM plans) BEGIN DELETE FROM plans; END;")?
+    }
+}
+
+priv fn migration_has_column(db: Db, table: str, name: str) -> bool needs { Sqlite } fails { Problem } {
+    !db.query("SELECT 1 FROM pragma_table_info(?) WHERE name=?", [.Text(table.clone()), .Text(name.clone())])?.is_empty()
+}
+
+priv fn migration_uploaded_photos(db: Db) needs { Sqlite } fails { Problem } {
+    if !migration_has_column(db, "photos", "filename")? {
+        db.script("ALTER TABLE photos ADD COLUMN filename TEXT;
+            WITH RECURSIVE names(id, name) AS (
+                SELECT photo_id, min(path) FROM paths GROUP BY photo_id
+                UNION ALL
+                SELECT id, substr(name, instr(name, '/') + 1) FROM names WHERE instr(name, '/')
+            ) UPDATE photos SET filename=names.name FROM names
+              WHERE photos.id=names.id AND NOT instr(names.name, '/');")?
+    }
+    db.script("DROP TABLE IF EXISTS worker_stats;
+        DROP TABLE IF EXISTS worker_mount;
+        DROP TABLE IF EXISTS paths;
+        DELETE FROM jobs WHERE queue='scans';")?
+}
+
+priv fn migration_background_people(db: Db) needs { Sqlite } fails { Problem } {
+    db.script(CLASSIFIED_REGIONS)?
+    // Label deletion invalidates plans; restore picks whose photos lose no confirmed name.
+    db.script("CREATE TEMP TABLE unaffected_plans AS SELECT * FROM plans p WHERE NOT EXISTS (
+            SELECT 1 FROM classified_regions r JOIN labels l ON l.region_id=r.id
+            WHERE r.photo_id=p.photo_id AND r.background);
+        DELETE FROM subject_matches WHERE pair IN (
+            SELECT m.pair FROM subject_matches m JOIN classified_regions r ON r.id=m.region_id
+            WHERE r.background);
+        UPDATE regions SET suggested_name=NULL WHERE kind='person' AND suggested_name IS NOT NULL
+        AND (id IN (SELECT id FROM classified_regions WHERE background) OR
+            suggested_name COLLATE NOCASE IN (SELECT l.name FROM labels l
+                JOIN classified_regions r ON r.id=l.region_id WHERE r.background));
+        DELETE FROM labels WHERE region_id IN (SELECT id FROM classified_regions WHERE background);
+        INSERT OR IGNORE INTO plans SELECT * FROM unaffected_plans;
+        DROP TABLE unaffected_plans;")?
+}
+
+priv fn migration_enclosed_faces(db: Db) needs { Sqlite } fails { Problem } {
+    if !db.query("SELECT 1 FROM sqlite_schema WHERE name='worker_cat_faces'", [])?.is_empty() {
+        // Preserve pending progress. Only Python can check source pixels and review state.
+        db.script("INSERT OR IGNORE INTO worker_cat_faces(photo_id)
+            SELECT p.id FROM photos p JOIN regions c ON c.photo_id=p.id
+            JOIN regions f ON f.photo_id=p.id
+            WHERE p.available AND p.model<>''
+              AND c.kind='cat' AND c.id GLOB 'worker:*' AND c.model='yolox22-pet-small-9dd4c91:v1'
+              AND f.kind='person' AND f.id GLOB 'worker:*' AND f.model GLOB 'yunet*'
+              AND f.x>=c.x AND f.y>=c.y AND f.x+f.w<=c.x+c.w AND f.y+f.h<=c.y+c.h")?
+    }
+}
+
+priv const MIGRATION_PLAN_TRIGGERS: str = """
+CREATE TRIGGER IF NOT EXISTS invalidate_region_insert AFTER INSERT ON regions
+WHEN EXISTS(SELECT 1 FROM plans) BEGIN DELETE FROM plans; END;
+CREATE TRIGGER IF NOT EXISTS invalidate_region_delete AFTER DELETE ON regions
+WHEN EXISTS(SELECT 1 FROM plans) BEGIN DELETE FROM plans; END;
+CREATE TRIGGER IF NOT EXISTS invalidate_crop AFTER UPDATE OF x,y,w,h,model,cat_head ON regions
+WHEN (OLD.x,OLD.y,OLD.w,OLD.h,OLD.model GLOB 'yunet*',nullif(OLD.cat_head,'null')) IS NOT
+     (NEW.x,NEW.y,NEW.w,NEW.h,NEW.model GLOB 'yunet*',nullif(NEW.cat_head,'null'))
+BEGIN DELETE FROM plans; END;
+CREATE TRIGGER IF NOT EXISTS invalidate_suggestion AFTER UPDATE OF suggested_name,model,embedding ON regions
+WHEN (OLD.suggested_name,OLD.model,OLD.embedding IS NULL) IS NOT
+     (NEW.suggested_name,NEW.model,NEW.embedding IS NULL)
+BEGIN DELETE FROM plans; END;
+CREATE TRIGGER IF NOT EXISTS notify_import_date AFTER UPDATE OF captured_at,date_source ON photos
+WHEN NEW.available AND (NEW.captured_at,NEW.date_source) IS NOT (OLD.captured_at,OLD.date_source)
+BEGIN DELETE FROM plans; UPDATE config SET library_revision=library_revision+1; END;
+CREATE TRIGGER IF NOT EXISTS invalidate_orientation AFTER UPDATE OF orientation ON frames
+WHEN OLD.orientation<>NEW.orientation BEGIN DELETE FROM plans; END;
+CREATE TRIGGER IF NOT EXISTS invalidate_rotation AFTER UPDATE OF confirmed ON deliveries
+WHEN NEW.photo_id IS NOT NULL AND (OLD.confirmed IS 0)<>(NEW.confirmed IS 0)
+BEGIN DELETE FROM plans; END;
+"""
+
+priv const MIGRATION_NOTIFY_TRIGGERS: str = """
+CREATE TRIGGER IF NOT EXISTS notify_analysis AFTER DELETE ON jobs WHEN OLD.queue='analysis'
+BEGIN UPDATE config SET library_revision=library_revision+1; END;
+CREATE TRIGGER IF NOT EXISTS notify_registration AFTER INSERT ON frames
+BEGIN UPDATE config SET frame_revision=frame_revision+1; END;
+CREATE TRIGGER IF NOT EXISTS notify_wake AFTER UPDATE ON frames
+BEGIN UPDATE config SET frame_revision=frame_revision+1; END;
+CREATE TRIGGER IF NOT EXISTS notify_display AFTER UPDATE OF confirmed ON deliveries
+WHEN NEW.confirmed IS NOT OLD.confirmed
+BEGIN UPDATE config SET frame_revision=frame_revision+1; END;
+"""
+
+priv const MIGRATION_SESSIONS: str = """
+CREATE TABLE IF NOT EXISTS sessions (
+    id VARCHAR NOT NULL PRIMARY KEY, user_id INTEGER, ip_address VARCHAR, user_agent TEXT,
+    payload TEXT NOT NULL, last_activity DATETIME NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sessions_user_id_index ON sessions (user_id);
+CREATE INDEX IF NOT EXISTS sessions_last_activity_index ON sessions (last_activity);
+"""
+
+priv const MIGRATION_CACHE: str = """
+CREATE TABLE IF NOT EXISTS cache (key VARCHAR NOT NULL PRIMARY KEY, value TEXT NOT NULL, expiration DATETIME NOT NULL);
+CREATE INDEX IF NOT EXISTS cache_expiration_index ON cache (expiration);
+CREATE TABLE IF NOT EXISTS cache_locks (key VARCHAR NOT NULL PRIMARY KEY, owner VARCHAR NOT NULL, expiration DATETIME NOT NULL);
+CREATE INDEX IF NOT EXISTS cache_locks_expiration_index ON cache_locks (expiration);
+"""
+
+priv const MIGRATION_JOBS: str = """
+CREATE TABLE IF NOT EXISTS jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, queue VARCHAR NOT NULL, payload TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0, reserved_at DATETIME, available_at DATETIME NOT NULL, created_at DATETIME NOT NULL
+);
+CREATE INDEX IF NOT EXISTS jobs_queue_id_index ON jobs (queue,id);
+CREATE TABLE IF NOT EXISTS failed_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, job_id VARCHAR NOT NULL, connection VARCHAR NOT NULL,
+    queue VARCHAR NOT NULL, payload TEXT NOT NULL, error TEXT NOT NULL, failed_at DATETIME NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS failed_jobs_job_id_unique ON failed_jobs (job_id);
+CREATE INDEX IF NOT EXISTS failed_jobs_connection_queue_failed_at_index ON failed_jobs (connection,queue,failed_at);
+CREATE TABLE IF NOT EXISTS job_batches (
+    id VARCHAR NOT NULL PRIMARY KEY, name VARCHAR, total_jobs INTEGER NOT NULL, pending_jobs INTEGER NOT NULL,
+    failed_jobs INTEGER NOT NULL, options TEXT NOT NULL, created_at DATETIME NOT NULL, cancelled_at DATETIME, finished_at DATETIME
+);
+CREATE TABLE IF NOT EXISTS job_batch_jobs (
+    batch_id VARCHAR NOT NULL, job_id VARCHAR NOT NULL, status VARCHAR NOT NULL, PRIMARY KEY (batch_id,job_id)
+);
+"""

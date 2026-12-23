@@ -44,7 +44,7 @@ from worker.library import import_upload
 from worker.subjects import Group, identity_groups
 from worker.tests.support import FIXTURES, test_catalog
 
-# Service scoring cutoffs in src/selection.rs.
+# Match the planner’s theme and near-duplicate cutoffs.
 THEME_FLOOR = 0.65
 NEAR_DUPLICATE = 0.92
 

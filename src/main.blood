@@ -1,0 +1,57 @@
+namespace stillroom
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { Sqlite, std.os.Libc, std.tasks.PoolTasks } {
+        run(std.os.args()) catch {
+            Problem { message } => {
+                std.sys.Stdio.eprintln("stillroom: $message")
+                return 1
+            },
+        }
+        0
+    }
+}
+
+priv fn run(args: Vec<str>) needs { std.sys.Host, Sqlite, std.os.Libc, std.tasks.Tasks } fails { Problem } {
+    let root = std.sys.Env.var("DATA_DIR") ?? "/data"
+    std.sys.Fs.make_dir_all(root) catch { _ => fail problem("Cannot create DATA_DIR") }
+    let path = std.path.join(root, "stillroom.sqlite3")
+    let command = args.get_cloned(0) ?? "serve"
+    if command == "serve" {
+        let origin = std.sys.Env.var("APP_URL") ?? ""
+        let (url, host) = app_origin(origin)?
+        let listen = std.sys.Env.var("SERVER_HOST") ?? "127.0.0.1"
+        let ip = std.sys.IpAddr.parse(listen) catch { _ => fail problem("Invalid SERVER_HOST") }
+        let port = std.num.parse_u64(std.sys.Env.var("SERVER_PORT") ?? "13536") catch { _ => fail problem("Invalid SERVER_PORT") }
+        if port == 0 || port > 65535 { fail problem("Invalid SERVER_PORT") }
+        {
+            let db = Db.open(path)?
+            defer Db.close(move db)
+            enqueue(db)?
+        }
+        std.sys.Process.ignore_sigpipe()
+        let config = Settings { root, path, origin: url, host }
+        serve(config, std.sys.SocketAddr.from_ip(ip, port.to_u16()))?
+        return
+    }
+    let db = Db.open(path)?
+    defer Db.close(move db)
+    match command {
+        "migrate" => migrate(db)?,
+        "queue:work" => work(db, args.contains("--max-jobs=1") || args.contains("--once"))?,
+        _ => fail problem("Expected serve, migrate or queue:work"),
+    }
+}
+
+priv struct Settings { root: str, path: str, origin: str, host: str }
+
+priv fn app_origin(value: str) -> (str, str) fails { Problem } {
+    let invalid = "APP_URL must be an HTTP(S) origin, e.g. https://stillroom.example.com"
+    let url = std.url.parse(value) catch { _ => fail problem(invalid) }
+    let origin = url.origin()
+    if (url.scheme != "http" && url.scheme != "https") || url.host.is_empty() || url.host.contains("*") ||
+        url.host == "0.0.0.0" || url.host == "[::]" || url.href() != "$origin/" {
+        fail problem(invalid)
+    }
+    (origin, url.host.clone())
+}

@@ -1,0 +1,120 @@
+namespace stillroom
+
+priv const THEME_FLOOR: f64 = 0.65
+priv const NAME_LIMIT: u64 = 120
+priv const ID_LIMIT: u64 = 255
+
+priv struct Problem { message: str }
+
+priv fn problem(message: str) -> Problem { Problem { message: message.clone() } }
+
+priv fn field(input: std.json.Value, key: str) -> std.json.Value {
+    input.get(key) ?? std.json.Value.Null
+}
+
+priv fn text(input: std.json.Value, key: str, max_length: u64) -> str fails { Problem } {
+    checked_text(field(input, key), key, max_length)?
+}
+
+priv fn checked_text(value: std.json.Value, key: str, max_length: u64) -> str fails { Problem } {
+    let s = (value.as_str() ?? "").trim()
+    if s.is_empty() { fail problem("$key must be nonempty text") }
+    let count: u64 = 0
+    for c in s.chars() {
+        count += 1
+        if count > max_length || c < 32 || (c >= 127 && c <= 159) {
+            fail problem("$key must be at most $max_length characters and contain no control characters")
+        }
+    }
+    s
+}
+
+priv fn optional_text(input: std.json.Value, key: str, max_length: u64) -> Option<str> fails { Problem } {
+    let v = field(input, key)
+    if v.is_null() { return .None }
+    .Some(checked_text(v, key, max_length)?)
+}
+
+priv fn string_list(input: std.json.Value, key: str, max_length: u64) -> Vec<str> fails { Problem } {
+    let values = field(input, key)
+    if !values.is_array() { fail problem("$key must be a list") }
+    if values.len() > 1440 { fail problem("$key has too many entries") }
+    let result: Vec<str> = []
+    for i in 0..values.len() {
+        let .Some(v) = values.at_view(i) else { fail problem("$key must be a list") }
+        result.push(checked_text(v, key, max_length)?)
+    }
+    result
+}
+
+priv fn integer(input: std.json.Value, key: str, min: i64, max: i64) -> i64 fails { Problem } {
+    if field(input, key).as_i64() is .Some(n) {
+        if n >= min && n <= max { return n }
+    }
+    fail problem("$key must be a whole number between $min and $max")
+}
+
+priv fn optional_integer(input: std.json.Value, key: str, min: i64, max: i64) -> Option<i64> fails { Problem } {
+    if field(input, key).is_null() { return .None }
+    .Some(integer(input, key, min, max)?)
+}
+
+priv fn boolean(input: std.json.Value, key: str) -> bool fails { Problem } {
+    let .Some(b) = field(input, key).as_bool() else { fail problem("$key must be true or false") }
+    b
+}
+
+priv fn optional_boolean(input: std.json.Value, key: str) -> Option<bool> fails { Problem } {
+    if input.get_view(key) is .None { return .None }
+    .Some(boolean(input, key)?)
+}
+
+priv fn require_change(count: i64, item: str) fails { Problem } {
+    if count == 0 { fail problem("$item not found") }
+}
+
+priv fn quote(value: str) -> str { std.json.encode(value) }
+
+/// Compose already-encoded values without parsing each nested photo or history entry again.
+priv fn json_object(fields: [(str, str)]) -> str { extend_json("{}", fields) }
+
+priv fn extend_json(base: str, fields: [(str, str)]) -> str {
+    let out = base[0..base.len() - 1].clone()
+    for pair in fields {
+        if out.len() > 1 { out.push(",") }
+        out.push(quote(pair.0))
+        out.push(":")
+        out.push(pair.1)
+    }
+    out.push("}")
+    out
+}
+
+priv fn json_array(items: [str]) -> str {
+    let out = "["
+    for item in items {
+        if out.len() > 1 { out.push(",") }
+        out.push(item)
+    }
+    out.push("]")
+    out
+}
+
+priv fn uuid() -> str needs { std.sys.Random } fails { Problem } {
+    let bytes = std.sys.Random.bytes(16) catch { _ => fail problem("Could not generate an ID") }
+    bytes[6] = (bytes[6] & 15) | 64
+    bytes[8] = (bytes[8] & 63) | 128
+    std.text.to_hex(bytes)
+}
+
+priv fn now_seconds() -> i64 needs { std.sys.Clock } { std.i64.div_floor(std.time.wall_ns(), 1_000_000_000) }
+
+priv fn derived(root: str, folder: str, file: str) -> str needs { std.sys.Fs } fails { Problem } {
+    let invalid = "Invalid photo derivative"
+    let dir = std.sys.Fs.resolve(std.path.join(root, folder)) catch { _ => fail problem(invalid) }
+    let path = std.sys.Fs.resolve(file) catch { _ => fail problem(invalid) }
+    if !path.starts_with("$dir/") { fail problem(invalid) }
+    let info = std.sys.Fs.stat(path) catch { _ => fail problem(invalid) }
+    if !(info.kind is .File) { fail problem(invalid) }
+    path
+}

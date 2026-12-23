@@ -1,0 +1,121 @@
+namespace stillroom
+
+priv const MAX_APPEARANCES: u64 = 1000
+priv const CROP_TOLERANCE: f64 = 1e-6
+
+priv struct AssignmentSources {
+    keys: Set<str>,
+    members: Map<str, AssignmentMember>
+}
+
+priv struct AssignmentMember {
+    key: str,
+    crop: [f64; 4]
+}
+
+priv fn assign_subjects(db: Db, input: std.json.Value) needs { Sqlite } fails { Problem } {
+    let sources = AssignmentSources.parse(input)?
+    let target: Option<str> = .None
+    let target_ids: Set<str> = Set.new()
+    if input.get_view("target").is_some() || input.get_view("target_ids").is_some() {
+        let key = exact_subject_text(input, "target", ID_LIMIT)?
+        target_ids = subject_selection(input, "target_ids", true)?
+        if sources.keys.contains(key) { fail problem(SUBJECT_CHANGED) }
+        for id in target_ids.items_view() {
+            if sources.members.contains(id) { fail problem(SUBJECT_CHANGED) }
+        }
+        target = .Some(move key)
+    }
+    let (kind, label) = sources.validate(db, target, move target_ids)?
+    let name = if target.is_some() {
+        let .Some(value) = label else { fail problem(SUBJECT_CHANGED) }
+        value
+    } else {
+        new_subject_name(db, input, kind)?
+    }
+    for id in sources.members.keys_view() { save_label(db, id, name)? }
+    invalidate_matches(db, sources.members.keys_view())?
+}
+
+priv fn new_subject_name(db: Db, input: std.json.Value, kind: str) -> str needs { Sqlite } fails { Problem } {
+    // Include confirmed labels outside the visible gallery, just like op: name.
+    let name = text(input, "name", NAME_LIMIT)?
+    let sql = "SELECT max(r.kind=?2) FROM labels l JOIN regions r ON r.id=l.region_id WHERE l.name=?1"
+    let row = db.one(sql, [.Text(name.clone()), .Text(kind.clone())])?
+    if row.is_null(0) { return name }
+    if row.flag(0)? { fail problem(SUBJECT_CHANGED) }
+    fail problem("That name is already in use for a different kind of subject. Choose a different name.")
+}
+
+priv fn AssignmentSources.parse(input: std.json.Value) -> AssignmentSources fails { Problem } {
+    let .List(groups) = field(input, "groups") else { fail problem("Select appearances first") }
+    if groups.len() == 0 { fail problem("Select appearances first") }
+    let sources = AssignmentSources { keys: Set.new(), members: Map.new() }
+    for group in groups.view_of() {
+        let key = exact_subject_text(group, "key", ID_LIMIT)?
+        let .List(members) = field(group, "members") else { fail problem("Select appearances first") }
+        if members.len() == 0 { fail problem("Select appearances first") }
+        if members.len() > MAX_APPEARANCES - sources.members.len() {
+            fail problem("Select at most $MAX_APPEARANCES appearances at a time")
+        }
+        if !sources.keys.insert(key.clone()) { fail problem(SUBJECT_CHANGED) }
+        for member in members.view_of() {
+            let .Some(id) = field(member, "id").as_str() else { fail problem(SUBJECT_CHANGED) }
+            let crop: [f64; 4] = [
+                assignment_coordinate(member, "x")?, assignment_coordinate(member, "y")?,
+                assignment_coordinate(member, "w")?, assignment_coordinate(member, "h")?
+            ]
+            if sources.members.contains(id) { fail problem(SUBJECT_CHANGED) }
+            sources.members.insert(move id, AssignmentMember { key: key.clone(), crop })
+        }
+    }
+    sources
+}
+
+priv fn assignment_coordinate(input: std.json.Value, key: str) -> f64 fails { Problem } {
+    let .Some(value) = field(input, key).as_f64() else {
+        fail problem("Send one crop for each selected appearance")
+    }
+    value
+}
+
+priv fn AssignmentSources.validate(
+    sources: AssignmentSources, db: Db, target: Option<str>, move target_ids: Set<str>
+) -> (str, Option<str>) needs { Sqlite } fails { Problem } {
+    // Read entire groups, including excluded and unrecognizable appearances but not suggestions.
+    let sql = """
+        $MEMBERS
+        SELECT id,kind,photo_id,label,subject,x,y,w,h FROM members
+        WHERE suggestion IS NULL
+          AND subject IN (SELECT value FROM json_each(?1) UNION ALL SELECT ?2)
+        ORDER BY (subject IS ?2) DESC,recognizable+w*h DESC,id
+        """
+    let rows = db.query(sql, [.Text(std.json.encode(sources.keys.items())), db_text(target)])?
+    if rows.is_empty() { fail problem(SUBJECT_CHANGED) }
+    let kind = rows[0].text(1)?
+    let photos: Set<str> = Set.new()
+    let target_name: Option<str> = .None
+    let found: u64 = 0
+    for row in rows {
+        let id = row.text(0)?
+        if row.text(1)? != kind { fail problem(SUBJECT_CHANGED) }
+        let photo_id = row.text(2)?
+        let key = row.text(4)?
+        if target is .Some(target_key) && target_key == key {
+            if !target_ids.remove(id) || row.is_null(3) { fail problem(SUBJECT_CHANGED) }
+            // Target rows come first; prefer the cover's spelling for new labels.
+            if target_name.is_none() { target_name = row.opt_text(3)? }
+            let _ = photos.insert(move photo_id)
+        } else {
+            let .Some(member) = sources.members.get_view(id) else { fail problem(SUBJECT_CHANGED) }
+            if member.key != key || !row.is_null(3) || !photos.insert(move photo_id) { fail problem(SUBJECT_CHANGED) }
+            // Face recovery can move a region without changing its id.
+            for i in 0..4 {
+                if (row.real(5 + i)? - member.crop[i]).abs() > CROP_TOLERANCE { fail problem(SUBJECT_CHANGED) }
+            }
+            found += 1
+        }
+    }
+    if found != sources.members.len() || !target_ids.is_empty() { fail problem(SUBJECT_CHANGED) }
+    (move kind, move target_name)
+}

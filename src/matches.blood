@@ -1,0 +1,147 @@
+namespace stillroom
+
+// The manual picker uses the worker's SFace vectors but its own review thresholds.
+priv const REVIEW_FLOOR: f32 = 0.56
+priv const NAME_FLOOR: f32 = 0.60
+priv const NAME_MARGIN: f32 = 0.08
+
+priv struct SubjectMatch {
+    key: str,
+    score: f32
+}
+
+priv fn likely_matches(db: Db, key: str) -> str needs { Sqlite } fails { Problem } {
+    // Check conflicts across whole subjects (even drawn boxes and pending
+    // suggestions), but only fetch vectors for confirmed or unnamed members.
+    let sql = """
+        $MEMBERS, people AS MATERIALIZED (
+            SELECT id,photo_id,subject,label,suggestion,excluded,cluster_id,recognition_model
+            FROM members WHERE kind='person'
+        ), source AS (
+            SELECT id,photo_id FROM people WHERE subject=?1
+        ), blocked AS (
+            SELECT subject FROM people WHERE photo_id IN (SELECT photo_id FROM source)
+               OR label COLLATE NOCASE IN (SELECT name FROM rejections WHERE region_id IN (SELECT id FROM source))
+               OR id IN (SELECT b.region_id FROM subject_separations a
+                         JOIN subject_separations b ON a.decision=b.decision AND a.side<>b.side
+                         WHERE a.region_id IN (SELECT id FROM source))
+        )
+        SELECT m.subject,m.photo_id,m.label IS NOT NULL,m.subject IN blocked,
+               CASE WHEN NOT m.excluded AND m.recognition_model='yunet23-sface21:v1'
+                      AND (m.label IS NOT NULL OR m.cluster_id IS NULL OR m.cluster_id GLOB 'auto:*'
+                           OR m.cluster_id GLOB 'manual:merge:*' OR m.cluster_id GLOB 'manual:split:*')
+                    THEN r.embedding END
+        FROM people m JOIN regions r ON r.id=m.id
+        WHERE m.suggestion IS NULL ORDER BY m.subject=?1 DESC,m.subject,m.photo_id,m.id
+        """
+    let rows = db.query(sql, [.Text(key.clone())])?
+    let start = portrait_group_end(rows, 0, key)?
+    if start == 0 { return "[]" }
+    let .Some(query) = face_center(rows[..start]) else { return "[]" }
+    let matches: Vec<SubjectMatch> = []
+    let names = NameScores.new()
+    while start < rows.len() {
+        let other = rows[start].text(0)?
+        let end = portrait_group_end(rows, start, other)?
+        let blocked = rows[start].flag(3)?
+        if rows[start].flag(2)? {
+            names.consider(query, other, blocked, rows[start..end])?
+        } else if !blocked && face_center(rows[start..end]) is .Some(center) {
+            let score = face_dot(query, center)
+            if score >= REVIEW_FLOOR { matches.push(SubjectMatch { key: move other, score }) }
+        }
+        start = end
+    }
+    if names.winner() is .Some(winner) { matches.push(move winner) }
+    matches.sort_by { a, b =>
+        if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { std.text.cmp(a.key, b.key) }
+    }
+    let keys: Vec<str> = []
+    for i in 0..std.num.min(matches.len(), 3) { keys.push(matches[i].key.clone()) }
+    std.json.encode(keys)
+}
+
+priv fn portrait_group_end(rows: [Row], start: u64, key: str) -> u64 fails { Problem } {
+    let end = start
+    while end < rows.len() && rows[end].text(0)? == key { end += 1 }
+    end
+}
+
+// Track the two best distinct photos for the winning name, and the strongest
+// single rival. -2 is below the range of any normalized dot product.
+priv struct NameScores {
+    key: str,
+    blocked: bool,
+    best: f32,
+    second: f32,
+    rival: f32
+}
+
+priv fn NameScores.new() -> NameScores {
+    NameScores { key: "", blocked: false, best: -2.0, second: -2.0, rival: -2.0 }
+}
+
+priv fn NameScores.consider(mut names: NameScores, query: [f32], key: str, blocked: bool, rows: [Row]) fails { Problem } {
+    let best: f32 = -2.0
+    let second: f32 = -2.0
+    let i: u64 = 0
+    while i < rows.len() {
+        let photo_id = rows[i].text(1)?
+        let score: f32 = -2.0
+        while i < rows.len() && rows[i].text(1)? == photo_id {
+            if portrait_face(rows[i]) is .Some(face) { score = score.max(face_dot(query, face)) }
+            i += 1
+        }
+        second = second.max(best.min(score))
+        best = best.max(score)
+    }
+    if best > names.best {
+        names.rival = names.best
+        names.key = key.clone()
+        names.blocked = blocked
+        names.best = best
+        names.second = second
+    } else {
+        names.rival = names.rival.max(best)
+    }
+}
+
+priv fn NameScores.winner(names: NameScores) -> Option<SubjectMatch> {
+    // A blocked winner never promotes the runner-up. Both photos must clear
+    // the review floor, and the weaker must beat every competing name.
+    let score = (names.best + names.second) / 2.0
+    if !names.blocked && score >= NAME_FLOOR && names.second >= REVIEW_FLOOR && names.second - names.rival >= NAME_MARGIN {
+        return .Some(SubjectMatch { key: names.key.clone(), score })
+    }
+    .None
+}
+
+// A merge acts on the entire unnamed group. Don't recommend a partial match.
+priv fn face_center(rows: [Row]) -> Option<Vec<f32>> {
+    let sum: Vec<f32> = Vec.filled(128, 0.0)
+    for row in rows {
+        let .Some(face) = portrait_face(row) else { return .None }
+        for i in 0..sum.len() { sum[i] += face[i] }
+    }
+    normalized_face(move sum)
+}
+
+priv fn portrait_face(row: Row) -> Option<Vec<f32>> {
+    let .Blob(bytes) = row.cells[4] else { return .None }
+    if bytes.len() != 512 { return .None }
+    normalized_face(embedding(bytes))
+}
+
+priv fn normalized_face(move face: Vec<f32>) -> Option<Vec<f32>> {
+    if face.len() != 128 { return .None }
+    let norm = face_dot(face, face).sqrt()
+    if norm <= 1e-8 { return .None }
+    for value in mut face { value /= norm }
+    .Some(move face)
+}
+
+priv fn face_dot(a: [f32], b: [f32]) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0..a.len() { sum += a[i] * b[i] }
+    sum
+}

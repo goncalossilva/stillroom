@@ -1,0 +1,102 @@
+namespace stillroom
+
+test "protocol validates rendition filenames before path handling" {
+    assert valid_file("1234567890ABCDEF1234567890abcdef_L.jpg")
+    assert valid_file("1234567890ABCDEF1234567890abcdef_P.jpg")
+    assert !valid_file("../4567890ABCDEF1234567890abcdef_P.jpg")
+    assert !valid_file("1234567890ABCDEF1234567890abc🚀_L.jpg")
+    assert !valid_file("1234567890ABCDEF1234567890abcdef_p.jpg")
+}
+
+test "protocol retries bind atomically and reuse a frozen offer and receipt" {
+    provide { Sqlite, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.with_prefix("stillroom-protocol")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        std.sys.Fs.make_dir_all(dir.join("sources")?)?
+        let source = dir.join("sources/test.jpg")?
+        let pixels = Vec.with_capacity_u8(10 * 20 * 4)
+        for _ in 0..200 { pixels.push_bytes([50, 50, 50, 255]) }
+        let jpeg = image.jpeg_encode(image.Image { w: 10, h: 20, pixels: move pixels }, 90)?
+        std.sys.Fs.write(source, jpeg)?
+
+        let db = Db.open(":memory:")?
+        defer Db.close(move db)
+        db.script(SCHEMA)?
+        let now = now_seconds()
+        let wake = stamp(now)
+        let _ = db.exec("INSERT INTO frames(id,name,host,orientation,width,height,token,next_wake,snapshot,battery)
+                         VALUES('hall','Hall','offline','portrait',10,20,'token',?,x'1234',60)", [.Text(wake.clone())])?
+        let _ = db.exec("INSERT INTO photos(id,width,height,source,thumb) VALUES('photo',10,20,?,'thumb')", [.Text(source.clone())])?
+
+        let invalid = try protocol_record_pull(db, "token", "wrong-device", "broken", .Some("not a time"), .Some(70), now)
+        assert invalid.is_err()
+        let rolled_back = db.one("SELECT device_id IS NULL AND last_seen IS NULL AND battery=60 FROM frames", [])?
+        assert rolled_back.flag(0)?
+
+        let (file, next) = protocol_record_pull(db, "token", "device", "first", .Some(wake.clone()), .Some(80), now)?
+        let .Some(filename) = file.clone() else { fail problem("No offered rendition") }
+        assert valid_file(filename)
+        assert parse_stamp(next)? > now
+        db.script("UPDATE frames SET width=40,orientation='landscape',smart_enhance=1;
+                   UPDATE photos SET width=20;")?
+        let (new_id_file, new_id_wake) = protocol_record_pull(db, "token", "device", "retry", .Some(wake), .Some(101), now)?
+        assert new_id_file == file && new_id_wake == next
+        let (old_id_file, old_id_wake) = protocol_record_pull(db, "token", "device", "first", .Some("ignored"), .None, now)?
+        assert old_id_file == file && old_id_wake == next
+        let counts = db.one("SELECT (SELECT count(*) FROM deliveries), (SELECT count(*) FROM receipts), battery FROM frames", [])?
+        assert counts.int(0)? == 1 && counts.int(1)? == 2 && counts.int(2)? == 80
+        let frozen = protocol_delivery(db, filename, now)?
+        assert frozen.width == 10 && frozen.height == 20 && frozen.orientation == "portrait"
+        assert frozen.crop.w == 1.0 && !frozen.smart_enhance
+        let out = delivery_image(db, dir.path(), filename)?
+        let rendered = image.decode(std.sys.Fs.read(out)?, image.Caps.default())?
+        assert rendered.w == 10 && rendered.h == 20
+        assert rendered.pixels[0] >= 49 && rendered.pixels[0] <= 51
+
+        let wrong = try signal(db, "other-token", "retry", true)
+        assert wrong.is_err()
+        let _ = signal(db, "token", "retry", false)?
+        assert db.one("SELECT confirmed=0 AND snapshot IS NOT NULL FROM deliveries JOIN frames", [])?.flag(0)?
+        let _ = signal(db, "token", "first", true)?
+        let _ = signal(db, "token", "retry", false)?
+        assert db.one("SELECT confirmed=1 AND snapshot IS NULL FROM deliveries JOIN frames", [])?.flag(0)?
+
+        db.script("UPDATE photos SET excluded=1")?
+        assert (try delivery_image(db, dir.path(), filename)).is_err()
+        let (revoked, _) = protocol_record_pull(db, "token", "device", "first", .None, .None, now)?
+        assert revoked.is_none()
+
+        db.script("UPDATE photos SET available=0; BEGIN IMMEDIATE")?
+        let cal = Calendar.load(db)?
+        ensure_plans(db, cal, now)?
+        let frame = std.json.Value.parse(list_frames(db, cal)?)?.at(0)?
+        db.script("COMMIT")?
+        let entry = frame.get("history")?.at(0)?
+        assert field(entry, "photo_id").is_null()
+        assert field(entry, "confirmed").as_bool() == .Some(true)
+        assert field(entry, "smart_enhance").as_bool() == .Some(false)
+        assert field(field(entry, "crop"), "w").as_f64() == .Some(1.0)
+    }
+}
+
+test "protocol sends a future wake for a late empty retry and preserves the snapshot" {
+    provide { Sqlite, std.sys.SystemFs, std.sys.Random.Live, std.sys.Clock.Live } {
+        let db = Db.open(":memory:")?
+        defer Db.close(move db)
+        db.script(SCHEMA)?
+        db.script("INSERT INTO frames(id,name,host,orientation,width,height,token,next_wake,snapshot)
+                    VALUES('hall','Hall','offline','portrait',10,20,'token','2020-01-01T00:00:00Z',x'1234');")?
+        let first = std.json.Value.parse(pull(db, "", "http://offline", "token", "device", "first", .None, .None)?)?
+        assert field(first, "status").as_i64() == .Some(204)
+        assert field(first, "message").as_str() == .Some("Keep the current picture")
+        assert field(field(first, "data"), "image_url").is_null()
+        db.script("UPDATE frames SET next_wake='2020-01-01T00:00:00Z'")?
+        let before_retry = now_seconds()
+        let retry = std.json.Value.parse(pull(db, "", "http://offline", "token", "device", "first", .None, .None)?)?
+        let next = field(field(retry, "data"), "next_cron_time").as_str() ?? ""
+        assert parse_stamp(next)? > before_retry
+        let _ = signal(db, "token", "first", true)?
+        let state = db.one("SELECT next_wake,snapshot IS NOT NULL,(SELECT count(*) FROM deliveries) FROM frames", [])?
+        assert state.text(0)? == next && state.flag(1)? && state.int(2)? == 1
+    }
+}

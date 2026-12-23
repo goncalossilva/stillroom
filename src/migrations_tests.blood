@@ -1,0 +1,72 @@
+namespace stillroom
+
+test "migration upgrades a populated Laravel catalog without rerunning the reindex" {
+    provide { Sqlite } {
+        let db = Db.open(":memory:")?
+        defer Db.close(move db)
+        migrate(db)?
+        let fresh = db.one("SELECT count(*), max(batch) FROM migrations", [])?
+        assert fresh.int(0)? == 22 && fresh.int(1)? == 1
+        db.script("DELETE FROM migrations WHERE migration LIKE '2026_%';
+            DROP VIEW classified_regions;
+            DROP TRIGGER notify_import_date;
+            ALTER TABLE photos DROP COLUMN filename;
+            ALTER TABLE photos DROP COLUMN date_source;
+            ALTER TABLE photos DROP COLUMN date_override;
+            ALTER TABLE config DROP COLUMN cadence_unit;
+            ALTER TABLE config DROP COLUMN hourly_anchor;
+            ALTER TABLE rules DROP COLUMN cadence_unit;
+            CREATE TABLE paths(path TEXT PRIMARY KEY, photo_id TEXT REFERENCES photos(id));
+            CREATE TABLE worker_theme_text(id INTEGER PRIMARY KEY);
+            CREATE TABLE sessions(id TEXT PRIMARY KEY, payload TEXT);
+            INSERT INTO photos(id,captured_at,width,height,source,thumb,embedding,model)
+                VALUES('photo','2012-01-19T13:00:00',10,20,'s','t',x'0000803f','old-model');
+            INSERT INTO paths VALUES('kitten.jpg','photo'),('album/trips/copy.jpg','photo');
+            INSERT INTO regions(id,photo_id,kind,x,y,w,h,embedding,model)
+                VALUES('face','photo','person',0,0,1,1,x'cafe','sface');
+            INSERT INTO labels VALUES('face','Ana');
+            INSERT INTO theme_scores SELECT 'photo',id,0.9 FROM themes WHERE id=1;
+            INSERT INTO frames(id,name,host,orientation,width,height,token,next_wake)
+                VALUES('f','Hall','offline','portrait',10,20,'token','next');
+            INSERT INTO plans(frame_id,slot,photo_id,reason) VALUES('f','next','photo','old pick');
+            INSERT INTO deliveries(frame_id,slot,pull_id,photo_id,offered_at,next_wake,filename,expires_at,reason,width,height,orientation)
+                VALUES('f','first','one','photo','before','next','offer_P.jpg','later','pending',10,20,'portrait');
+            INSERT INTO receipts VALUES('f','retry','first');")?
+        migrate(db)?
+        let retained = db.one("SELECT p.filename='copy.jpg' AND p.captured_at='2012-01-19T13:00:00'
+            AND p.date_source IS NULL AND p.embedding IS NULL AND p.model='old-model'
+            AND r.background=0 AND l.name='Ana' AND hex(r.embedding)='CAFE'
+            AND d.filename='offer_P.jpg' AND d.confirmed IS NULL
+            FROM photos p JOIN classified_regions r ON p.id=r.photo_id JOIN labels l ON l.region_id=r.id
+            JOIN deliveries d ON d.photo_id=p.id JOIN receipts q ON q.frame_id=d.frame_id AND q.slot=d.slot
+            WHERE q.pull_id='retry'", [])?
+        assert retained.flag(0)?
+        let state = db.one("SELECT (SELECT count(*) FROM plans)=0 AND (SELECT count(*) FROM theme_scores)=0
+            AND NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name IN ('paths','sessions','worker_theme_text'))
+            AND cadence_unit='days' AND hourly_anchor IS NULL
+            AND (SELECT max(batch) FROM migrations)=2 FROM config", [])?
+        assert state.flag(0)?
+        db.script("INSERT INTO theme_scores SELECT 'photo',id,0.75 FROM themes WHERE id=1")?
+        migrate(db)?
+        assert db.one("SELECT score FROM theme_scores", [])?.real(0)? == 0.75
+    }
+}
+
+test "obsolete file dates clear once without removing manual dates or plans" {
+    provide { Sqlite } {
+        let db = Db.open(":memory:")?
+        defer Db.close(move db)
+        migrate(db)?
+        db.script("DELETE FROM migrations WHERE migration LIKE '%clear_file_dates';
+            INSERT INTO photos(id,width,height,source,thumb,captured_at,date_source,date_override)
+                VALUES('photo',10,20,'s','t','2025-03-04','file','2010-01-02');
+            INSERT INTO frames(id,name,host,orientation,width,height,token,next_wake)
+                VALUES('f','Hall','offline','portrait',10,20,'token','next');
+            INSERT INTO plans(frame_id,slot,photo_id,reason) VALUES('f','next','photo','chosen');")?
+        migrate(db)?
+        let row = db.one("SELECT p.captured_at IS NULL AND p.date_source IS NULL
+            AND p.date_override='2010-01-02' AND pl.reason='chosen' AND c.library_revision=1
+            FROM plans pl JOIN photos p ON p.id=pl.photo_id CROSS JOIN config c", [])?
+        assert row.flag(0)?
+    }
+}

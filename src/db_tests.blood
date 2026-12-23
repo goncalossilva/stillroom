@@ -1,0 +1,68 @@
+namespace stillroom
+
+test "SQLite owns bound parameters and rows survive statement finalization" {
+    provide { Sqlite } {
+        let db = Db.open(":memory:")?
+        defer Db.close(move db)
+        db.script("CREATE TABLE t(id INTEGER PRIMARY KEY, label TEXT, vector BLOB); BEGIN IMMEDIATE")?
+        let label = "Espécie '🌱'\0more"
+        let insert = "INSERT INTO t(label,vector) VALUES (?,?)"
+        assert db.exec(insert, [.Text(label.clone()), .Blob([255,0,1])])? == 1
+        assert db.exec(insert, [.Text(""), .Blob([])])? == 1
+        db.script("COMMIT")?
+        let rows = db.query("SELECT label,vector,(SELECT count(*) FROM t AS u WHERE u.id<=t.id) FROM t WHERE label GLOB ? ORDER BY id", [.Text("*")])?
+        assert rows.len() == 2
+        assert rows[0].text(0)? == label
+        assert rows[0].blob(1)? == [255,0,1]
+        assert rows[0].int(2)? == 1
+        assert rows[1].text(0)? == ""
+        assert rows[1].blob(1)?.is_empty()
+        assert rows[1].int(2)? == 2
+        let row = db.one("SELECT ?,?,?,?,?", [db_bool(true), db_int(.None), db_text(.Some(label.clone())), .Real(0.5), .Int(-5000000000)])?
+        assert row.flag(0)? && row.real(0)? == 1.0
+        assert row.is_null(1) && row.opt_int(1)?.is_none() && row.json(1)? == "null"
+        assert row.opt_text(2)? == .Some(label.clone()) && row.json(2)? == std.json.encode(label)
+        assert row.real(3)? == 0.5 && row.json(3)? == "0.5"
+        assert row.json(4)? == "-5000000000"
+    }
+}
+
+test "SQLite readers see committed state and close rolls back an unfinished write" {
+    provide { std.sys.Host, Sqlite } {
+        let dir = std.r#test.TempDir.with_prefix("stillroom-db")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = std.path.join(std.r#test.TempDir.path(dir), "catalog.db")
+        let reader = Db.open(path)?
+        defer Db.close(move reader)
+        reader.script("PRAGMA journal_mode=WAL; CREATE TABLE items(id INTEGER)")?
+        assert reader.one("PRAGMA busy_timeout", [])?.int(0)? == 10000
+        {
+            let writer = Db.open(path)?
+            defer Db.close(move writer)
+            writer.script("BEGIN IMMEDIATE; INSERT INTO items VALUES (1)")?
+            assert reader.one("SELECT count(*) FROM items", [])?.int(0)? == 0
+            writer.script("COMMIT; BEGIN IMMEDIATE; DELETE FROM items")?
+        }
+        reader.script("BEGIN IMMEDIATE")?
+        assert reader.one("SELECT count(*) FROM items", [])?.int(0)? == 1
+    }
+}
+
+test "SQLite reports constraint, binding, query and conversion errors without losing the connection" {
+    provide { Sqlite } {
+        let db = Db.open(":memory:")?
+        defer Db.close(move db)
+        db.script("CREATE TABLE parent(id INTEGER PRIMARY KEY); CREATE TABLE child(pid INTEGER REFERENCES parent(id))")?
+        assert (try db.exec("INSERT INTO child VALUES (?)", [.Int(1)])).is_err()
+        assert (try db.exec("INSERT INTO parent VALUES (?)", [])).is_err()
+        assert (try db.one("SELECT id FROM parent", [])).is_err()
+        assert (try db.query("SELECT CAST(x'ff' AS TEXT)", [])).is_err()
+        assert (try db.query("SELECT 1; SELECT 2", [])).is_err()
+        let row = db.one("SELECT NULL, x'00', 3", [])?
+        assert (try row.int(0)).is_err()
+        assert (try row.json(1)).is_err()
+        assert (try row.text(2)).is_err()
+        assert (try row.opt_text(3)).is_err()
+        assert (try row.opt_int(3)).is_err()
+    }
+}

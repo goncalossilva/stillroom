@@ -1,0 +1,236 @@
+namespace stillroom
+
+pub const INVALID_REQUEST: str = "Invalid device request"
+pub const UNKNOWN_FRAME: str = "Unknown frame"
+pub const UNKNOWN_RECEIPT: str = "Unknown receipt"
+priv const PROTOCOL_UNKNOWN_IMAGE: str = "Unknown image"
+
+pub fn pull(db: Db, root: str, origin: str, token: str, device_id: str, pull_id: str,
+    cron_time: Option<str>, battery: Option<i64>,
+) -> str needs { Sqlite, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { Problem } {
+    if device_id.is_empty() || device_id.len() > 255 || pull_id.is_empty() || pull_id.len() > 255 {
+        fail problem(INVALID_REQUEST)
+    }
+    let now = now_seconds()
+    let (filename, next) = protocol_record_pull(db, token, device_id, pull_id, cron_time, battery, now)?
+    // Cleanup is opportunistic and must never fail a committed pull.
+    let _ = try protocol_prune(db, root, now)
+    if filename is .Some(file) {
+        json_object([
+            ("status", "200"), ("type", quote("SHOW")), ("message", quote("Household selection")),
+            ("data", json_object([
+                ("next_cron_time", quote(next)), ("image_url", quote("$origin/eink_images/$file")),
+            ])),
+        ])
+    } else {
+        json_object([
+            ("status", "204"), ("message", quote("Keep the current picture")),
+            ("data", json_object([("next_cron_time", quote(next))])),
+        ])
+    }
+}
+
+pub fn signal(db: Db, token: str, pull_id: str, success: bool) -> str
+    needs { Sqlite, std.sys.Clock } fails { Problem } {
+    db.script("BEGIN IMMEDIATE")?
+    errdefer { frame_rollback(db) }
+    let rows = db.query(
+        "UPDATE deliveries SET confirmed=CASE WHEN confirmed=1 THEN 1 ELSE ? END WHERE (frame_id,slot) IN
+         (SELECT r.frame_id,r.slot FROM receipts r JOIN frames f ON r.frame_id=f.id WHERE f.token=? AND r.pull_id=?)
+         RETURNING confirmed=1 AND photo_id IS NOT NULL",
+        [db_bool(success), .Text(token.clone()), .Text(pull_id.clone())],
+    )?
+    let .Some(receipt) = rows.get_view(0) else { fail problem(UNKNOWN_RECEIPT) }
+    let displayed = receipt.flag(0)?
+    let _ = db.exec(
+        "UPDATE frames SET last_seen=?, snapshot=CASE WHEN ? THEN NULL ELSE snapshot END WHERE token=?",
+        [.Text(stamp(now_seconds())), db_bool(displayed), .Text(token.clone())],
+    )?
+    db.script("COMMIT")?
+    "{\"status\":200,\"message\":\"Feedback recorded\"}"
+}
+
+pub fn delivery_image(db: Db, root: str, filename: str) -> str
+    needs { Sqlite, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { Problem } {
+    if !valid_file(filename) {
+        fail problem(PROTOCOL_UNKNOWN_IMAGE)
+    }
+    let image = protocol_delivery(db, filename, now_seconds())?
+    let out = std.path.join(std.path.join(root, "renders"), filename)
+    let source = derived(root, "sources", image.source)?
+    render(source, out, image.width, image.height, image.orientation, image.crop, image.smart_enhance)?
+    out
+}
+
+pub fn valid_file(file: str) -> bool {
+    if file.len() != 38 || !(file.ends_with("_P.jpg") || file.ends_with("_L.jpg")) {
+        return false
+    }
+    for i in 0..32 {
+        let c = file.byte(i)
+        if !((48 <= c && c <= 57) || (65 <= c && c <= 70) || (97 <= c && c <= 102)) {
+            return false
+        }
+    }
+    true
+}
+
+priv struct PullRegistration {
+    id: str,
+    wake: str,
+    width: i64,
+    height: i64,
+    orientation: str,
+    smart_enhance: bool,
+}
+
+priv fn protocol_record_pull(db: Db, token: str, device_id: str, pull_id: str,
+    cron_time: Option<str>, battery: Option<i64>, now: i64,
+) -> (Option<str>, str) needs { Sqlite, std.sys.Fs, std.sys.Random } fails { Problem } {
+    db.script("BEGIN IMMEDIATE")?
+    errdefer { frame_rollback(db) }
+    let frames = db.query(
+        "SELECT id,next_wake,width,height,orientation,smart_enhance FROM frames
+         WHERE token=? AND (device_id IS NULL OR device_id=?)",
+        [.Text(token.clone()), .Text(device_id.clone())],
+    )?
+    let .Some(row) = frames.get_view(0) else { fail problem(UNKNOWN_FRAME) }
+    let panel = PullRegistration {
+        id: row.text(0)?, wake: row.text(1)?, width: row.int(2)?, height: row.int(3)?,
+        orientation: row.text(4)?, smart_enhance: row.flag(5)?,
+    }
+    let frame = panel.id.clone()
+    let charge: Option<i64> = match battery {
+        .Some(n) if 0 <= n && n <= 100 => .Some(n),
+        _ => .None,
+    }
+    let _ = db.exec("UPDATE frames SET device_id=?,last_seen=?,battery=COALESCE(?,battery) WHERE id=?", [
+        .Text(device_id.clone()), .Text(stamp(now)), db_int(charge), .Text(frame.clone()),
+    ])?
+    // A retry can carry either the original ID or a new ID with the original cron time.
+    let receipts = db.query("SELECT slot FROM receipts WHERE frame_id=? AND pull_id=?", [
+        .Text(frame.clone()), .Text(pull_id.clone()),
+    ])?
+    let slot = if receipts.get_view(0) is .Some(prior) {
+        prior.text(0)?
+    } else if cron_time is .Some(cron) {
+        stamp(parse_stamp(cron)?)
+    } else {
+        panel.wake.clone()
+    }
+    let exists = db.one("SELECT EXISTS(SELECT 1 FROM deliveries WHERE frame_id=? AND slot=?)", [
+        .Text(frame.clone()), .Text(slot.clone()),
+    ])?.flag(0)?
+    if !exists {
+        protocol_offer(db, panel, slot, pull_id, now)?
+    }
+    let _ = db.exec("INSERT OR IGNORE INTO receipts(frame_id,pull_id,slot) VALUES(?,?,?)", [
+        .Text(frame.clone()), .Text(pull_id.clone()), .Text(slot.clone()),
+    ])?
+    let offer = db.one(
+        "SELECT CASE WHEN p.available AND NOT p.excluded AND d.expires_at>? THEN d.filename END,f.next_wake
+         FROM deliveries d JOIN frames f ON f.id=d.frame_id LEFT JOIN photos p ON p.id=d.photo_id
+         WHERE d.frame_id=? AND d.slot=?",
+        [.Text(stamp(now)), .Text(frame.clone()), .Text(slot.clone())],
+    )?
+    let filename = offer.opt_text(0)?
+    let next = offer.text(1)?
+    if parse_stamp(next)? <= now {
+        // A late retry refreshes the dashboard and wire wake without replacing the offer.
+        let cal = Calendar.load(db)?
+        next = stamp(cal.next(frame, now)?)
+        let _ = db.exec("UPDATE frames SET next_wake=? WHERE id=?", [.Text(next.clone()), .Text(frame.clone())])?
+    }
+    db.script("COMMIT")?
+    (filename, next)
+}
+
+priv fn protocol_offer(db: Db, panel: PullRegistration, slot: str, pull_id: str, now: i64)
+    needs { Sqlite, std.sys.Fs, std.sys.Random } fails { Problem } {
+    let frame = panel.id.clone()
+    let planned = parse_stamp(panel.wake)?
+    let cal = Calendar.load(db)?
+    ensure_plans(db, cal, now)?
+    let plan = db.one("SELECT photo_id,reason FROM plans WHERE frame_id=?", [.Text(frame.clone())])?
+    let photo = plan.opt_text(0)?
+    let reason = plan.text(1)?
+    let next = cal.next(frame, std.num.max(now, planned))?
+    // Freeze crop, geometry and enhancement before publishing the offer.
+    let (filename, crop): (Option<str>, Option<str>) = if photo is .Some(id) {
+        let file_id = uuid()?
+        let suffix = if panel.orientation == "landscape" { "L" } else { "P" }
+        let rect = photo_crop(db, id, panel.width, panel.height, panel.orientation)?
+        (.Some("${file_id}_${suffix}.jpg"), .Some(std.json.encode(rect)))
+    } else {
+        (.None, .None)
+    }
+    let _ = db.exec(
+        "INSERT INTO deliveries(frame_id,slot,pull_id,photo_id,offered_at,next_wake,filename,
+         expires_at,reason,width,height,orientation,crop,smart_enhance) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        [.Text(frame.clone()), .Text(slot.clone()), .Text(pull_id.clone()), db_text(photo), .Text(stamp(now)),
+            .Text(stamp(next)), db_text(filename), .Text(stamp(next + 86400)), .Text(reason.clone()),
+            .Int(panel.width), .Int(panel.height), .Text(panel.orientation.clone()), db_text(crop), db_bool(panel.smart_enhance)],
+    )?
+    let _ = db.exec("DELETE FROM plans WHERE frame_id=?", [.Text(frame.clone())])?
+    let _ = db.exec("UPDATE frames SET next_wake=? WHERE id=?", [.Text(stamp(next)), .Text(frame.clone())])?
+}
+
+priv struct FrozenDelivery {
+    source: str,
+    width: i64,
+    height: i64,
+    orientation: str,
+    crop: CropRect,
+    smart_enhance: bool,
+}
+
+priv fn protocol_delivery(db: Db, filename: str, now: i64) -> FrozenDelivery needs { Sqlite } fails { Problem } {
+    db.script("BEGIN")?
+    errdefer { frame_rollback(db) }
+    let rows = db.query(
+        "SELECT p.source,d.width,d.height,d.orientation,d.crop,p.id,d.smart_enhance
+         FROM deliveries d JOIN photos p ON d.photo_id=p.id
+         WHERE d.filename=? AND d.expires_at>? AND p.available AND NOT p.excluded",
+        [.Text(filename.clone()), .Text(stamp(now))],
+    )?
+    let .Some(row) = rows.get_view(0) else { fail problem(PROTOCOL_UNKNOWN_IMAGE) }
+    let width = row.int(1)?
+    let height = row.int(2)?
+    let orientation = row.text(3)?
+    let crop: CropRect = if row.opt_text(4)? is .Some(raw) {
+        std.json.decode(raw) catch { std.json.Bad { .. } => fail problem("Invalid delivery crop JSON") }
+    } else {
+        // Legacy offers made before cropping was saved still need a rendition.
+        photo_crop(db, row.text(5)?, width, height, orientation)?
+    }
+    let image = FrozenDelivery {
+        source: row.text(0)?, width: width, height: height, orientation: orientation,
+        crop: crop, smart_enhance: row.flag(6)?,
+    }
+    db.script("COMMIT")?
+    image
+}
+
+priv fn protocol_prune(db: Db, root: str, now: i64) needs { Sqlite, std.sys.Fs } fails { Problem } {
+    let renders = std.path.join(root, "renders")
+    let rows = db.query(
+        "SELECT filename FROM deliveries WHERE filename IS NOT NULL AND expires_at<=? LIMIT 64",
+        [.Text(stamp(now))],
+    )?
+    for row in rows {
+        let file = row.text(0)?
+        if valid_file(file) {
+            let path = std.path.join(renders, file)
+            // Fs.remove also removes empty directories; only remove files or links here.
+            if (try std.sys.Fs.lstat(path)) is .Ok(info) && info.kind is .Dir {
+                fail problem("Cannot remove an expired rendition")
+            }
+            std.sys.Fs.remove(path) catch {
+                std.sys.IoError { kind, .. } => {
+                    if !(kind is .NotFound) { fail problem("Cannot remove an expired rendition") }
+                },
+            }
+        }
+        let _ = db.exec("UPDATE deliveries SET filename=NULL WHERE filename=?", [.Text(file.clone())])?
+    }
+}

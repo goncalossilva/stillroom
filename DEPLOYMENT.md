@@ -99,24 +99,26 @@ Run the same targets as CI:
 
 ```sh
 docker build --target dashboard-check .
-docker build --target rust-check .
+docker build --target blood-check .
 docker build --target python-check .
 ```
 
-Or use Node 26 and the [pinned Rust toolchain](rust-toolchain.toml) locally. **Build the dashboard before Cargo** because Rust embeds `dist/*.js`.
+For this experiment, use Node 26, Python 3.14, [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19), Clang 16+ and SQLite with development headers. Run from a checkout without `.env` so the tests can’t load private settings.
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund
-cargo fetch --locked
+blood pkg fetch
 
 # Offline from here
 npm run check
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --all-features --frozen -- -D warnings
-cargo test --workspace --all-features --frozen
-cargo build --release --frozen --bin stillroom
+python3 src/resources.py
+blood check
+blood lint src/*.blood
+blood test --release --frozen
+blood build --release --frozen -o ./stillroom
+python3 tests/backend.py
 ```
 
-After dashboard edits, run `npm run build` or `npm run check`. Use `.js` imports and register new modules in [src/web.rs](src/web.rs).
+Run `./stillroom` from the repository root. It reads `static/` and `dist/*.js` at runtime. After dashboard edits, run `npm run build` or `npm run check`. After SQL edits, rerun `python3 src/resources.py` and rebuild the backend.
 
 [Worker checks](worker/README.md#development-checks) · [Frame simulator](tests/frame_simulator/README.md)

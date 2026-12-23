@@ -1,0 +1,23 @@
+namespace stillroom
+
+test "frame preview accepts browser crop rounding but rejects stale enhancement and geometry" {
+    provide { Sqlite, std.sys.SystemFs } {
+        let db = Db.open(":memory:")?
+        defer Db.close(move db)
+        db.script(SCHEMA)?
+        db.script("INSERT INTO frames(id,name,host,orientation,width,height,token,next_wake)
+                    VALUES('hall','Hall','offline','portrait',10,20,'token','2027-06-24T05:00:00Z');
+                   INSERT INTO photos(id,width,height,source,thumb) VALUES('photo',10,20,'source','thumb');")?
+        let now = parse_stamp("2027-06-24T04:30:00Z")?
+        let legacy = std.json.Value.parse(r#"{"next_wake":"2027-06-24T05:00:00Z","orientation":"portrait","crop":{"x":0,"y":0,"w":0.9999999999,"h":1}}"#)?
+        assert !frame_preview(db, "hall", "photo", legacy, now)?.smart_enhance
+        db.script("UPDATE frames SET smart_enhance=1")?
+        let stale = try frame_preview(db, "hall", "photo", legacy, now)
+        let .Some(error) = stale.err() else { fail problem("Accepted a stale preview") }
+        assert error.message == PREVIEW_CHANGED
+        let reviewed = std.json.Value.parse(r#"{"next_wake":"2027-06-24T05:00:00Z","orientation":"portrait","crop":{"x":0,"y":0,"w":1,"h":1},"smart_enhance":true}"#)?
+        assert frame_preview(db, "hall", "photo", reviewed, now)?.smart_enhance
+        db.script("UPDATE photos SET width=20")?
+        assert (try frame_preview(db, "hall", "photo", reviewed, now)).is_err()
+    }
+}

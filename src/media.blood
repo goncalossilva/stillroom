@@ -1,0 +1,106 @@
+namespace stillroom
+
+/// Readers share permits. Import and delete take all of them, but only after
+/// receiving the upload or validating the request. Show now never waits for a writer.
+priv const FILE_PERMITS: u64 = 32
+priv struct Resources {
+    files: std.sync.Semaphore,
+    registration: std.sync.Semaphore,
+    display: std.sync.Semaphore,
+    events: std.sync.Semaphore,
+    portraits: std.sync.Mutex<Vec<Portrait>>,
+}
+
+pub fn Resources.new() -> Resources {
+    Resources {
+        files: std.sync.Semaphore.new(FILE_PERMITS),
+        registration: std.sync.Semaphore.new(1), display: std.sync.Semaphore.new(1),
+        events: std.sync.Semaphore.new(8), portraits: std.sync.Mutex.new<Vec<Portrait>>([]),
+    }
+}
+
+pub fn Resources.close(move resources: Resources) {
+    let Resources { portraits, .. } = move resources
+    let _ = std.sync.Mutex.into_inner(move portraits)
+}
+
+priv fn thumbnail(db: Db, root: str, id: str, enhanced: bool) -> Vec<u8> needs { Sqlite, std.sys.Fs } fails { Problem } {
+    let row = db.one("SELECT thumb FROM photos WHERE id=? AND available", [.Text(id.clone())])?
+    let path = derived(root, "thumbs", row.text(0)?)?
+    if enhanced { return enhanced_thumbnail(path)? }
+    image_file(path)?
+}
+
+priv fn image_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Problem } {
+    std.sys.Fs.read(path) catch { _ => fail problem("Image not available") }
+}
+
+priv struct Portrait {
+    id: str, source: str, modified: std.time.Timestamp, len: u64, crop: CropRect, jpeg: Vec<u8>,
+}
+
+/// Recheck membership, crop and source even on a hit. Only encoded JPEGs are retained.
+priv fn portrait(db: Db, root: str, id: str, mut cache: Vec<Portrait>) -> Vec<u8> needs { Sqlite, std.sys.Fs } fails { Problem } {
+    let row = db.one("$MEMBERS SELECT p.source,r.x,r.y,r.w,r.h FROM members r
+        JOIN photos p ON p.id=r.photo_id WHERE r.id=?", [.Text(id.clone())])?
+    let source = derived(root, "sources", row.text(0)?)?
+    let crop = CropRect { x: row.real(1)?, y: row.real(2)?, w: row.real(3)?, h: row.real(4)? }
+    let file = std.sys.Fs.stat(source) catch { _ => fail problem("Image not available") }
+    for i in 0..cache.len() {
+        let entry = cache[i]
+        if entry.id == id && entry.source == source && entry.modified == file.modified && entry.len == file.len &&
+            entry.crop.x == crop.x && entry.crop.y == crop.y && entry.crop.w == crop.w && entry.crop.h == crop.h {
+            let hit = cache.remove(i) catch { _ => fail problem("Image not available") }
+            let jpeg = hit.jpeg.clone()
+            cache.push(move hit)
+            return jpeg
+        }
+    }
+    let jpeg = render_portrait(source, crop)?
+    if jpeg.len() <= 128 * 1024 {
+        if cache.len() == 64 { let _ = cache.remove(0) catch { NotFound {} => return jpeg } }
+        cache.push(Portrait { id: id.clone(), source, modified: file.modified, len: file.len, crop, jpeg: jpeg.clone() })
+    }
+    jpeg
+}
+
+priv fn delete_photos(db: Db, root: str, ids: std.json.Value) -> str needs { Sqlite, std.sys.Fs } fails { Problem } {
+    if !ids.is_array() || ids.len() == 0 || ids.len() > 800 { fail problem("Select between 1 and 800 photos") }
+    db.script("BEGIN IMMEDIATE; CREATE TEMP TABLE deleting(id TEXT PRIMARY KEY)")?
+    let count = db.exec("INSERT INTO deleting SELECT id FROM photos WHERE available AND id IN
+        (SELECT value FROM json_each(?) WHERE type='text')", [.Text(ids.encode())])?
+    if count != ids.len().to_i64() { fail problem("The selection changed. Select the photos again.") }
+    let paths: Vec<str> = []
+    for row in db.query("SELECT id FROM deleting", [])? {
+        let id = row.text(0)?
+        if id.len() != 64 || (try std.text.from_hex(id)).is_err() { fail problem("Invalid photo ID") }
+        for dir in ["thumbs", "sources"] { paths.push("$root/$dir/${id[0..2]}/$id.jpg") }
+    }
+    for row in db.query("SELECT filename FROM deliveries WHERE photo_id IN deleting AND filename IS NOT NULL", [])? {
+        let name = row.text(0)?
+        if valid_file(name) { paths.push("$root/renders/$name") }
+    }
+    // Receipts keep a content ID, never a reusable URL. Unlink only after commit.
+    db.script("""
+        DELETE FROM plans;
+        UPDATE config SET library_revision=library_revision+1;
+        DELETE FROM labels WHERE region_id IN (SELECT id FROM regions WHERE photo_id IN deleting);
+        DELETE FROM rejections WHERE region_id IN (SELECT id FROM regions WHERE photo_id IN deleting);
+        DELETE FROM regions WHERE photo_id IN deleting;
+        DELETE FROM theme_scores WHERE photo_id IN deleting;
+        DELETE FROM photo_themes WHERE photo_id IN deleting;
+        UPDATE deliveries SET filename=NULL WHERE photo_id IN deleting;
+        DELETE FROM photos WHERE id IN deleting AND id NOT IN
+            (SELECT photo_id FROM deliveries WHERE photo_id IS NOT NULL);
+        UPDATE photos SET available=0, excluded=0, filename=NULL, captured_at=NULL,
+            date_source=NULL, date_override=NULL, width=0, height=0, source='', thumb='',
+            embedding=NULL, model='' WHERE id IN deleting;
+        COMMIT;
+        """)?
+    let warning = false
+    for path in paths {
+        std.sys.Fs.remove(path) catch { e => { if !(e.kind is .NotFound) { warning = true } } }
+    }
+    if warning { return json_object([("ok", "true"), ("warning", quote("Some photo files could not be removed from disk."))]) }
+    OK_JSON
+}

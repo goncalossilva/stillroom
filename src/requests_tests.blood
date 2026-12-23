@@ -1,0 +1,22 @@
+namespace stillroom
+
+test "configured URLs must be HTTP origins, not arbitrary frame URL prefixes" {
+    let (origin, host) = app_origin("https://Stillroom.Example:443/")?
+    assert origin == "https://stillroom.example" && host == "stillroom.example"
+    assert trusted_host("STILLROOM.example:13536", host)
+    assert !trusted_host("stillroom.example.evil", host)
+    assert !trusted_host("stillroom.example:443@elsewhere", host)
+    for value in ["frame", "ftp://frame", "http://*", "http://0.0.0.0", "http://[::]",
+                  "https://user@frame", "https://frame/app", "https://frame/?x", "https://frame/#x"] {
+        assert (try app_origin(value)).is_err()
+    }
+}
+
+test "trusted peers include mapped private addresses but not public or unspecified addresses" {
+    for ip in ["127.0.0.1", "169.254.1.1", "::1", "::ffff:192.168.10.3", "fd01::5", "fe80::a"] {
+        assert local_ip(std.sys.IpAddr.parse(ip)?)
+    }
+    for ip in ["0.0.0.0", "::", "::ffff:203.0.113.8", "2001:db8::8", "ff02::1"] {
+        assert !local_ip(std.sys.IpAddr.parse(ip)?)
+    }
+}

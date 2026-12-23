@@ -1,0 +1,182 @@
+namespace stillroom
+
+priv fn respond(settings: Settings, resources: Resources, req: WebRequest, body: std.bytes.Bytes) -> http.Response
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, Sqlite, std.os.Libc, std.tasks.Tasks } fails { http.Answered } {
+    let path = req.path
+    if path == "/up" { return http.Response.text(200, "OK") }
+    if path == "/" || path.starts_with("/static/") { return asset(path)? }
+    let db = Db.open(settings.path) catch { _ => fail reject(500, "Could not open the catalog") }
+    defer Db.close(move db)
+    if req.method == .Post {
+        let source = body.to_str() catch { _ => fail reject(400, "Invalid JSON") }
+        let command = std.json.Value.parse(source) catch { _ => fail reject(400, "Invalid JSON") }
+        let reply = action(db, settings, resources, path, command) catch {
+            Problem { message } => {
+                let stale = message == SUBJECT_CHANGED || message == PREVIEW_CHANGED || message == RULE_CHANGED ||
+                    message == DATE_CHANGED || message == THEME_CHANGED
+                let code: u16 = if stale { 409 } else if message == LIBRARY_BUSY { 423 } else { 422 }
+                fail reject(code, message)
+            },
+        }
+        return json_response(move reply)
+    }
+    if path == "/eink_pull" || path == "/eink_signal" { return frame_request(db, settings, req)? }
+    if path.starts_with("/api/thumb/") || path.starts_with("/api/portrait/") || path.starts_with("/api/frames/") || path.starts_with("/eink_images/") {
+        let bytes = image_request(db, settings.root, resources, req) catch {
+            Problem { .. } => fail reject(404, "Image not available"),
+            _ => ?,
+        }
+        return jpeg(move bytes)
+    }
+    let result = read_catalog(db, req) catch {
+        Problem { message } => {
+            if message == PHOTO_NOT_FOUND || message == SUBJECT_NOT_FOUND || message == THEME_NOT_FOUND { fail reject(404, message) }
+            if path == "/api/state" { fail reject(500, "Could not read the catalog") }
+            if path == "/api/photo-ids" { fail reject(500, "Could not list photos") }
+            fail reject(500, "Could not read the library")
+        },
+        _ => ?,
+    }
+    json_response(move result)
+}
+
+priv fn read_catalog(db: Db, req: WebRequest) -> str needs { Sqlite, std.sys.Fs, std.sys.Clock } fails { Problem, http.Answered } {
+    let path = req.path
+    let offset = req.number("offset")? ?? 0
+    if offset < 0 { fail reject(400, "Invalid offset") }
+    if path == "/api/state" { return state_page(db, offset)? }
+    // Scrolling and subject review see one snapshot without taking a writer lock.
+    db.script("BEGIN")?
+    match path {
+        "/api/photos" => photos(db, offset, req.number("known_total")?, req.number("known_revision")?)?,
+        "/api/photo-ids" => photo_ids(db)?,
+        "/api/subjects" => subjects(db)?,
+        "/api/unnamed-subjects" => unnamed_subjects(db)?,
+        "/api/subject-matches" => subject_matches(db)?,
+        _ if path.starts_with("/api/subjects/") => subject(db, req.id("/api/subjects/")?)?,
+        _ if path.starts_with("/api/photos/") => photo(db, req.id("/api/photos/")?)?,
+        _ if path.starts_with("/api/themes/") => {
+            let id = std.num.parse_i64(req.id("/api/themes/")?) catch { _ => fail reject(400, "Invalid theme") }
+            theme_detail(db, id)?
+        },
+        _ => fail reject(404, "Not found"),
+    }
+}
+
+priv const LIBRARY_BUSY: str = "The library is busy. Try again shortly."
+
+priv fn action(db: Db, settings: Settings, resources: Resources, path: str, input: std.json.Value) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, Sqlite, std.os.Libc, std.tasks.Tasks } fails { Problem } {
+    if path == "/api/subjects" {
+        db.script("BEGIN IMMEDIATE")?
+        if edit_subject(db, input)? { enqueue(db)? }
+        db.script("COMMIT")?
+        return OK_JSON
+    }
+    let op = field(input, "op").as_str() ?? ""
+    match op {
+        "discover" => discover()?,
+        "frame_add" => {
+            if !resources.registration.try_acquire_one() { fail problem("A frame is already being registered. Try again shortly.") }
+            defer resources.registration.release(1)
+            add_frame(db, settings.origin, input)?
+        },
+        "frame_sync" => sync_frame(db, input)?,
+        "frame_show" => {
+            if !resources.display.try_acquire_one() { fail problem("A photo is already being sent. Try again shortly.") }
+            defer resources.display.release(1)
+            if !resources.files.try_acquire_one() { fail problem(LIBRARY_BUSY) }
+            defer resources.files.release(1)
+            show_frame(db, settings.root, input)?
+        },
+        "photo_delete" => {
+            resources.files.acquire(FILE_PERMITS)
+            defer resources.files.release(FILE_PERMITS)
+            let result = delete_photos(db, settings.root, field(input, "ids"))?
+            resources.portraits.with { mut cache => cache.clear() }
+            enqueue(db)?
+            result
+        },
+        _ => {
+            db.script("BEGIN IMMEDIATE")?
+            mutate(db, input)?
+            match op {
+                "theme_save" | "region_add" | "label" | "unlabel" | "confirm" | "reject" | "exclude" => enqueue(db)?,
+                _ => {},
+            }
+            db.script("COMMIT")?
+            OK_JSON
+        },
+    }
+}
+
+priv fn frame_request(db: Db, settings: Settings, req: WebRequest) -> http.Response
+    needs { Sqlite, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { http.Answered } {
+    let unauthorized = "Frame request not accepted"
+    if req.token.is_empty() || req.token.len() > 512 { fail reject(401, unauthorized) }
+    let id = req.param("pull_id")?
+    let result = try {
+        if req.path == "/eink_pull" {
+            let battery = req.number("battery")?
+            if battery is .Some(n) { if n < 0 || n > 255 { fail reject(400, "Invalid battery") } }
+            pull(db, settings.root, settings.origin, req.token, req.param("device_id")?, id, req.query.lookup("cron_time"), battery)?
+        } else {
+            let success = req.number("success")? ?? -1
+            if success != 0 && success != 1 { fail reject(400, "success must be 0 or 1") }
+            signal(db, req.token, id, success == 1)?
+        }
+    } catch {
+        Problem { message } => {
+            if message == UNKNOWN_FRAME || message == UNKNOWN_RECEIPT { fail reject(401, unauthorized) }
+            if message == INVALID_REQUEST { fail reject(400, message) }
+            fail reject(503, "Frame service temporarily unavailable")
+        },
+        _ => ?,
+    }
+    json_response(move result)
+}
+
+priv fn image_request(db: Db, root: str, resources: Resources, req: WebRequest) -> Vec<u8>
+    needs { Sqlite, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Problem, http.Answered } {
+    if req.path.starts_with("/api/frames/") {
+        let parts = req.path.split("/")
+        if parts.len() != 5 || parts[4] != "snapshot" { fail reject(404, "Not found") }
+        let id = ""
+        std.url.decode_segment(parts[3], mut id) catch { _ => fail reject(400, "Invalid frame") }
+        return db.one("SELECT snapshot FROM frames WHERE id=? AND snapshot IS NOT NULL", [.Text(id)])?.blob(0)?
+    }
+    resources.files.acquire(1)
+    defer resources.files.release(1)
+    if req.path.starts_with("/eink_images/") {
+        return image_file(delivery_image(db, root, req.id("/eink_images/")?)?)?
+    }
+    if req.path.starts_with("/api/thumb/") {
+        let enhanced = req.query.lookup("smart_enhance") ?? "false"
+        if enhanced != "true" && enhanced != "false" { fail reject(400, "Invalid smart_enhance") }
+        return thumbnail(db, root, req.id("/api/thumb/")?, enhanced == "true")?
+    }
+    let id = req.id("/api/portrait/")?
+    let result = resources.portraits.with { mut cache => try portrait(db, root, id, mut cache) }
+    result?
+}
+
+priv fn asset(path: str) -> http.Response needs { std.sys.Fs } fails { http.Answered } {
+    let (file, mime) = match path {
+        "/" => ("static/index.html", "text/html; charset=utf-8"),
+        "/static/style.css" | "/static/subjects.css" => (path[1..path.len()].clone(), "text/css"),
+        "/static/stillroom.svg" | "/static/frame-study.svg" => (path[1..path.len()].clone(), "image/svg+xml"),
+        "/static/spacegrotesk.woff2" | "/static/ibmplexsans.woff2" | "/static/ibmplexmono.woff2" => ("static/fonts/${path[8..path.len()]}", "font/woff2"),
+        "/static/OFL.txt" => ("static/fonts/OFL.txt", "text/plain; charset=utf-8"),
+        _ => {
+            let name = path[8..path.len()]
+            if !name.ends_with(".js") || name.contains("/") || name.contains("..") || name.contains("\\") || name.contains("\x00") {
+                fail reject(404, "Asset not found")
+            }
+            ("dist/$name", "text/javascript")
+        },
+    }
+    let bytes = std.sys.Fs.read(file) catch { _ => fail reject(404, "Asset not found") }
+    let response = http.Response.bytes(200, move bytes).with_content_type(mime)
+    if path != "/" { return response }
+    response.with_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+}

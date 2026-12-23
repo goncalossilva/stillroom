@@ -1,0 +1,166 @@
+namespace stillroom
+
+test "photo dates require the displayed source even when the day and photo count did not change" {
+    provide { std.sys.Host, Sqlite } {
+        let db = Db.open(":memory:")?
+        defer Db.close(move db)
+        db.script(SCHEMA)?
+        db.script("""
+            INSERT INTO photos(id,source,thumb,width,height,captured_at,date_source,available,excluded) VALUES
+                ('a','a','a',960,720,'2024-02-29','filename',1,1),
+                ('b','b','b',960,720,'2024-03-01T00:01:00+03:00','exif',1,0),
+                ('c','c','c',960,720,NULL,NULL,0,0);
+            """)?
+        let first = std.json.Value.parse(photos(db, 0, .Some(2), .Some(0))?)?
+        assert first.get_view("photo_days").is_none()
+        let edit = std.json.Value.parse(r#"{"op":"photo_date","photo_id":"a","date":"2024-02-29","previous":"2024-02-29","previous_source":"filename"}"#)?
+        mutate(db, edit)?
+        assert (try mutate(db, edit)) is .Err(err) && err.message == DATE_CHANGED
+        let page = std.json.Value.parse(photos(db, 1, .Some(2), .Some(0))?)?
+        assert page.get("library_revision")?.as_i64() == .Some(1)
+        assert page.get("photo_days")?.at(0)?.get("date")?.as_str() == .Some("2024-03-01")
+        let item = page.get("photos")?.at(0)?
+        assert item.encode() == photo(db, "a")?
+        assert item.get("date_source")?.as_str() == .Some("manual")
+        assert item.get("excluded")?.as_bool() == .Some(true)
+        assert (try photo(db, "c")) is .Err(missing) && missing.message == PHOTO_NOT_FOUND
+    }
+}
+
+test "rule order is a conditional permutation and a theme rename invalidates an open editor" {
+    provide { std.sys.Host, Sqlite } {
+        let db = Db.open(":memory:")?
+        defer Db.close(move db)
+        db.script(SCHEMA)?
+        let save = std.json.Value.parse(r#"{"op":"rule_save","title":"Birthday","kind":"annual","start":"2000-02-29","frame_ids":[],"names":[],"themes":["Party"],"times":["09:00","08:00","09:00"]}"#)?
+        mutate(db, save)?
+        mutate(db, save)?
+        let first = std.json.Value.parse(library(db, 0)?)?.get("rules")?.at(0)?
+        assert first.get("start")?.as_str() == .Some("02-29")
+        assert first.get("times")?.encode() == r#"["08:00","09:00"]"#
+        assert first.get_view("priority").is_none()
+        let reorder = std.json.Value.parse(r#"{"op":"rule_order","previous":[1,2],"ids":[2,1]}"#)?
+        mutate(db, reorder)?
+        assert (try mutate(db, reorder)) is .Err(changed) && changed.message == RULE_CHANGED
+        let duplicate = std.json.Value.parse(r#"{"op":"rule_order","previous":[2,1],"ids":[1,1]}"#)?
+        assert (try mutate(db, duplicate)).is_err()
+        let edit = std.json.Value.parse(extend_json(save.encode(), [("id", "1"), ("previous", first.encode())]))?
+        mutate(db, edit)?
+        db.script("""
+            INSERT INTO photos(id,source,thumb,width,height) VALUES ('a','a','a',800,480);
+            INSERT INTO themes(id,name,description) VALUES(99,'Party','Celebration');
+            INSERT INTO theme_scores VALUES ('a',99,.95);
+            INSERT INTO photo_themes VALUES ('a','party',1),('a','Fiesta',0);
+            """)?
+        mutate(db, std.json.Value.parse(r#"{"op":"theme_save","id":99,"name":"Fiesta","description":"\u00a0Celebration "}"#)?)?
+        assert db.one("SELECT count(*) FROM theme_scores", [])?.int(0)? == 1
+        let overrides = db.query("SELECT name,enabled FROM photo_themes", [])?
+        assert overrides.len() == 1 && overrides[0].text(0)? == "Fiesta" && !overrides[0].flag(1)?
+        assert (try mutate(db, edit)) is .Err(stale) && stale.message == RULE_CHANGED
+        let updated = std.json.Value.parse(library(db, 0)?)?.get("rules")?.at(1)?
+        assert updated.get("id")?.as_i64() == .Some(1)
+        assert updated.get("themes")?.encode() == r#"["Fiesta"]"#
+        let delete = std.json.Value.parse(extend_json(r#"{"op":"rule_delete","id":1}"#, [("previous", updated.encode())]))?
+        mutate(db, delete)?
+        assert (try mutate(db, delete)) is .Err(gone) && gone.message == RULE_CHANGED
+    }
+}
+
+test "resetting an excluded photo’s veto checks the previous decision and reveals the automatic score" {
+    provide { std.sys.Host, Sqlite } {
+        let db = Db.open(":memory:")?
+        defer Db.close(move db)
+        db.script(SCHEMA)?
+        db.script("""
+            INSERT INTO photos(id,source,thumb,width,height,excluded) VALUES ('a','a','a',800,480,1);
+            INSERT INTO theme_scores SELECT 'a',id,.99 FROM themes WHERE name='Easter';
+            """)?
+        mutate(db, std.json.Value.parse(r#"{"op":"photo_theme","photo_id":"a","name":"easter","enabled":false}"#)?)?
+        let stale = std.json.Value.parse(r#"{"op":"photo_theme","photo_id":"a","name":"Easter","enabled":null,"previous":true}"#)?
+        assert (try mutate(db, stale)).is_err()
+        let before = std.json.Value.parse(photo(db, "a")?)?.get("themes")?
+        assert before.len() == 1 && before.at(0)?.get("enabled")?.as_bool() == .Some(false)
+        let reset = std.json.Value.parse(r#"{"op":"photo_theme","photo_id":"a","name":"Easter","enabled":null,"previous":false}"#)?
+        mutate(db, reset)?
+        assert (try mutate(db, reset)).is_err()
+        let after = std.json.Value.parse(photo(db, "a")?)?.get("themes")?.at(0)?
+        assert after.get("manual")?.as_bool() == .Some(false)
+        assert after.get("enabled")?.as_bool() == .Some(true)
+    }
+}
+
+test "removing a manual label deletes the drawing and retries only overlapping conflicts" {
+    provide { std.sys.Host, Sqlite } {
+        let db = Db.open(":memory:")?
+        defer Db.close(move db)
+        db.script(SCHEMA)?
+        db.script("INSERT INTO photos(id,source,thumb,width,height) VALUES ('a','a','a',800,480)")?
+        mutate(db, std.json.Value.parse(r#"{"op":"region_add","photo_id":"a","kind":"person","name":"João","x":0,"y":0,"w":0.3,"h":0.4}"#)?)?
+        let drawing = std.json.Value.parse(photo(db, "a")?)?.get("regions")?.at(0)?
+        assert drawing.get("manual")?.as_bool() == .Some(true)
+        assert drawing.get("label")?.as_str() == .Some("João")
+        db.script("""
+            INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,manual_conflict) VALUES
+                ('near','a','person',.1,.1,.2,.3,'manual',1),('far','a','person',.8,.1,.2,.3,'manual',1);
+            """)?
+        let remove = std.json.Value.parse(json_object([("op", quote("unlabel")), ("region_id", drawing.get("id")?.encode())]))?
+        mutate(db, remove)?
+        assert (try mutate(db, remove)).is_err()
+        let remaining = std.json.Value.parse(photo(db, "a")?)?.get("regions")?
+        assert remaining.len() == 2
+        assert remaining.at(0)?.get("manual_conflict")?.as_bool() == .Some(false)
+        assert remaining.at(1)?.get("manual_conflict")?.as_bool() == .Some(true)
+    }
+}
+
+test "a stale suggestion cannot overwrite a confirmation or a rejection" {
+    provide { std.sys.Host, Sqlite } {
+        let db = Db.open(":memory:")?
+        defer Db.close(move db)
+        db.script(SCHEMA)?
+        db.script("""
+            INSERT INTO photos(id,source,thumb,width,height) VALUES
+                ('a','a','a',800,480),('b','b','b',800,480),('c','c','c',800,480);
+            INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,embedding)
+                SELECT id,id,'person',0,0,.2,.3,'yunet23-sface21:v1',zeroblob(512) FROM photos;
+            INSERT INTO labels VALUES ('a','Ada'),('b','Ada');
+            UPDATE regions SET suggested_name='Ada' WHERE id='c';
+            """)?
+        let suggestion = std.json.Value.parse(r#"{"op":"confirm","region_id":"c","name":"Ada"}"#)?
+        mutate(db, suggestion)?
+        assert (try mutate(db, suggestion)).is_err()
+        mutate(db, std.json.Value.parse(r#"{"op":"unlabel","region_id":"c"}"#)?)?
+        db.script("UPDATE regions SET suggested_name='Ada' WHERE id='c'")?
+        assert (try mutate(db, suggestion)).is_err()
+        let face = std.json.Value.parse(photo(db, "c")?)?.get("regions")?.at(0)?
+        assert face.get("label")?.is_null() && face.get("suggested_name")?.is_null()
+    }
+}
+
+test "frame edits preserve registration and plans while settings preserve an unchanged hourly phase" {
+    provide { std.sys.Host, Sqlite } {
+        let db = Db.open(":memory:")?
+        defer Db.close(move db)
+        db.script(SCHEMA)?
+        db.script("""
+            INSERT INTO frames(id,name,host,orientation,width,height,token,next_wake)
+                VALUES ('f','Canvas','192.168.1.40','portrait',480,800,'token','wake');
+            INSERT INTO plans(frame_id,slot,reason) VALUES ('f','slot','fallback');
+            """)?
+        let rename = r#"{"op":"frame_update","id":"f","name":"Den","orientation":"landscape"}"#
+        let invalid = std.json.Value.parse(extend_json(rename, [("host",quote("127.0.0.1"))]))?
+        assert (try mutate(db, invalid)).is_err()
+        mutate(db, std.json.Value.parse(extend_json(rename, [("host",quote("192.168.1.55")), ("smart_enhance","true")]))?)?
+        mutate(db, std.json.Value.parse(rename)?)?
+        let frame = db.one("SELECT host,smart_enhance,token,next_wake FROM frames JOIN plans ON frame_id=id", [])?
+        assert frame.text(0)? == "192.168.1.55" && frame.flag(1)?
+        assert frame.text(2)? == "token" && frame.text(3)? == "wake"
+        assert db.one("SELECT library_revision FROM config", [])?.int(0)? == 0
+        let settings = std.json.Value.parse(r#"{"op":"settings","timezone":"UTC","cadence_unit":"hours","cadence":5,"times":["08:00","08:00"]}"#)?
+        mutate(db, settings)?
+        db.script("UPDATE config SET hourly_anchor='2023-01-05'")?
+        mutate(db, settings)?
+        assert db.one("SELECT hourly_anchor FROM config", [])?.text(0)? == "2023-01-05"
+        assert db.one("SELECT count(*) FROM plans", [])?.int(0)? == 0
+    }
+}

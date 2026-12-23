@@ -1,0 +1,139 @@
+namespace stillroom
+
+priv const MAX_REVIEW_PAIRS: u64 = 100
+
+// Conflicts must cross sides of one pair, not just any groups in the batch.
+priv const REVIEW_CONFLICTS: str = """
+    SELECT review_pair FROM reviewed GROUP BY review_pair,photo_id
+        HAVING min(subject)<>max(subject)
+    UNION ALL
+    SELECT review_pair FROM reviewed JOIN subject_separations ON region_id=id
+        GROUP BY review_pair,decision HAVING min(subject)<>max(subject) AND min(side)<>max(side)
+    """
+
+priv fn unnamed_subjects(db: Db) -> str needs { Sqlite } fails { Problem } {
+    // Fetch all crops together in gallery order, cover first, without a match search.
+    let sql = """
+        $MEMBERS
+        SELECT id,photo_id,x,y,w,h,recognizable,excluded,captured_at,body_only,subject,kind
+        FROM members WHERE label IS NULL AND suggestion IS NULL
+        WINDOW g AS (PARTITION BY subject)
+        ORDER BY count(*) OVER g DESC, max(recognizable+w*h) OVER g DESC, subject,
+                 recognizable+w*h DESC, captured_at DESC, photo_id, id
+        """
+    review_groups(db.query(sql, [])?)?
+}
+
+priv fn subject_matches(db: Db) -> str needs { Sqlite } fails { Problem } {
+    let sql = """
+        $MEMBERS, grouped AS MATERIALIZED (
+            SELECT subject,kind,count(DISTINCT photo_id) AS photos,
+                   max(recognizable+w*h) AS quality,$MATCH_PAIR AS review_pair
+            FROM members LEFT JOIN subject_matches ON region_id=id
+            GROUP BY subject HAVING review_pair IS NOT NULL AND min(recognizable)
+        ), paired AS (
+            SELECT review_pair FROM grouped GROUP BY review_pair
+            HAVING count(*)=2 AND min(kind)=max(kind)
+        ), reviewed AS MATERIALIZED (
+            SELECT m.id,m.photo_id,m.x,m.y,m.w,m.h,m.recognizable,m.excluded,m.captured_at,
+                   m.subject,m.kind,m.body_only,g.review_pair,g.photos,g.quality
+            FROM members m JOIN grouped g USING(subject) JOIN paired USING(review_pair)
+        )
+        SELECT id,photo_id,x,y,w,h,recognizable,excluded,captured_at,body_only,subject,kind,review_pair
+        FROM reviewed WHERE review_pair NOT IN ($REVIEW_CONFLICTS)
+        ORDER BY review_pair,photos DESC,quality DESC,subject,captured_at DESC,photo_id,id
+        """
+    let rows = db.query(sql, [])?
+    let pairs: Vec<str> = []
+    let start: u64 = 0
+    while start < rows.len() {
+        let rank = rows[start].int(12)?
+        let end = start + 1
+        while end < rows.len() && rows[end].int(12)? == rank { end += 1 }
+        pairs.push(review_groups(rows[start..end])?)
+        start = end
+    }
+    json_array(pairs)
+}
+
+priv fn review_groups(rows: [Row]) -> str fails { Problem } {
+    let groups: Vec<str> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        let key = rows[i].text(10)?
+        let kind = rows[i].json(11)?
+        let members: Vec<str> = []
+        while i < rows.len() && rows[i].text(10)? == key {
+            members.push(subject_appearance(rows[i])?)
+            i += 1
+        }
+        groups.push(json_object([("key", quote(key)), ("kind", move kind), ("members", json_array(members))]))
+    }
+    json_array(groups)
+}
+
+priv struct ReviewSide {
+    key: str,
+    ids: Set<str>
+}
+
+priv fn review_subjects(db: Db, input: std.json.Value) needs { Sqlite, std.sys.Random } fails { Problem } {
+    let invalid_count = "Choose between 1 and $MAX_REVIEW_PAIRS pairs to review"
+    let .List(pairs) = field(input, "pairs") else { fail problem(invalid_count) }
+    if pairs.len() == 0 || pairs.len() > MAX_REVIEW_PAIRS { fail problem(invalid_count) }
+    let decisions: Vec<bool> = []
+    let sides: Vec<ReviewSide> = []
+    for pair in pairs.view_of() {
+        let op = field(pair, "op").as_str() ?? ""
+        if op != "merge" && op != "separate" { fail problem("Unknown pair operation") }
+        let left = subject_selection(pair, "ids", true)?
+        let right = subject_selection(pair, "target_ids", true)?
+        decisions.push(op == "separate")
+        sides.push(ReviewSide { key: text(pair, "key", ID_LIMIT)?, ids: move left })
+        sides.push(ReviewSide { key: text(pair, "target", ID_LIMIT)?, ids: move right })
+    }
+    validate_review(db, sides)?
+    let ids: Vec<str> = []
+    for i in 0..decisions.len() {
+        let left = sides[2 * i].ids
+        let right = sides[2 * i + 1].ids
+        decide_unnamed(db, decisions[i], left, right)?
+        ids.append_move(left.items())
+        ids.append_move(right.items())
+    }
+    invalidate_matches(db, ids)?
+}
+
+// A rerank alone is harmless. Validate the submitted memberships and current
+// conflicts in a single scan, before writing any decisions.
+priv fn validate_review(db: Db, groups: [ReviewSide]) needs { Sqlite } fails { Problem } {
+    let keys: Set<str> = Set.new()
+    let expected: u64 = 0
+    for group in groups {
+        if !keys.insert(group.key.clone()) { fail problem(SUBJECT_CHANGED) }
+        expected += group.ids.len()
+    }
+    let sql = """
+        $MEMBERS, requested AS MATERIALIZED (
+            SELECT key AS slot,value AS subject FROM json_each(?1)
+        ), reviewed AS MATERIALIZED (
+            SELECT id,photo_id,subject,kind,label,suggestion,excluded,recognizable,group_size,
+                   slot,slot/2 AS review_pair,count(*) OVER (PARTITION BY subject) AS size
+            FROM members CROSS JOIN requested USING(subject)
+            LEFT JOIN subject_matches ON region_id=id
+        )
+        SELECT id,slot FROM reviewed WHERE review_pair NOT IN (
+            SELECT review_pair FROM reviewed WHERE label IS NOT NULL OR suggestion IS NOT NULL
+                OR excluded OR NOT recognizable OR size<>group_size
+            UNION ALL
+            SELECT review_pair FROM reviewed GROUP BY review_pair HAVING min(kind)<>max(kind)
+            UNION ALL $REVIEW_CONFLICTS
+        )
+        """
+    let rows = db.query(sql, [.Text(std.json.encode(keys.items()))])?
+    if rows.len() != expected { fail problem(SUBJECT_CHANGED) }
+    for row in rows {
+        let slot = row.int(1)?.to_u64()
+        if !groups[slot].ids.contains(row.text(0)?) { fail problem(SUBJECT_CHANGED) }
+    }
+}

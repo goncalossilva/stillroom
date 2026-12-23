@@ -1,0 +1,103 @@
+namespace stillroom
+
+priv fn read_regions(db: Db, photo_id: str) -> str needs { Sqlite } fails { Problem } {
+    let regions: Vec<str> = []
+    for row in db.query("""
+        $MEMBERS SELECT id,kind,x,y,w,h,label,suggestion,manual,recognizable,body_only,background,labelable,
+                        recognition_pending,manual_conflict
+        FROM appearances WHERE photo_id=? ORDER BY y,x,id
+        """, [.Text(photo_id.clone())])? {
+        regions.push(json_object([
+            ("id", row.json(0)?), ("kind", row.json(1)?),
+            ("x", row.json(2)?), ("y", row.json(3)?), ("w", row.json(4)?), ("h", row.json(5)?),
+            ("label", row.json(6)?), ("suggested_name", row.json(7)?),
+            ("manual", std.json.encode(row.flag(8)?)), ("recognizable", std.json.encode(row.flag(9)?)),
+            ("body_only", std.json.encode(row.flag(10)?)), ("background", std.json.encode(row.flag(11)?)),
+            ("labelable", std.json.encode(row.flag(12)?)), ("recognition_pending", std.json.encode(row.flag(13)?)),
+            ("manual_conflict", std.json.encode(row.flag(14)?)),
+        ]))
+    }
+    json_array(regions)
+}
+
+priv fn label_region_id(db: Db, input: std.json.Value) -> str needs { Sqlite } fails { Problem } {
+    let id = text(input, "region_id", ID_LIMIT)?
+    let row = db.one("$MEMBERS SELECT EXISTS(SELECT 1 FROM members WHERE id=?1)", [.Text(id.clone())])?
+    if !row.flag(0)? { fail problem("This region is no longer available for labeling.") }
+    id
+}
+
+priv fn save_label(db: Db, id: str, name: str) needs { Sqlite } fails { Problem } {
+    let _ = db.exec("UPDATE regions SET suggested_name=NULL,cluster_id=NULL WHERE id=?", [.Text(id.clone())])?
+    let _ = db.exec("""
+        INSERT INTO labels (region_id, name) VALUES (?1, ?2)
+        ON CONFLICT (region_id) DO UPDATE SET name = excluded.name
+        """, [.Text(id.clone()), .Text(name.clone())])?
+}
+
+priv fn unlabel(db: Db, input: std.json.Value) needs { Sqlite } fails { Problem } {
+    let id = label_region_id(db, input)?
+    let previous = db.query("DELETE FROM labels WHERE region_id = ?1 RETURNING name", [.Text(id.clone())])?
+    let manual = db.one("SELECT EXISTS(SELECT 1 FROM regions WHERE id = ?1 AND model = 'manual')", [.Text(id.clone())])?
+    if manual.flag(0)? {
+        // Removing a competing drawing can resolve who owns the face.
+        let _ = db.exec("""
+            UPDATE regions AS r SET manual_model=NULL,manual_conflict=0 FROM regions d
+            WHERE d.id=?1 AND r.photo_id=d.photo_id AND r.kind=d.kind AND r.id<>d.id
+              AND r.model='manual' AND r.manual_conflict
+              AND r.x<d.x+d.w AND d.x<r.x+r.w AND r.y<d.y+d.h AND d.y<r.y+r.h
+            """, [.Text(id.clone())])?
+        let _ = db.exec("DELETE FROM rejections WHERE region_id = ?1", [.Text(id.clone())])?
+        let _ = db.exec("DELETE FROM regions WHERE id = ?1", [.Text(id)])?
+    } else if !previous.is_empty() {
+        reject_name(db, id, previous[0].text(0)?)?
+    }
+}
+
+priv fn review_suggestion(db: Db, input: std.json.Value) needs { Sqlite } fails { Problem } {
+    let id = label_region_id(db, input)?
+    let name = text(input, "name", NAME_LIMIT)?
+    let current = db.one("$MEMBERS SELECT EXISTS(SELECT 1 FROM members WHERE id=? AND suggestion=? COLLATE NOCASE)",
+        [.Text(id.clone()), .Text(name.clone())])?
+    if !current.flag(0)? { fail problem("This suggestion changed. Reopen the photo to review it.") }
+    if field(input, "op").as_str() == .Some("confirm") {
+        save_label(db, id, name)?
+    } else {
+        reject_name(db, id, name)?
+    }
+}
+
+priv fn reject_name(db: Db, id: str, name: str) needs { Sqlite } fails { Problem } {
+    let _ = db.exec("INSERT INTO rejections (region_id, name) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+        [.Text(id.clone()), .Text(name.clone())])?
+    let _ = db.exec("UPDATE regions SET suggested_name = NULL WHERE id = ?1 AND suggested_name = ?2 COLLATE NOCASE",
+        [.Text(id.clone()), .Text(name.clone())])?
+}
+
+priv fn add_region(db: Db, input: std.json.Value) needs { Sqlite, std.sys.Random } fails { Problem } {
+    let photo_id = text(input, "photo_id", ID_LIMIT)?
+    let kind = text(input, "kind", 12)?
+    if kind != "person" && kind != "cat" { fail problem("Region kind must be person or cat") }
+    let x = region_coordinate(input, "x")?
+    let y = region_coordinate(input, "y")?
+    let w = region_coordinate(input, "w")?
+    let h = region_coordinate(input, "h")?
+    if x == 1.0 || y == 1.0 || w <= 0.0 || h <= 0.0 || x + w > 1.0 + std.f64.EPSILON || y + h > 1.0 + std.f64.EPSILON {
+        fail problem("Draw a nonempty region within the photo")
+    }
+    let name = text(input, "name", NAME_LIMIT)?
+    if !available_photo(db, photo_id)? { fail problem("Photo is no longer available") }
+    let key = uuid()?
+    let id = "${key[0..8]}-${key[8..12]}-${key[12..16]}-${key[16..20]}-${key[20..32]}"
+    let _ = db.exec("""
+        INSERT INTO regions (id, photo_id, kind, x, y, w, h, model)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'manual')
+        """, [.Text(id.clone()), .Text(photo_id), .Text(kind), .Real(x), .Real(y),
+              .Real(std.f64.min(w, 1.0 - x)), .Real(std.f64.min(h, 1.0 - y))])?
+    save_label(db, id, name)?
+}
+
+priv fn region_coordinate(input: std.json.Value, key: str) -> f64 fails { Problem } {
+    if field(input, key).as_f64() is .Some(value) && value >= 0.0 && value <= 1.0 { return value }
+    fail problem("$key must be a number between 0 and 1")
+}

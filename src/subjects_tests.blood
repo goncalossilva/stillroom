@@ -1,0 +1,116 @@
+namespace stillroom
+
+priv fn subject_fixture(db: Db) needs { Sqlite } fails { Problem } {
+    db.script(SCHEMA)?
+    db.script("""
+        INSERT INTO photos(id,width,height,thumb,source)
+        SELECT value,100,100,'','' FROM json_each('["a","b","c","d"]');
+        INSERT INTO regions(id,photo_id,kind,x,y,w,h,embedding,model)
+        SELECT id,id,'person',0,0,.2,.3,CAST(x'0000803f'||zeroblob(508) AS BLOB),'yunet23-sface21:v1'
+        FROM photos;
+        INSERT INTO subject_matches VALUES ('a',1,1),('b',1,1),('c',2,1),('d',2,1);
+        """)?
+}
+
+test "subject review checks every pair before writing, but accepts a rerank" {
+    provide { Sqlite, std.sys.Host } {
+        let db = Db.open(":memory:")?
+        defer Db.close(move db)
+        subject_fixture(db)?
+        let review = std.json.Value.parse("""
+            {"op":"review","pairs":[
+                {"op":"merge","key":"person:single:a","ids":["a"],"target":"person:single:b","target_ids":["b"]},
+                {"op":"separate","key":"person:single:c","ids":["c"],"target":"person:single:d","target_ids":["d"]}
+            ]}
+            """)?
+        assert std.json.Value.parse(subject_matches(db)?)?.len() == 2
+        db.script("UPDATE regions SET photo_id='c' WHERE id='d'")?
+        assert std.json.Value.parse(subject_matches(db)?)?.len() == 1
+        assert (try edit_subject(db, review)) is .Err(err) && err.message == SUBJECT_CHANGED
+        assert db.one("SELECT count(cluster_id) FROM regions", [])?.int(0)? == 0
+        db.script("UPDATE regions SET photo_id='d' WHERE id='d'; DELETE FROM subject_matches WHERE region_id='b'")?
+        assert edit_subject(db, review)?
+        assert subject_matches(db)? == "[]"
+        let groups = std.json.Value.parse(unnamed_subjects(db)?)?
+        assert groups.len() == 3 && groups.at(0)?.get("members")?.len() == 2
+        assert db.one("SELECT count(DISTINCT side) FROM subject_separations", [])?.int(0)? == 2
+        assert (try edit_subject(db, review)).is_err()
+    }
+}
+
+test "subject assignment validates entire crops and membership; preferences do not enqueue" {
+    provide { Sqlite, std.sys.Host } {
+        let db = Db.open(":memory:")?
+        defer Db.close(move db)
+        subject_fixture(db)?
+        db.script("UPDATE regions SET cluster_id='auto:pair' WHERE id IN ('a','b'); INSERT INTO labels VALUES ('c','Ana')")?
+        let assign = std.json.Value.parse("""
+            {"op":"assign","groups":[{"key":"person:auto:pair","members":[
+                {"id":"a","x":0,"y":0,"w":0.2,"h":0.3}, {"id":"b","x":0,"y":0,"w":0.2,"h":0.3}
+            ]}],"target":"person:name:ana","target_ids":["c"]}
+            """)?
+        db.script("UPDATE regions SET w=.21 WHERE id='b'")?
+        assert (try edit_subject(db, assign)).is_err()
+        db.script("UPDATE regions SET w=.20000001 WHERE id='b'")?
+        assert edit_subject(db, assign)?
+        assert (try edit_subject(db, assign)).is_err()
+        let edit = std.json.Value.parse("""
+            {"op":"edit","key":"person:name:ana","ids":["a","b","c"],"name":"Ana","previous_name":"Ana",
+             "previous_preference":"normal","preference":"favorite"}
+            """)?
+        assert !edit_subject(db, edit)?
+        assert (try edit_subject(db, edit)).is_err()
+        let group = std.json.Value.parse(subjects(db)?)?.at(0)?
+        assert group.get("preference")?.as_str() == .Some("favorite")
+        assert group.get("examples")?.as_i64() == .Some(3)
+    }
+}
+
+test "subject matches require distinct confirmed photos and respect rivals and rejections" {
+    provide { Sqlite } {
+        let db = Db.open(":memory:")?
+        defer Db.close(move db)
+        subject_fixture(db)?
+        let ranked = std.json.Value.parse(subject(db, "d")?)?.get("likely_matches")?
+        assert ranked.encode() == r#"["person:single:a","person:single:b","person:single:c"]"#
+        db.script("INSERT INTO labels VALUES ('a','Ana'),('b','ANA'); UPDATE regions SET suggested_name='Ana' WHERE id='c'")?
+        let detail = std.json.Value.parse(subject(db, "a")?)?
+        assert detail.get("members")?.len() == 2 && detail.get("suggestions")?.len() == 1
+        assert detail.get("members")?.at(0)?.get("people")?.as_i64() == .Some(1)
+        assert likely_matches(db, "person:single:d")? == r#"["person:name:ana"]"#
+        db.script("INSERT INTO labels VALUES ('c','Jo')")?
+        assert likely_matches(db, "person:single:d")? == "[]"
+        db.script("DELETE FROM labels WHERE region_id='c'; INSERT INTO rejections VALUES ('d','Ana')")?
+        assert likely_matches(db, "person:single:d")? == "[]"
+        db.script("DELETE FROM rejections; UPDATE regions SET photo_id='a' WHERE id='b'; DELETE FROM regions WHERE id='c'")?
+        assert likely_matches(db, "person:single:d")? == "[]"
+    }
+}
+
+test "subject merge carries confirmed names into calendar rules and split separates both sides" {
+    provide { Sqlite, std.sys.Host } {
+        let db = Db.open(":memory:")?
+        defer Db.close(move db)
+        subject_fixture(db)?
+        db.script("""
+            INSERT INTO labels VALUES ('a','Ana'),('b','Ana'),('c','Ann');
+            UPDATE regions SET suggested_name='Ana' WHERE id='d';
+            INSERT INTO rules(title,kind,frame_ids,names,themes,priority) VALUES ('Day','annual','[]','["Ana","Ann"]','[]',1);
+            """)?
+        let confirm = std.json.Value.parse(r#"{"op":"confirm","key":"person:name:ana","ids":["d"]}"#)?
+        assert edit_subject(db, confirm)?
+        assert (try edit_subject(db, confirm)).is_err()
+        let merge = std.json.Value.parse("""
+            {"op":"merge","key":"person:name:ann","ids":["c"],"target":"person:name:ana","target_ids":["a","b","d"]}
+            """)?
+        assert edit_subject(db, merge)?
+        assert db.one("SELECT names FROM rules", [])?.text(0)? == r#"["Ana"]"#
+        let split = std.json.Value.parse("""
+            {"op":"split","key":"person:name:ana","ids":["c","d"],"member_ids":["a","b","c","d"]}
+            """)?
+        assert edit_subject(db, split)?
+        assert db.one("SELECT count(*) FROM subject_separations", [])?.int(0)? == 4
+        assert db.one("SELECT count(*) FROM rejections WHERE name='Ana'", [])?.int(0)? == 2
+        assert std.json.Value.parse(subject(db, "c")?)?.get("members")?.len() == 2
+    }
+}

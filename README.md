@@ -1,5 +1,7 @@
 # Stillroom for BLOOMIN8 Canvas
 
+> **Experimental Blood port.** See the [implementation and NASA comparison](docs/blood.md). The quick start below installs the Rust release, not this branch. To try the port, [build locally](DEPLOYMENT.md#build-from-source) with a separate data volume.
+
 Stillroom is an open source, self-hosted photo scheduler for [BLOOMIN8 Canvas](https://bloomin8.com/). Upload photos from your browser, identify subjects, set a schedule, and preview the next picture for each canvas.
 
 ![Current photos and next wake times for three frames in Stillroom](static/frames.webp)

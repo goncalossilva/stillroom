@@ -1,0 +1,126 @@
+namespace stillroom
+
+test "theme summaries and thumbnails count visible matches with manual precedence" {
+    provide { Sqlite } {
+        let db = theme_test_db(r#"["manual","score","veto","weak","excluded","gone"]"#)?
+        defer Db.close(move db)
+        db.script("""
+            UPDATE photos SET excluded=1 WHERE id='excluded';
+            UPDATE photos SET available=0 WHERE id='gone';
+            UPDATE photos SET captured_at='2024-12-30T23:59:00-03:00' WHERE id='score';
+            UPDATE photos SET captured_at='2020-06-07T08:09:10+02:00',date_override='2025-01-03' WHERE id='manual';
+            INSERT INTO theme_scores VALUES ('score',1,.65),('score',2,.99),('veto',1,.99),('weak',1,.60),
+                ('excluded',1,.99),('gone',1,.98);
+            INSERT INTO photo_themes VALUES ('manual','LIGHTS',1),('veto','LIGHTS',0),('excluded','Lights',1),
+                ('score','oTHER',0),('score','Retired',1);
+            INSERT INTO regions (id,photo_id,kind,x,y,w,h,model) VALUES
+                ('face','score','person',0,0,.2,.2,'yunet23-sface21:v1'),
+                ('background','score','person',.8,.8,.01,.01,'yunet23-sface21:v1'),
+                ('drawn','score','cat',0,.3,.2,.2,'manual');
+            INSERT INTO labels VALUES ('face','Rosa'),('background','Ana'),('drawn','Mittens');
+            """)?
+        assert theme_summaries(db)? == r#"[{"confirmed":1,"cover_id":"manual","description":"Lanterns","id":1,"name":"Lights","suggested":1},{"confirmed":0,"cover_id":null,"description":"","id":2,"name":"Other","suggested":0}]"#
+        assert theme_detail(db, 1)? == r#"{"confirmed":[{"captured_at":"2025-01-03","cats":0,"id":"manual","people":0,"themes":1}],"description":"Lanterns","id":1,"name":"Lights","possible":[{"captured_at":null,"cats":0,"id":"weak","people":0,"themes":0}],"rejected":[{"captured_at":null,"cats":0,"id":"veto","people":0,"themes":0}],"suggested":[{"captured_at":"2024-12-30T23:59:00-03:00","cats":1,"id":"score","people":1,"themes":2}]}"#
+        let absent = theme_detail(db, 3) catch { Problem { message } => message }
+        assert absent == THEME_NOT_FOUND
+    }
+}
+
+test "theme review rejects stale requests atomically and reset uses current scores" {
+    provide { Sqlite } {
+        let db = theme_test_db(r#"["a","b","gone","excluded"]"#)?
+        defer Db.close(move db)
+        db.script("""
+            INSERT INTO theme_scores SELECT id,1,.75 FROM photos;
+            INSERT INTO photo_themes VALUES ('a','Other',1),('b','LIGHTS',0);
+            UPDATE photos SET excluded=1 WHERE id='excluded';
+            UPDATE photos SET available=0 WHERE id='gone';
+            BEGIN IMMEDIATE;
+            """)?
+        for ids in [r#"["a","a"]"#, r#"["a","b"]"#, r#"["a","gone"]"#, r#"["a","excluded"]"#, r#"["a","missing"]"#, r#"["a",7]"#] {
+            let input = theme_test_input("suggested", "confirm", ids)?
+            let message = try { review_theme(db, input)?; "" } catch { Problem { message } => message }
+            assert message == THEME_CHANGED
+        }
+        let stale = std.json.Value.parse(r#"{"id":1,"name":"lights","description":"Lanterns","section":"suggested","decision":"confirm","ids":["a"]}"#)?
+        assert (try review_theme(db, stale)).is_err()
+        assert theme_test_ids(db, "suggested")? == ["a"]
+        let confirm = theme_test_input("suggested", "confirm", r#"["a"]"#)?
+        review_theme(db, confirm)?
+        assert (try review_theme(db, confirm)).is_err()
+        review_theme(db, theme_test_input("confirmed", "reject", r#"["a"]"#)?)?
+        db.script("UPDATE theme_scores SET score=.62 WHERE photo_id='a';")?
+        review_theme(db, theme_test_input("rejected", "reset", r#"["a"]"#)?)?
+        assert theme_test_ids(db, "possible")? == ["a"]
+        assert theme_test_ids(db, "rejected")? == ["b"]
+        assert db.one("SELECT count(*) FROM photo_themes WHERE name='Other' AND enabled", [])?.int(0)? == 1
+        db.script("COMMIT;")?
+    }
+}
+
+test "linked dates prioritize only possible matches with reliable local days" {
+    provide { Sqlite } {
+        let db = theme_test_db(r#"["a","camera","estimate","manual","weak","easter"]"#)?
+        defer Db.close(move db)
+        db.script("""
+            INSERT INTO theme_scores VALUES ('a',1,.64),('camera',1,.639),('estimate',1,.635),('manual',1,.63),
+                ('weak',1,.599),('easter',1,.624);
+            UPDATE photos SET captured_at='2025-01-02T23:59:00-03:00',date_source='camera' WHERE id IN ('camera','weak');
+            UPDATE photos SET captured_at='2024-12-31',date_source='filename_day' WHERE id IN ('estimate','manual');
+            UPDATE photos SET date_override='2024-12-31' WHERE id='manual';
+            UPDATE photos SET captured_at='20250421',date_source='filename' WHERE id='easter';
+            INSERT INTO rules(title,kind,start,end,frame_ids,names,themes,priority) VALUES
+                ('Lights','annual','12-31','01-01','[]','[]','["Other"]',1),
+                ('Easter','easter',NULL,NULL,'[]','[]','["Other"]',1);
+            """)?
+        assert theme_test_ids(db, "possible")? == ["a", "camera", "estimate", "manual", "easter"]
+        db.script("UPDATE rules SET themes='[\"LIGHTS\"]';")?
+        assert theme_test_ids(db, "possible")? == ["camera", "manual", "easter", "a", "estimate"]
+        assert theme_test_ids(db, "suggested")?.is_empty()
+        assert (try review_theme(db, theme_test_input("possible", "confirm", r#"["a","weak"]"#)?)).is_err()
+        review_theme(db, theme_test_input("possible", "confirm", r#"["camera","manual"]"#)?)?
+        assert theme_test_ids(db, "confirmed")? == ["camera", "manual"]
+    }
+}
+
+test "theme review accepts exactly eight hundred selected photos" {
+    provide { Sqlite } {
+        let ids: Vec<str> = ["$i" for i in 0u64..801]
+        let db = theme_test_db(std.json.encode(ids))?
+        defer Db.close(move db)
+        db.script("INSERT INTO theme_scores SELECT id,1,.8 FROM photos;")?
+        let too_many = theme_test_input("suggested", "reject", std.json.encode(ids))?
+        let empty = theme_test_input("suggested", "reject", "[]")?
+        assert (try review_theme(db, too_many)).is_err()
+        assert (try review_theme(db, empty)).is_err()
+        review_theme(db, theme_test_input("suggested", "reject", std.json.encode(ids.slice(0, 800)))?)?
+        assert theme_test_ids(db, "suggested")? == ["800"]
+        assert theme_test_ids(db, "rejected")?.len() == 800
+    }
+}
+
+priv fn theme_test_db(ids: str) -> Db needs { Sqlite } fails { Problem } {
+    let db = Db.open(":memory:")?
+    errdefer Db.close(move db)
+    db.script(SCHEMA)?
+    db.script("DELETE FROM themes; INSERT INTO themes VALUES (1,'Lights','Lanterns'),(2,'Other','');")?
+    let _ = db.exec("INSERT INTO photos(id,width,height,source,thumb) SELECT value,640,480,value,value FROM json_each(?)",
+                    [.Text(ids.clone())])?
+    move db
+}
+
+priv fn theme_test_input(section: str, decision: str, ids: str) -> std.json.Value fails { std.json.Bad } {
+    std.json.Value.parse(json_object([
+        ("op", quote("theme_review")), ("id", "1"), ("name", quote("Lights")),
+        ("description", quote("Lanterns")), ("section", quote(section)),
+        ("decision", quote(decision)), ("ids", ids.clone()),
+    ]))?
+}
+
+priv fn theme_test_ids(db: Db, section: str) -> Vec<str> needs { Sqlite } fails { Problem, std.json.Bad, NotFound } {
+    let detail = std.json.Value.parse(theme_detail(db, 1)?)?
+    let photos = detail.get(section)?
+    let ids: Vec<str> = []
+    for i in 0..photos.len() { ids.push(photos.at(i)?.get("id")?.as_str() ?? "") }
+    ids
+}

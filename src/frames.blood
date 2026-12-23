@@ -1,0 +1,262 @@
+namespace stillroom
+
+pub const PREVIEW_CHANGED: str = "This preview changed. Check the next pick before sending."
+
+pub fn list_frames(db: Db, cal: Calendar) -> str needs { Sqlite } fails { Problem } {
+    let rows = db.query(
+        "SELECT f.id,f.name,f.host,f.orientation,f.width,f.height,f.battery,f.last_seen,f.next_wake,
+                p.photo_id,p.reason,f.version,f.snapshot IS NOT NULL,f.rowid,f.smart_enhance,p.local_day
+         FROM frames f JOIN plans p ON p.frame_id=f.id ORDER BY f.name,f.id",
+        [],
+    )?
+    let frames: Vec<str> = []
+    for r in rows {
+        let id = r.text(0)?
+        let orientation = r.text(3)?
+        let width = r.int(4)?
+        let height = r.int(5)?
+        let photo = r.opt_text(9)?
+        let active = cal.active(id, r.text(15)?)?
+        let rule_id: Option<i64> = if active is .Some(rule) { .Some(rule.id) } else { .None }
+        let crop = if photo is .Some(p) {
+            std.json.encode(photo_crop(db, p, width, height, orientation)?)
+        } else {
+            "null"
+        }
+        frames.push(json_object([
+            ("id", quote(id)), ("name", r.json(1)?), ("host", r.json(2)?),
+            ("orientation", quote(orientation)), ("width", r.json(4)?), ("height", r.json(5)?),
+            ("battery", r.json(6)?), ("last_seen", r.json(7)?), ("next_wake", r.json(8)?),
+            ("version", r.json(11)?), ("snapshot", std.json.encode(r.flag(12)?)),
+            ("link_id", r.json(13)?), ("smart_enhance", std.json.encode(r.flag(14)?)),
+            ("preview", json_object([
+                ("photo_id", std.json.encode(photo)), ("reason", r.json(10)?),
+                ("crop", crop), ("rule_id", std.json.encode(rule_id)),
+            ])),
+            ("history", frame_history(db, id)?),
+        ]))
+    }
+    json_array(frames)
+}
+
+priv fn frame_history(db: Db, id: str) -> str needs { Sqlite } fails { Problem } {
+    let rows = db.query(
+        "SELECT CASE WHEN p.available THEN d.photo_id END, d.offered_at, d.confirmed, d.crop,
+                d.immediate,d.width,d.height,d.orientation,d.smart_enhance
+         FROM deliveries d JOIN photos p ON p.id=d.photo_id
+         WHERE d.rowid IN (SELECT rowid FROM deliveries WHERE frame_id=?1 AND photo_id IS NOT NULL
+                         ORDER BY offered_at DESC,rowid DESC LIMIT 8)
+            OR d.rowid = (SELECT rowid FROM deliveries WHERE frame_id=?1 AND photo_id IS NOT NULL AND confirmed=1
+                        ORDER BY offered_at DESC,rowid DESC LIMIT 1)
+         ORDER BY d.offered_at DESC,d.rowid DESC",
+        [.Text(id.clone())],
+    )?
+    let history: Vec<str> = []
+    for r in rows {
+        let confirmed = if r.is_null(2) { "null" } else { std.json.encode(r.flag(2)?) }
+        let crop = if r.opt_text(3)? is .Some(raw) {
+            let parsed = std.json.Value.parse(raw) catch {
+                std.json.Bad { .. } => fail problem("Invalid delivery crop JSON"),
+            }
+            parsed.encode()
+        } else {
+            "null"
+        }
+        history.push(json_object([
+            ("photo_id", r.json(0)?), ("offered_at", r.json(1)?), ("confirmed", confirmed),
+            ("crop", crop), ("immediate", std.json.encode(r.flag(4)?)),
+            ("width", r.json(5)?), ("height", r.json(6)?), ("orientation", r.json(7)?),
+            ("smart_enhance", std.json.encode(r.flag(8)?)),
+        ]))
+    }
+    json_array(history)
+}
+
+pub fn add_frame(db: Db, origin: str, input: std.json.Value) -> str
+    needs { Sqlite, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let host = text(input, "host", 128)?
+    let (name, orientation, smart_enhance) = frame_details(input)?
+    let panel = probe(host)?
+    let snapshot = frame_first_picture(db, panel)?
+    let wake = stamp(now_seconds() + 60)
+    let (token, prior_wake) = frame_register(db, panel, name, orientation, smart_enhance, wake, snapshot)?
+    provision_verified(panel.host, panel.id, origin, token, wake) catch {
+        Problem { message } => fail problem("Frame saved but not armed; wake it and add it again. $message"),
+    }
+    // A pull during provisioning may already have advanced the schedule.
+    if prior_wake != wake {
+        db.script("BEGIN IMMEDIATE")?
+        errdefer { frame_rollback(db) }
+        let changed = db.exec("UPDATE frames SET next_wake=? WHERE id=? AND next_wake=?", [
+            .Text(wake.clone()), .Text(panel.id.clone()), .Text(prior_wake.clone()),
+        ])?
+        if changed != 0 {
+            let _ = db.exec("DELETE FROM plans", [])?
+        }
+        db.script("COMMIT")?
+    }
+    json_object([("ok", "true"), ("id", quote(panel.id))])
+}
+
+pub fn sync_frame(db: Db, input: std.json.Value) -> str
+    needs { Sqlite, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Problem } {
+    let id = text(input, "id", 128)?
+    let host = db.one("SELECT host FROM frames WHERE id=?", [.Text(id.clone())])?.text(0)?
+    let panel = verified_panel(host, id)?
+    let snapshot = frame_first_picture(db, panel)?
+    frame_save_status(db, panel, snapshot)?
+    r#"{"ok":true}"#
+}
+
+pub fn show_frame(db: Db, root: str, input: std.json.Value) -> str
+    needs { Sqlite, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let id = text(input, "id", 128)?
+    let photo = text(input, "photo_id", 128)?
+    let pick = frame_preview(db, id, photo, input, now_seconds())?
+    let temp = std.path.join(root, ".send-${uuid()?}")
+    std.sys.Fs.create_dir_mode(temp, 448) catch { _ => fail problem("Cannot create a temporary rendition directory") }
+    defer { let _ = try std.sys.Fs.remove_tree(temp) }
+    let filename = if pick.orientation == "portrait" { "photo_P.jpg" } else { "photo_L.jpg" }
+    let out = std.path.join(temp, filename)
+    let source = derived(root, "sources", pick.source)?
+    render(source, out, pick.width, pick.height, pick.orientation, pick.crop, pick.smart_enhance)?
+    let panel = verified_panel(pick.host, id)?
+    // Recheck the reviewed proposal after rendering and probing. Don't hold a writer
+    // lock during an upload, which blocks both device pulls and dashboard edits.
+    let current = frame_preview(db, id, photo, input, now_seconds())?
+    if current.host != pick.host || current.width != pick.width || current.height != pick.height {
+        fail problem(PREVIEW_CHANGED)
+    }
+    show_now(panel, out)?
+    frame_record_immediate(db, id, photo, panel, pick, current.reason) catch {
+        Problem { .. } => fail problem("The frame accepted the photo, but Stillroom could not save the delivery."),
+    }
+    r#"{"ok":true}"#
+}
+
+priv fn frame_register(db: Db, panel: Panel, name: str, orientation: str,
+    smart_enhance: Option<bool>, wake: str, snapshot: Option<Vec<u8>>,
+) -> (str, str) needs { Sqlite, std.sys.Random, std.sys.Clock } fails { Problem } {
+    db.script("BEGIN IMMEDIATE")?
+    errdefer { frame_rollback(db) }
+    let enhance: Cell = if smart_enhance is .Some(enabled) { db_bool(enabled) } else { .Null }
+    let saved = db.one(
+        "INSERT INTO frames(id,name,host,orientation,width,height,token,next_wake,smart_enhance)
+         VALUES(?,?,?,?,?,?,?,?,COALESCE(?9,0))
+         ON CONFLICT(id) DO UPDATE SET host=excluded.host, name=excluded.name, width=excluded.width,
+         height=excluded.height, orientation=excluded.orientation,
+         smart_enhance=COALESCE(?9,frames.smart_enhance)
+         RETURNING token,next_wake",
+        [.Text(panel.id.clone()), .Text(name.clone()), .Text(panel.host.clone()), .Text(orientation.clone()),
+            .Int(panel.width), .Int(panel.height), .Text(uuid()?), .Text(wake.clone()), enhance],
+    )?
+    let token = saved.text(0)?
+    let old_wake = saved.text(1)?
+    frame_save_status(db, panel, snapshot)?
+    let _ = db.exec("DELETE FROM plans", [])?
+    // Save credentials before arming so a failed/interrupted registration can be retried.
+    db.script("COMMIT")?
+    (token, old_wake)
+}
+
+priv fn frame_first_picture(db: Db, panel: Panel) -> Option<Vec<u8>>
+    needs { Sqlite, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Problem } {
+    let known = db.one(
+        "SELECT EXISTS(SELECT 1 FROM frames WHERE id=?1 AND snapshot IS NOT NULL)
+             OR EXISTS(SELECT 1 FROM deliveries WHERE frame_id=?1 AND confirmed=1 AND photo_id IS NOT NULL)",
+        [.Text(panel.id.clone())],
+    )?.flag(0)?
+    if known { .None } else { current_image(panel) }
+}
+
+priv fn frame_save_status(db: Db, panel: Panel, snapshot: Option<Vec<u8>>)
+    needs { Sqlite, std.sys.Clock } fails { Problem } {
+    let picture: Cell = if snapshot is .Some(bytes) { .Blob(bytes.clone()) } else { .Null }
+    let updated = db.exec(
+        "UPDATE frames SET last_seen=?,battery=COALESCE(?,battery),version=COALESCE(?,version),
+          snapshot=CASE WHEN ?4 IS NOT NULL AND NOT EXISTS(
+              SELECT 1 FROM deliveries WHERE frame_id=frames.id AND confirmed=1 AND photo_id IS NOT NULL
+          ) THEN COALESCE(snapshot,?4) ELSE snapshot END WHERE id=?5 AND host=?6",
+        [.Text(stamp(now_seconds())), db_int(panel.battery), db_text(panel.version), picture,
+            .Text(panel.id.clone()), .Text(panel.host.clone())],
+    )?
+    if updated == 0 {
+        fail problem("The frame address changed. Open the frame again.")
+    }
+}
+
+priv struct FramePreview {
+    host: str,
+    width: i64,
+    height: i64,
+    orientation: str,
+    source: str,
+    reason: str,
+    wake: str,
+    crop: CropRect,
+    smart_enhance: bool,
+}
+
+priv fn frame_preview(db: Db, id: str, photo: str, input: std.json.Value, now: i64) -> FramePreview
+    needs { Sqlite, std.sys.Fs } fails { Problem } {
+    let enhancement = optional_boolean(input, "smart_enhance") catch {
+        Problem { .. } => fail problem(PREVIEW_CHANGED),
+    }
+    let smart_enhance = enhancement ?? false
+    db.script("BEGIN IMMEDIATE")?
+    errdefer { frame_rollback(db) }
+    let cal = Calendar.load(db)?
+    ensure_plans(db, cal, now)?
+    let rows = db.query(
+        "SELECT f.host,f.width,f.height,f.orientation,p.source,plan.reason,f.next_wake
+         FROM frames f JOIN plans plan ON plan.frame_id=f.id JOIN photos p ON p.id=plan.photo_id
+         WHERE f.id=? AND p.id=? AND f.next_wake=? AND f.orientation=? AND f.smart_enhance=?
+           AND p.available AND NOT p.excluded",
+        [.Text(id.clone()), .Text(photo.clone()), db_text(field(input, "next_wake").as_str()),
+            db_text(field(input, "orientation").as_str()), db_bool(smart_enhance)],
+    )?
+    let .Some(row) = rows.get_view(0) else { fail problem(PREVIEW_CHANGED) }
+    let width = row.int(1)?
+    let height = row.int(2)?
+    let orientation = row.text(3)?
+    let crop = photo_crop(db, photo, width, height, orientation)?
+    let reviewed = field(input, "crop")
+    // Compare the values that the browser round-tripped, not their decimal spelling.
+    for (key, target) in [("x", crop.x), ("y", crop.y), ("w", crop.w), ("h", crop.h)] {
+        let .Some(value) = field(reviewed, key).as_f64() else { fail problem(PREVIEW_CHANGED) }
+        if !((value - target).abs() <= 0.000000001) {
+            fail problem(PREVIEW_CHANGED)
+        }
+    }
+    let pick = FramePreview {
+        host: row.text(0)?, width: width, height: height, orientation: orientation,
+        source: row.text(4)?, reason: row.text(5)?, wake: row.text(6)?, crop: crop,
+        smart_enhance: smart_enhance,
+    }
+    db.script("COMMIT")?
+    pick
+}
+
+priv fn frame_record_immediate(db: Db, id: str, photo: str, panel: Panel, pick: FramePreview, reason: str)
+    needs { Sqlite, std.sys.Clock, std.sys.Random } fails { Problem } {
+    db.script("BEGIN IMMEDIATE")?
+    errdefer { frame_rollback(db) }
+    // Accepted uploads count for rotation, not as display acknowledgements. Don't
+    // move the scheduled wake or overwrite a transport receipt.
+    let key = uuid()?
+    let _ = db.exec(
+        "INSERT INTO deliveries(frame_id,slot,pull_id,photo_id,offered_at,next_wake,expires_at,
+            reason,width,height,orientation,crop,immediate,smart_enhance)
+         VALUES(?1,?2,?2,?3,?4,?5,?4,?6,?7,?8,?9,?10,1,?11)",
+        [.Text(id.clone()), .Text("now:$key"), .Text(photo.clone()), .Text(stamp(now_seconds())),
+            .Text(pick.wake.clone()), .Text(reason.clone()), .Int(pick.width), .Int(pick.height),
+            .Text(pick.orientation.clone()), .Text(std.json.encode(pick.crop)), db_bool(pick.smart_enhance)],
+    )?
+    frame_save_status(db, panel, .None)?
+    let _ = db.exec("DELETE FROM plans WHERE frame_id=?", [.Text(id.clone())])?
+    db.script("COMMIT")?
+}
+
+priv fn frame_rollback(db: Db) needs { Sqlite } {
+    let _ = try db.script("ROLLBACK")
+}

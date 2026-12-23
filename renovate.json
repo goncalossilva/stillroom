@@ -7,13 +7,6 @@
   "internalChecksFilter": "strict",
   "automerge": false,
   "ignoreDeps": ["ghcr.io/goncalossilva/stillroom"],
-  "packageRules": [
-    {
-      "matchManagers": ["rust-toolchain", "dockerfile"],
-      "matchDepNames": ["rust"],
-      "groupName": "Rust toolchain"
-    }
-  ],
   "customManagers": [
     {
       "customType": "regex",

@@ -1,0 +1,50 @@
+namespace stillroom
+
+test "enqueue coalesces pending analysis but retains work added during a pass" {
+    provide { Sqlite, std.sys.Clock.Fixed, std.sys.Random.Live } {
+        let db = Db.open(":memory:")?
+        defer Db.close(move db)
+        migrate(db)?
+        enqueue(db)?
+        enqueue(db)?
+        assert db.one("SELECT count(*) FROM jobs", [])?.int(0)? == 1
+        let .Some(active) = jobs_claim(db, now_seconds())? else { fail problem("missing queued analysis") }
+        assert active.attempts == 1
+        enqueue(db)?
+        enqueue(db)?
+        assert db.one("SELECT count(*) FROM jobs", [])?.int(0)? == 2
+        assert db.one("SELECT library_revision FROM config", [])?.int(0)? == 0
+        jobs_acknowledge(db, active)?
+        assert db.one("SELECT count(*) FROM jobs", [])?.int(0)? == 1
+        assert db.one("SELECT library_revision FROM config", [])?.int(0)? == 1
+    }
+}
+
+test "analysis jobs retry after their backoff and reject a stale reservation" {
+    provide { Sqlite } {
+        let db = Db.open(":memory:")?
+        defer Db.close(move db)
+        migrate(db)?
+        let key = "01908602-90a0-7938-a0f6-c96c871fed55"
+        let payload = json_object([
+            ("version", "1"), ("id", quote(key)), ("job", quote("library.analyze")),
+            ("data", "null"), ("dispatched_at", "1700000000"),
+        ])
+        let now: i64 = 1_700_000_000
+        let _ = db.exec("INSERT INTO jobs(queue,payload,available_at,created_at)
+            VALUES('analysis',?,'2023-11-14T22:13:20+00:00','2023-11-14T22:13:20+00:00')", [.Text(payload)])?
+        let .Some(first) = jobs_claim(db, now)? else { fail problem("missing ready job") }
+        assert jobs_claim(db, now + 59)? is .None
+        let .Some(second) = jobs_claim(db, now + 60)? else { fail problem("missing lapsed job") }
+        assert second.attempts == 2
+        assert (try jobs_acknowledge(db, first)).is_err()
+        jobs_retry(db, second, now + 60)?
+        assert jobs_claim(db, now + 359)? is .None
+        let .Some(third) = jobs_claim(db, now + 360)? else { fail problem("missing delayed job") }
+        assert third.attempts == 3
+        jobs_fail(db, third, key, "photo indexer exited with code 1", now + 360)?
+        assert db.one("SELECT count(*) FROM jobs", [])?.int(0)? == 0
+        assert db.one("SELECT job_id FROM failed_jobs", [])?.text(0)? == key
+        assert db.one("SELECT library_revision FROM config", [])?.int(0)? == 1
+    }
+}

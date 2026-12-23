@@ -1,0 +1,76 @@
+namespace stillroom
+
+/// Plans and the library they describe must come from the same transaction.
+priv fn state_page(db: Db, offset: i64) -> str needs { Sqlite, std.sys.Clock, std.sys.Fs } fails { Problem } {
+    db.script("BEGIN IMMEDIATE")?
+    let now = now_seconds()
+    let cal = Calendar.load(db)?
+    ensure_plans(db, cal, now)?
+    let today = cal.day(now)
+    let year = std.num.parse_i64(today[0..4]) catch { _ => fail problem("Invalid local year") }
+    let state = extend_json(library(db, offset)?, [
+        ("today", quote(today)),
+        ("calculated", calculated_dates(year.to_i32())),
+        ("frames", list_frames(db, cal)?),
+    ])
+    db.script("COMMIT")?
+    state
+}
+
+/// The event stream needs revisions and the local date, never a new plan.
+priv fn revisions(db: Db) -> str needs { Sqlite, std.sys.Clock, std.sys.Fs } fails { Problem } {
+    let row = db.one("""
+        SELECT library_revision, frame_revision,
+            CASE WHEN EXISTS(SELECT 1 FROM jobs WHERE queue='analysis') THEN
+                (SELECT count(*) FROM photos WHERE available AND embedding IS NULL)
+            END, timezone FROM config WHERE id=1
+        """, [])?
+    let today = local_day(row.text(3)?, now_seconds())?
+    json_object([("library", row.json(0)?), ("frames", row.json(1)?),
+                 ("pending", row.json(2)?), ("today", quote(today))])
+}
+
+priv fn photo_ids(db: Db) -> str needs { Sqlite } fails { Problem } {
+    let ids: Vec<str> = []
+    for row in db.query("SELECT id FROM photos WHERE available ORDER BY coalesce(date_override,captured_at) DESC, id", [])? {
+        ids.push(row.text(0)?)
+    }
+    std.json.encode(ids)
+}
+
+priv fn thumbnail_badges_sql() -> str {
+    """
+    named AS (
+        SELECT a.photo_id,count(*) FILTER (WHERE a.kind='person') AS people,
+               count(*) FILTER (WHERE a.kind='cat') AS cats
+        FROM requested p CROSS JOIN appearances a ON a.photo_id=p.id
+        WHERE a.labelable AND a.label<>'' GROUP BY a.photo_id
+    ), effective_themes AS ($PHOTO_THEME_ROWS), enabled AS (
+        SELECT photo_id,count(*) AS themes FROM effective_themes WHERE enabled GROUP BY photo_id
+    ), badges AS (
+        SELECT p.*,coalesce(n.people,0) AS people,coalesce(n.cats,0) AS cats,coalesce(e.themes,0) AS themes
+        FROM requested p LEFT JOIN named n ON n.photo_id=p.id LEFT JOIN enabled e ON e.photo_id=p.id
+    )
+    """
+}
+
+priv fn photo_crop(db: Db, id: str, width: i64, height: i64, orientation: str) -> CropRect needs { Sqlite } fails { Problem } {
+    let args: Vec<Cell> = [.Text(id.clone())]
+    let size = db.one("SELECT width,height FROM photos WHERE id=? AND available AND NOT excluded", args)?
+    let regions: Vec<CropSubject> = []
+    for r in db.query("$CROP_REGIONS AND r.photo_id=? ORDER BY r.id", args)? {
+        regions.push(crop_subject(r)?)
+    }
+    cover_crop(size.int(0)?, size.int(1)?, width, height, orientation, regions)?
+}
+
+priv fn crop_subject(row: Row) -> CropSubject fails { Problem } {
+    let head: Option<CropRect> = match row.opt_text(9)? {
+        .Some(s) => (try std.json.decode<CropRect>(s)).ok(),
+        .None => .None,
+    }
+    CropSubject {
+        rect: CropRect { x: row.real(3)?, y: row.real(4)?, w: row.real(5)?, h: row.real(6)? },
+        face: row.flag(8)?, named: !row.is_null(1), cat_head: head,
+    }
+}

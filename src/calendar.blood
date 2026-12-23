@@ -1,0 +1,454 @@
+namespace stillroom
+
+pub struct Calendar {
+    priv zone: time.TimeZone
+    priv household: CalendarCadence
+    priv origin: i64
+    priv times: Vec<i64>
+    priv rules: Vec<CalendarRule>
+}
+
+pub struct Active {
+    pub id: i64
+    pub title: str
+    pub start: str
+    pub names: Vec<str>
+    pub themes: Vec<str>
+}
+
+pub fn Calendar.load(db: Db) -> Calendar needs { std.sys.Fs, Sqlite } fails { Problem } {
+    let config = db.one("SELECT timezone,cadence,cadence_unit,times,hourly_anchor FROM config WHERE id=1", [])?
+    let zone = calendar_zone(config.text(0)?)?
+    let times = calendar_read_times(config.text(3)?)?
+    let .Some(household) = calendar_cadence(.Some(config.int(1)?), config.text(2)?, times.len())? else {
+        fail problem("Missing household interval")
+    }
+    let origin = match household {
+        .Days(_) => std.time.days_from_civil(std.time.Date { year: 0, month: 12, day: 31 }),
+        .Hours(_) => {
+            let .Some(anchor) = config.opt_text(4)? else { fail problem("Missing hourly start date") }
+            calendar_parse_day(anchor)?
+        }
+    }
+    let rows = db.query("SELECT title,kind,start,end,frame_ids,names,themes,cadence,times,cadence_unit,id
+                         FROM rules ORDER BY priority DESC, id", [])?
+    let rules: Vec<CalendarRule> = []
+    for row in rows {
+        rules.push(CalendarRule.read(row)?)
+    }
+    Calendar { zone, household, origin, times, rules }
+}
+
+pub fn Calendar.day(cal: Calendar, at: i64) -> str {
+    stamp_day(calendar_zone_day(cal.zone, at))
+}
+
+pub fn Calendar.next(cal: Calendar, frame: str, after: i64) -> i64 fails { Problem } {
+    let today = calendar_zone_day(cal.zone, after)
+    for offset in 0i64..=730 {
+        let day = today + offset
+        if day > CALENDAR_LAST_DAY { break }
+        if day < CALENDAR_FIRST_DAY { continue }
+        if cal.slot(frame, day, after) is .Some(next) { return next }
+    }
+    fail problem("No refresh time within two years; check the calendar settings")
+}
+
+pub fn Calendar.active(cal: Calendar, frame: str, day: str) -> Option<Active> fails { Problem } {
+    let date = calendar_parse_day(day)?
+    let .Some((index, start)) = cal.active_rule(frame, date) else { return .None }
+    let rule = cal.rules[index]
+    .Some(Active {
+        id: rule.id,
+        title: rule.title.clone(),
+        start: stamp_day(start),
+        names: rule.names.clone(),
+        themes: rule.themes.clone(),
+    })
+}
+
+priv fn Calendar.slot(cal: Calendar, frame: str, day: i64, after: i64) -> Option<i64> {
+    if cal.active_rule(frame, day) is .Some((index, start)) {
+        let rule = cal.rules[index]
+        if rule.cadence is .Some(cadence) {
+            if rule.times is .Some(times) {
+                return calendar_slot(cal.zone, cadence, day, start, times, after)
+            }
+            return calendar_slot(cal.zone, cadence, day, start, cal.times, after)
+        }
+        match cal.household {
+            .Days(_) => {
+                if rule.times is .Some(times) {
+                    return calendar_slot(cal.zone, cal.household, day, start, times, after)
+                }
+                return calendar_slot(cal.zone, cal.household, day, start, cal.times, after)
+            },
+            .Hours(_) => {
+                // A filter alone doesn't restart the hourly cycle. Explicit times
+                // replace it rather than creating independent hourly cycles.
+                if rule.times is .Some(times) {
+                    return calendar_slot(cal.zone, .Days(1), day, start, times, after)
+                }
+            }
+        }
+    }
+    calendar_slot(cal.zone, cal.household, day, cal.origin, cal.times, after)
+}
+
+priv fn Calendar.active_rule(cal: Calendar, frame: str, day: i64) -> Option<(u64, i64)> {
+    for i in 0..cal.rules.len() {
+        let rule = cal.rules[i]
+        if rule.frames.is_empty() || rule.frames.contains(frame) {
+            if rule.dates.anchor(day) is .Some(start) { return .Some((i, start)) }
+        }
+    }
+    .None
+}
+
+pub fn local_day(zone: str, seconds: i64) -> str needs { std.sys.Fs } fails { Problem } {
+    stamp_day(calendar_zone_day(calendar_zone(zone)?, seconds))
+}
+
+pub fn calculated_dates(year: i32) -> str {
+    json_object([
+        ("carnival", calendar_events(.Carnival, year)),
+        ("easter", calendar_events(.Easter, year)),
+        ("first_sunday_of_may", calendar_events(.FirstSundayOfMay, year)),
+    ])
+}
+
+pub fn validate_date(value: str, annual: bool, label: str) -> str fails { Problem } {
+    std.time.format_date(calendar_input_date(value, annual, label)?)
+}
+
+pub fn rule_dates(kind: str, input_start: Option<str>, input_end: Option<str>) -> (Option<str>, Option<str>) fails { Problem } {
+    match RuleDates.parse(kind, input_start, input_end)? {
+        .Once { start, end } => {
+            let last: Option<str> = match end { .Some(day) => .Some(stamp_day(day)), .None => .None }
+            (.Some(stamp_day(start)), last)
+        },
+        .Annual { start, end } => {
+            let last: Option<str> = match end { .Some(date) => .Some(calendar_month_day(date)), .None => .None }
+            (.Some(calendar_month_day(start)), last)
+        },
+        .Computed(_) => (.None, .None),
+    }
+}
+
+pub fn validate_times(times: [str]) fails { Problem } {
+    let _ = calendar_times(times)?
+}
+
+pub fn validate_cadence(interval: Option<i64>, unit: str, count: u64) fails { Problem } {
+    let _ = calendar_cadence(interval, unit, count)?
+}
+
+@derive(Copy)
+pub enum RuleDates {
+    Once { start: i64, end: Option<i64> }
+    Annual { start: std.time.Date, end: Option<std.time.Date> }
+    Computed(CalendarEvent)
+}
+
+pub fn RuleDates.parse(kind: str, start: Option<str>, end: Option<str>) -> RuleDates fails { Problem } {
+    if kind != "once" && kind != "annual" {
+        let event: CalendarEvent = match kind {
+            "easter" => .Easter,
+            "carnival" => .Carnival,
+            "first_sunday_of_may" => .FirstSundayOfMay,
+            _ => fail problem("Choose a valid date type"),
+        }
+        if start.is_some() || end.is_some() { fail problem("This date is calculated automatically") }
+        return .Computed(event)
+    }
+    let annual = kind == "annual"
+    let .Some(first) = start else { fail problem("Enter a start date") }
+    let begins = calendar_input_date(first, annual, "start")?
+    let ends: Option<std.time.Date> = match end {
+        .Some(last) => .Some(calendar_input_date(last, annual, "end")?),
+        .None => .None,
+    }
+    if annual { return .Annual { start: begins, end: ends } }
+    let begin = std.time.days_from_civil(begins)
+    let finish: Option<i64> = match ends {
+        .Some(last) => {
+            let days = std.time.days_from_civil(last)
+            if days < begin { fail problem("End date must be on or after the start date") }
+            .Some(days)
+        },
+        .None => .None,
+    }
+    .Once { start: begin, end: finish }
+}
+
+pub fn RuleDates.near(dates: RuleDates, value: str) -> bool {
+    let day = calendar_parse_day(value) catch { Problem { .. } => return false }
+    for offset in -1i64..=1 {
+        let near = day + offset
+        if near >= CALENDAR_FIRST_DAY && near <= CALENDAR_LAST_DAY && dates.anchor(near).is_some() {
+            return true
+        }
+    }
+    false
+}
+
+priv fn RuleDates.anchor(dates: RuleDates, day: i64) -> Option<i64> {
+    match dates {
+        .Once { start, end } => {
+            if start <= day && day <= (end ?? start) { .Some(start) } else { .None }
+        },
+        .Annual { start, end } => calendar_annual_anchor(start, end ?? start, day),
+        .Computed(event) => {
+            let year = std.time.civil_from_days(day).year
+            if calendar_event_day(event, year) is .Some(at) && at == day { .Some(at) } else { .None }
+        },
+    }
+}
+
+@derive(Copy)
+priv enum CalendarEvent { Easter, Carnival, FirstSundayOfMay }
+
+@derive(Copy)
+priv enum CalendarCadence { Days(i64), Hours(i64) }
+
+priv struct CalendarRule {
+    priv id: i64
+    priv title: str
+    priv dates: RuleDates
+    priv frames: Vec<str>
+    priv names: Vec<str>
+    priv themes: Vec<str>
+    priv cadence: Option<CalendarCadence>
+    priv times: Option<Vec<i64>>
+}
+
+priv fn CalendarRule.read(row: Row) -> CalendarRule fails { Problem } {
+    let title = row.text(0)?
+    let kind = row.text(1)?
+    let start = row.opt_text(2)?
+    let end = row.opt_text(3)?
+    let dates = RuleDates.parse(kind, start, end) catch {
+        Problem { message } => fail problem("Rule '$title': $message"),
+    }
+    let times: Option<Vec<i64>> = match row.opt_text(8)? {
+        .Some(encoded) => .Some(calendar_read_times(encoded)?),
+        .None => .None,
+    }
+    let count = match times { .Some(list) => list.len(), .None => 0u64 }
+    let cadence = calendar_cadence(row.opt_int(7)?, row.text(9)?, count)?
+    CalendarRule {
+        id: row.int(10)?,
+        title,
+        dates,
+        frames: calendar_strings(row.text(4)?)?,
+        names: calendar_strings(row.text(5)?)?,
+        themes: calendar_strings(row.text(6)?)?,
+        cadence,
+        times,
+    }
+}
+
+priv fn calendar_zone(name: str) -> time.TimeZone needs { std.sys.Fs } fails { Problem } {
+    let message = "Choose a valid IANA timezone, e.g. Europe/Lisbon"
+    if !time.is_valid_zone_name(name) { fail problem(message) }
+    if std.text.eq_ignore_ascii_case(name, "UTC") { return time.TimeZone.utc() }
+    // Use the system-managed tree, including its IANA alias symlinks. No
+    // environment-configured search path, and reads accept bounded regular files only.
+    let root = std.sys.Fs.resolve(time.DEFAULT_ZONEINFO_DIR) catch { _ => fail problem(message) }
+    let raw = calendar_read_zone_file(root, std.path.join(root, name)) catch {
+        std.sys.IoError { .. } => calendar_read_zone_casefold(root, name) catch {
+            std.sys.IoError { .. } => fail problem(message),
+            Problem { .. } => fail problem(message),
+        },
+        Problem { .. } => fail problem(message),
+    }
+    time.TimeZone.parse(raw.view_of()) catch { time.TzError { .. } => fail problem(message) }
+}
+
+priv fn calendar_read_zone_casefold(root: str, name: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+    let path = root.clone()
+    for segment in name.split("/") {
+        let found: Option<str> = .None
+        for entry in std.sys.Fs.list(path)? {
+            if std.text.eq_ignore_ascii_case(entry.name, segment) {
+                found = .Some(entry.name.clone())
+                break
+            }
+        }
+        let .Some(component) = found else { fail problem("Unknown timezone") }
+        path = calendar_zone_path(root, std.path.join(path, component))?
+    }
+    std.sys.Fs.read_regular_bounded_nofollow(path, time.MAX_TZIF_BYTES)?
+}
+
+priv fn calendar_read_zone_file(root: str, path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+    std.sys.Fs.read_regular_bounded_nofollow(calendar_zone_path(root, path)?, time.MAX_TZIF_BYTES)?
+}
+
+priv fn calendar_zone_path(root: str, path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+    let target = std.sys.Fs.resolve(path)?
+    if !target.starts_with("$root/") { fail problem("Timezone outside the system database") }
+    target
+}
+
+priv fn calendar_zone_day(zone: time.TimeZone, seconds: i64) -> i64 {
+    let offset = zone.offset_at(seconds).offset_secs.to_i64()
+    // Splitting the instant first avoids overflow at the i64 endpoints.
+    let day = std.i64.div_floor(seconds, 86400)
+    let secs = std.i64.rem_floor(seconds, 86400)
+    day + std.i64.div_floor(secs + offset, 86400)
+}
+
+priv fn calendar_slot(zone: time.TimeZone, cadence: CalendarCadence, day: i64, origin: i64, times: [i64], after: i64) -> Option<i64> {
+    let days = day - origin
+    match cadence {
+        .Days(every) => {
+            if days % every != 0 { return .None }
+            let best: Option<i64> = .None
+            for time_of_day in times {
+                if calendar_resolve(zone, day, time_of_day) is .Some(at) && at > after && at < (best ?? std.i64.MAX) {
+                    best = .Some(at)
+                }
+            }
+            best
+        },
+        .Hours(every) => {
+            let start = times[0]
+            // Count local clock hours from the origin, not from the last pull.
+            for hour in 0i64..24 {
+                let elapsed = days * 24 + hour - start / 60
+                if elapsed >= 0 && elapsed % every == 0 {
+                    if calendar_resolve(zone, day, hour * 60 + start % 60) is .Some(at) && at > after {
+                        return .Some(at)
+                    }
+                }
+            }
+            .None
+        }
+    }
+}
+
+priv fn calendar_resolve(zone: time.TimeZone, day: i64, minute: i64) -> Option<i64> {
+    // A skipped time moves to the first valid minute. During a fold only
+    // use the earlier instant, even if it is already past.
+    for step in 0i64..180 {
+        let local = day * 86400 + (minute + step) * 60
+        if local >= (CALENDAR_LAST_DAY + 1) * 86400 { return .None }
+        let offset = match zone.resolve_local(local) {
+            .Gap { .. } => continue,
+            .Ambiguous { earlier, .. } => earlier.offset_secs,
+            .Unique(info) => info.offset_secs,
+        }
+        let at = local - offset.to_i64()
+        if at < STAMP_MIN || at > STAMP_MAX { return .None }
+        return .Some(at)
+    }
+    .None
+}
+
+priv fn calendar_cadence(interval: Option<i64>, unit: str, count: u64) -> Option<CalendarCadence> fails { Problem } {
+    match unit {
+        "days" => {
+            let .Some(days) = interval else { return .None }
+            if days < 1 || days > 365 { fail problem("Refresh every 1 to 365 days") }
+            .Some(.Days(days))
+        },
+        "hours" => {
+            let hours = interval ?? 0i64
+            if hours < 1 || hours > 24 { fail problem("Refresh every 1 to 24 hours") }
+            if count != 1 { fail problem("Enter one local start time for an hourly schedule") }
+            .Some(.Hours(hours))
+        },
+        _ => fail problem("Choose days or hours for the refresh interval"),
+    }
+}
+
+priv fn calendar_strings(value: str) -> Vec<str> fails { Problem } {
+    std.json.decode<Vec<str>>(value) catch { std.json.Bad { .. } => fail problem("Invalid stored calendar list") }
+}
+
+priv fn calendar_read_times(value: str) -> Vec<i64> fails { Problem } {
+    calendar_times(calendar_strings(value)?)?
+}
+
+priv fn calendar_times(times: [str]) -> Vec<i64> fails { Problem } {
+    if times.len == 0 { fail problem("Enter at least one refresh time") }
+    let minutes: Vec<i64> = Vec.with_capacity(times.len)
+    let message = "Refresh times must be valid 24-hour times in HH:MM format"
+    for value in times {
+        if value.len() != 5 || value.byte(2) != ':' { fail problem(message) }
+        let hour = stamp_number(value, 0, 2) catch { Problem { .. } => fail problem(message) }
+        let minute = stamp_number(value, 3, 2) catch { Problem { .. } => fail problem(message) }
+        if hour > 23 || minute > 59 { fail problem(message) }
+        minutes.push(hour * 60 + minute)
+    }
+    minutes
+}
+
+priv fn calendar_input_date(value: str, annual: bool, label: str) -> std.time.Date fails { Problem } {
+    let full = if annual && value.len() == 5 { "2000-$value" } else { value.clone() }
+    let format = if annual { "MM-DD or YYYY-MM-DD" } else { "YYYY-MM-DD" }
+    let date = std.time.parse_date(full) catch {
+        std.Malformed { .. } => fail problem("Enter a valid $label date ($format)"),
+    }
+    if date.year == 0 { fail problem("Enter a valid $label date ($format)") }
+    date
+}
+
+priv fn calendar_parse_day(value: str) -> i64 fails { Problem } {
+    let (date, used) = stamp_read_date(value) catch { Problem { .. } => fail problem("Invalid calendar date") }
+    if used != value.len() { fail problem("Invalid calendar date") }
+    std.time.days_from_civil(date)
+}
+
+priv fn calendar_month_day(date: std.time.Date) -> str {
+    let canonical = std.time.format_date(date)
+    canonical[5..10].clone()
+}
+
+priv fn calendar_annual_anchor(start: std.time.Date, end: std.time.Date, day: i64) -> Option<i64> {
+    let year = std.time.civil_from_days(day).year
+    let wraps = end.month < start.month || (end.month == start.month && end.day < start.day)
+    for offset in 0i32..=1 {
+        let y = year - offset
+        let close_year = if wraps { y + 1 } else { y }
+        if y < -9999 || close_year > 9999 { continue }
+        let begins = std.time.date(y, start.month, start.day) catch { std.Malformed { .. } => continue }
+        let ends = std.time.date(close_year, end.month, end.day) catch { std.Malformed { .. } => continue }
+        let a = std.time.days_from_civil(begins)
+        if a <= day && day <= std.time.days_from_civil(ends) { return .Some(a) }
+    }
+    .None
+}
+
+priv fn calendar_events(event: CalendarEvent, year: i32) -> str {
+    let dates: Vec<str> = []
+    for offset in 0i64..=2 {
+        let y = year.to_i64() + offset
+        if y >= -9999 && y <= 9999 {
+            if calendar_event_day(event, y.to_i32()) is .Some(day) { dates.push(stamp_day(day)) }
+        }
+    }
+    std.json.encode(dates)
+}
+
+priv fn calendar_event_day(event: CalendarEvent, year: i32) -> Option<i64> {
+    if event is .FirstSundayOfMay {
+        let first = std.time.days_from_civil(std.time.Date { year, month: 5, day: 1 })
+        // Unix day zero was Thursday, three days before Sunday.
+        return .Some(first + std.i64.rem_floor(3 - first, 7))
+    }
+    // Gregorian computus (Meeus/Jones/Butcher). Carnival is 47 days earlier.
+    let a = year % 19
+    let b = year / 100
+    let c = year % 100
+    let d = (19 * a + b - b / 4 - (b - (b + 8) / 25 + 1) / 3 + 15) % 30
+    let e = (32 + 2 * (b % 4) + 2 * (c / 4) - d - c % 4) % 7
+    let f = d + e - 7 * ((a + 11 * d + 22 * e) / 451) + 114
+    let month = f / 31
+    let day = f % 31 + 1
+    let date = stamp_build_date(year, month.to_i64(), day.to_i64()) catch { Problem { .. } => return .None }
+    let epoch_day = std.time.days_from_civil(date)
+    let result = if event is .Carnival { epoch_day - 47 } else { epoch_day }
+    if result < CALENDAR_FIRST_DAY { .None } else { .Some(result) }
+}

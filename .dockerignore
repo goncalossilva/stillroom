@@ -1,9 +1,8 @@
 # Keep deployment secrets and local photo/state directories out of the build context.
 *
-!Cargo.toml
-!Cargo.lock
 !LICENSE
-!rust-toolchain.toml
+!package.blood
+!package.lock
 !package.json
 !package-lock.json
 !tsconfig.json
@@ -12,16 +11,18 @@
 !dashboard/
 !dashboard/**
 !src/
-!src/**
-!database/
-!database/**
+src/**
+!src/**/*.sql
+!src/*.blood
+!src/resources.py
+src/resources.blood
 !static/
 !static/**
-!tests/
-!tests/**
+!tests/backend.py
 !worker/
 !worker/**
 
+**/.blood
 **/.env
 **/.env.*
 **/.venv

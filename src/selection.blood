@@ -1,0 +1,194 @@
+namespace stillroom
+
+priv struct PlanPanel {
+    width: i64,
+    height: i64,
+    orientation: str,
+}
+
+priv struct PendingPlan {
+    frame: str,
+    wake: str,
+    at: i64,
+    day: str,
+    panel: PlanPanel,
+}
+
+// The caller owns the transaction. A late wake can cross a calendar boundary
+// without changing its slot, and a cached decision to keep the picture is valid.
+priv fn ensure_plans(db: Db, cal: Calendar, now: i64) needs { Sqlite } fails { Problem } {
+    let pending: Vec<PendingPlan> = []
+    let cached: Vec<(str, PlanPanel)> = []
+    let frames = db.query("""
+        SELECT f.id,f.next_wake,p.local_day,p.photo_id,f.width,f.height,f.orientation
+        FROM frames f LEFT JOIN plans p ON p.frame_id=f.id AND p.slot=f.next_wake
+        """, [])?
+    for row in frames {
+        let wake = row.text(1)?
+        let at = std.num.max(parse_stamp(wake)?, now)
+        let day = cal.day(at)
+        let panel = PlanPanel { width: row.int(4)?, height: row.int(5)?, orientation: row.text(6)? }
+        if row.opt_text(2)? is .Some(saved) && saved == day {
+            if row.opt_text(3)? is .Some(id) { cached.push((id, panel)) }
+        } else {
+            pending.push(PendingPlan { frame: row.text(0)?, wake, at, day, panel })
+        }
+    }
+    if pending.is_empty() { return }
+
+    let library = RankLibrary.load(db)?
+    let history = load_offer_history(db, frames, library.positions)?
+    let planned = RankWeights {}
+    for (id, panel) in cached {
+        if library.positions.lookup(id) is .Some(index) {
+            reserve_cached_plan(mut planned, index, library.photos[index], panel)
+        }
+    }
+    pending.sort_by { a, b =>
+        if a.at == b.at { std.text.cmp(a.frame, b.frame) } else { a.at.cmp(b.at) }
+    }
+    for slot in pending {
+        let active = cal.active(slot.frame, slot.day)?
+        let (photo_id, reason) = choose_plan(slot, active, library.photos, history, mut planned)
+        let _ = db.exec("INSERT OR REPLACE INTO plans(frame_id,slot,local_day,photo_id,reason) VALUES(?,?,?,?,?)",
+            [.Text(slot.frame.clone()), .Text(slot.wake.clone()), .Text(slot.day.clone()),
+             db_text(photo_id), .Text(reason)])?
+    }
+}
+
+// Keep the embeddings in one place. Every plan and history reference uses
+// the index into the same ID-ordered vector, including unavailable photos.
+priv struct RankLibrary {
+    photos: Vec<RankPhoto> = [],
+    positions: Map<str, u64> = Map.new(),
+}
+
+priv fn RankLibrary.load(db: Db) -> RankLibrary needs { Sqlite } fails { Problem } {
+    let library = RankLibrary {}
+    // Limit before grouping: each offer takes one household rotation slot.
+    let rows = db.query("""
+        WITH pool AS (SELECT count(*) AS size FROM photos WHERE available AND NOT excluded),
+        rotation AS (
+            SELECT photo_id,row_number() OVER (ORDER BY offered_at DESC, rowid DESC) AS position
+            FROM deliveries WHERE photo_id IS NOT NULL AND confirmed IS NOT 0
+            ORDER BY offered_at DESC, rowid DESC LIMIT (SELECT size FROM pool)
+        ), counts AS (
+            SELECT photo_id,count(*) AS offers,1.0 * min(position) / (SELECT size FROM pool) AS age
+            FROM rotation GROUP BY photo_id
+        )
+        SELECT id,coalesce(date_override, CASE WHEN date_source IS NULL OR date_source IN ('camera','filename')
+                                               THEN captured_at END),
+               embedding,model,available AND NOT excluded,coalesce(offers,0),width,height,
+               date_override IS NULL AND date_source IS 'filename',coalesce(age,0)
+        FROM photos LEFT JOIN counts ON photo_id=id ORDER BY id
+        """, [])?
+    for row in move rows {
+        let id = row.text(0)?
+        library.positions.insert(id.clone(), library.photos.len())
+        let vector: Vec<f32> = if row.is_null(2) { [] } else { embedding(row.blob(2)?) }
+        library.photos.push(RankPhoto {
+            id, captured: capture_day(row.opt_text(1)?), vector, model: row.text(3)?,
+            eligible: row.flag(4)?, offers: row.int(5)?, width: row.int(6)?, height: row.int(7)?,
+            filename_date: row.flag(8)?, rotation_age: row.real(9)?,
+        })
+    }
+    library.load_regions(db)?
+    library.load_themes(db)?
+    library
+}
+
+priv fn capture_day(value: Option<str>) -> Option<std.time.Date> {
+    let .Some(s) = value else { return .None }
+    if s.len() < 10 || !s.is_char_boundary(10) { return .None }
+    (try std.time.parse_date(s[0..10])).ok()
+}
+
+priv fn RankLibrary.load_regions(mut library: RankLibrary, db: Db) needs { Sqlite } fails { Problem } {
+    let rows = db.query("""
+        SELECT r.*,p.preference FROM ($CROP_REGIONS) r LEFT JOIN subject_preferences p
+        ON p.kind=r.kind AND p.name=r.name ORDER BY r.photo_id,r.id
+        """, [])?
+    for row in rows {
+        let .Some(i) = library.positions.lookup(row.text(0)?) else { continue }
+        let subject = crop_subject(row)?
+        let name: Option<str> = if row.opt_text(1)? is .Some(raw) {
+            let key = std.text.ascii_lower_str(raw)
+            let original = library.photos[i].names.lookup(key) ?? RankName {}
+            let area = (subject.rect.w * subject.rect.h).clamp(0.0, 1.0)
+            let tagged = row.flag(2)?
+            library.photos[i].names.insert(key.clone(), RankName {
+                area: original.area.max(area), tagged: original.tagged || tagged,
+            })
+            .Some(key)
+        } else { .None }
+        let preference: f64 = match row.opt_text(12)? {
+            .Some("more_often") => 0.4,
+            .Some("favorite") => 0.8,
+            _ => 0.0,
+        }
+        library.photos[i].regions.push(RankRegion { subject, name, is_cat: row.flag(7)?, preference })
+    }
+}
+
+priv fn RankLibrary.load_themes(mut library: RankLibrary, db: Db) needs { Sqlite } fails { Problem } {
+    let automatic = db.query("""
+        SELECT s.photo_id,t.name,s.score FROM theme_scores s JOIN themes t ON t.id=s.theme_id WHERE s.score>=?1
+        """, [.Real(THEME_FLOOR)])?
+    for row in automatic {
+        let .Some(i) = library.positions.lookup(row.text(0)?) else { continue }
+        library.photos[i].themes.insert(std.text.ascii_lower_str(row.text(1)?), row.real(2)?.clamp(0.0, 1.0))
+    }
+    // Manual overrides use SQLite NOCASE, and explicit false beats an automatic score.
+    let manual = db.query("SELECT photo_id,name,enabled FROM photo_themes", [])?
+    for row in manual {
+        let .Some(i) = library.positions.lookup(row.text(0)?) else { continue }
+        let theme = std.text.ascii_lower_str(row.text(1)?)
+        if row.flag(2)? {
+            library.photos[i].themes.insert(theme, 1.0)
+        } else {
+            let _ = library.photos[i].themes.remove(theme)
+        }
+    }
+}
+
+priv const RECENT_OFFERS: i64 = 12
+
+priv struct OfferHistory {
+    frame: str,
+    recent: Vec<Option<u64>>,
+    confirmed: Option<u64>,
+}
+
+priv fn load_offer_history(db: Db, frames: [Row], positions: Map<str, u64>) -> Vec<OfferHistory> needs { Sqlite } fails { Problem } {
+    let history: Vec<OfferHistory> = []
+    for frame_row in frames {
+        let frame = frame_row.text(0)?
+        let rows = db.query("""
+            SELECT photo_id FROM deliveries
+            WHERE frame_id=?1 AND photo_id IS NOT NULL AND confirmed IS NOT 0
+            ORDER BY offered_at DESC,rowid DESC LIMIT ?2
+            """, [.Text(frame.clone()), .Int(RECENT_OFFERS)])?
+        if rows.is_empty() { continue }
+        let recent: Vec<Option<u64>> = []
+        for row in rows { recent.push(positions.lookup(row.text(0)?)) }
+        let last = db.query("""
+            SELECT photo_id FROM deliveries
+            WHERE frame_id=?1 AND photo_id IS NOT NULL AND confirmed=1
+            ORDER BY offered_at DESC,rowid DESC LIMIT 1
+            """, [.Text(frame.clone())])?
+        let confirmed: Option<u64> = if last.is_empty() { .None } else { positions.lookup(last[0].text(0)?) }
+        history.push(OfferHistory { frame, recent, confirmed })
+    }
+    history
+}
+
+priv fn embedding(bytes: [u8]) -> Vec<f32> {
+    if bytes.len() % 4 != 0 { return [] }
+    let values: Vec<f32> = Vec.with_capacity(bytes.len() / 4)
+    for i in 0..(bytes.len() / 4) {
+        let value = std.f32.from_bits(std.bytes.load_u32_le(bytes, i * 4))
+        if !value.is_finite() || value.abs() > 1.0 { return [] }
+        values.push(value)
+    }
+    values
+}

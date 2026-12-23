@@ -12,42 +12,16 @@ FROM dashboard-deps AS dashboard-check
 COPY .oxlintrc.json .oxfmtrc.json ./
 RUN --network=none npm run check
 
-FROM rust:1.100.1-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f AS rust-deps
-WORKDIR /app
-COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
-# Give Cargo a target without making the dependency layers depend on app sources.
-RUN mkdir src && echo 'fn main() {}' > src/main.rs && cargo fetch --locked
+# Upstream v0.0.19 SHA256SUMS.txt. Only fetch the target architecture's toolchain.
+FROM scratch AS blood-amd64
+ADD --checksum=sha256:1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8 \
+    https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-linux-x86_64.tar.gz /blood.tar.gz
 
-FROM scratch AS rust-source
-COPY src/ /src/
-COPY database/ /database/
-COPY worker/*.sql /worker/
-COPY static/ /static/
-COPY --from=dashboard-build /app/dist/*.js /dist/
+FROM scratch AS blood-arm64
+ADD --checksum=sha256:248d179c4d42c238a05ab8508b5de2c9ee32782290532274e8056393e46d1e90 \
+    https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-linux-arm64.tar.gz /blood.tar.gz
 
-# Keep compiled dependencies in exportable layers, but never reuse the placeholder
-# binary or its fingerprints, even when the checked-out sources have older mtimes.
-FROM rust-deps AS rust-check-deps
-RUN --network=none cargo check --all-targets --all-features --frozen && \
-    cargo test --all-features --frozen --no-run && \
-    cargo clean --workspace --frozen && rm src/main.rs
-
-FROM rust-check-deps AS rust-check
-COPY --from=rust-source / ./
-COPY tests/ ./tests/
-COPY worker/tests/fixtures/ ./worker/tests/fixtures/
-RUN --network=none cargo fmt --all -- --check && \
-    cargo clippy --workspace --all-targets --all-features --frozen -- -D warnings && \
-    cargo test --workspace --all-features --frozen
-
-FROM rust-deps AS rust-build-deps
-RUN --network=none cargo build --release --frozen --bin stillroom && \
-    cargo clean --workspace --release --frozen && rm src/main.rs
-
-FROM rust-build-deps AS rust-build
-COPY --from=rust-source / ./
-RUN --network=none cargo build --release --frozen --bin stillroom && \
-    install target/release/stillroom /usr/local/bin/stillroom
+FROM blood-${TARGETARCH} AS blood-archive
 
 FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
@@ -59,6 +33,32 @@ WORKDIR /app
 ENV PATH=/opt/venv/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
+
+FROM python-base AS blood-deps
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends clang git libc6-dev libsqlite3-dev && \
+    rm -rf /var/lib/apt/lists/*
+RUN --network=none --mount=from=blood-archive,target=/release \
+    mkdir /opt/blood && tar -xzf /release/blood.tar.gz -C /opt/blood
+# Do not tune the shipped executable for the build runner's CPU.
+ENV PATH=/opt/blood:$PATH BLOOD_CPU=generic
+COPY package.blood package.lock ./
+RUN sha256sum package.lock > /tmp/locked && blood pkg fetch && sha256sum -c /tmp/locked
+
+FROM blood-deps AS blood-source
+COPY src/ ./src/
+COPY worker/*.sql ./worker/
+RUN --network=none python src/resources.py && blood check
+
+FROM blood-source AS blood-build
+RUN --network=none blood build --release --frozen -o /usr/local/bin/stillroom
+
+FROM blood-build AS blood-check
+RUN --network=none blood lint src/*.blood && blood test --release --frozen
+COPY --from=dashboard-build /app/dist/*.js /app/dist/
+COPY static/ /app/static/
+COPY tests/backend.py /app/tests/
+RUN --network=none STILLROOM_BIN=/usr/local/bin/stillroom python /app/tests/backend.py
 
 FROM python-base AS python-deps
 COPY --from=uv /uv /usr/local/bin/uv
@@ -96,7 +96,11 @@ COPY --from=python-deps /opt/venv /opt/venv
 COPY worker/*.py worker/*.sql ./worker/
 COPY LICENSE static/fonts/OFL.txt /usr/share/doc/stillroom/
 COPY worker/licenses/ /usr/share/doc/stillroom/models/
-COPY --from=rust-build /usr/local/bin/stillroom /usr/local/bin/stillroom
+COPY --from=blood-deps /opt/blood/LICENSE /opt/blood/THIRD-PARTY-NOTICES.md /opt/blood/UNICODE-LICENSE.txt \
+    /usr/share/doc/stillroom/blood/
+COPY static/ ./static/
+COPY --from=dashboard-build /app/dist/*.js ./dist/
+COPY --from=blood-build /usr/local/bin/stillroom /usr/local/bin/stillroom
 USER stillroom
 EXPOSE ${SERVER_PORT}
 ENTRYPOINT ["stillroom"]

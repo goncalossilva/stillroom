@@ -1,0 +1,263 @@
+namespace stillroom
+
+priv const PHOTO_NOT_FOUND: str = "Photo not found"
+priv const DATE_CHANGED: str = "This photo’s date changed. Reopen the photo to review it."
+priv const PHOTO_PAGE_SIZE: i64 = 48
+
+// Caller owns the transaction, including checks against the previous dashboard state.
+priv fn mutate(db: Db, input: std.json.Value) needs { Sqlite, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { Problem } {
+    match text(input, "op", 30)? {
+        "settings" => save_settings(db, input)?,
+        "frame_update" => return update_frame(db, input)?,
+        "theme_save" => save_theme(db, input)?,
+        "theme_review" => review_theme(db, input)?,
+        "photo_date" => set_photo_date(db, input)?,
+        "rule_save" => save_rule(db, input)?,
+        "rule_order" => order_rules(db, input)?,
+        "rule_delete" => delete_rule(db, input)?,
+        "label" => save_label(db, label_region_id(db, input)?, text(input, "name", NAME_LIMIT)?)?,
+        "unlabel" => unlabel(db, input)?,
+        "confirm" | "reject" => review_suggestion(db, input)?,
+        "region_add" => add_region(db, input)?,
+        "exclude" => exclude_photo(db, input)?,
+        "photo_theme" => set_photo_theme(db, input)?,
+        _ => fail problem("Unknown catalog operation"),
+    }
+    invalidate_library(db)?
+}
+
+priv fn invalidate_library(db: Db) needs { Sqlite } fails { Problem } {
+    // Notify open dashboards immediately. Only some edits get a later worker pass.
+    db.script("DELETE FROM plans; UPDATE config SET library_revision=library_revision+1;")?
+}
+
+priv fn library(db: Db, offset: i64) -> str needs { Sqlite } fails { Problem } {
+    let page = photos(db, offset, .None, .None)?
+    let names: Vec<str> = []
+    for row in db.query("SELECT DISTINCT name FROM labels ORDER BY name COLLATE NOCASE, name", [])? {
+        names.push(row.json(0)?)
+    }
+    let examples: Vec<str> = []
+    for row in db.query("""
+        $MEMBERS SELECT r.kind, l.name, count(DISTINCT r.photo_id) FROM labels l
+        JOIN vectors r ON r.id=l.region_id JOIN photos p ON p.id=r.photo_id
+        WHERE p.available AND NOT p.excluded AND r.compatible_model IS NOT NULL
+        GROUP BY r.kind, l.name
+        """, [])? {
+        examples.push(json_object([("kind", row.json(0)?), ("name", row.json(1)?), ("count", row.json(2)?)]))
+    }
+    let config = db.one("SELECT timezone, cadence, times, frame_revision, cadence_unit FROM config WHERE id = 1", [])?
+    let settings = json_object([
+        ("timezone", config.json(0)?), ("cadence", config.json(1)?),
+        ("cadence_unit", config.json(4)?), ("times", catalog_json(config, 2)?),
+    ])
+    extend_json(page, [
+        ("photo_days", photo_days(db)?), ("names", json_array(names)), ("examples", json_array(examples)),
+        ("themes", theme_summaries(db)?), ("rules", catalog_rules(db)?),
+        ("settings", settings), ("frame_revision", config.json(3)?),
+    ])
+}
+
+priv const PHOTO_COLUMNS: str = """
+    SELECT id, coalesce(date_override,captured_at) AS captured_at, width, height, excluded,
+           filename, embedding IS NOT NULL,
+           CASE WHEN date_override IS NOT NULL THEN 'manual'
+                WHEN captured_at IS NOT NULL THEN coalesce(date_source,'legacy') END AS date_source
+    FROM photos WHERE available
+    """
+
+priv fn photos(db: Db, offset: i64, known_total: Option<i64>, known_revision: Option<i64>) -> str needs { Sqlite } fails { Problem } {
+    if offset < 0 { fail problem("Photo offset is too large") }
+    let counts = db.one("""
+        SELECT count(*), count(*) - count(embedding), (SELECT library_revision FROM config WHERE id=1)
+        FROM photos WHERE available
+        """, [])?
+    let total = counts.int(0)?
+    let revision = counts.int(2)?
+    let items: Vec<str> = []
+    let sql = "$PHOTO_COLUMNS ORDER BY captured_at DESC, id LIMIT ?1 OFFSET ?2"
+    for row in db.query(sql, [.Int(PHOTO_PAGE_SIZE), .Int(offset)])? {
+        items.push(read_photo(db, row)?)
+    }
+    let page = json_object([
+        ("photos", json_array(items)), ("photo_total", std.json.encode(total)),
+        ("analysis_pending", counts.json(1)?), ("library_revision", std.json.encode(revision)),
+    ])
+    // A correction can shift page boundaries even without changing the photo count.
+    if (known_total ?? total) != total || (known_revision ?? revision) != revision {
+        return extend_json(page, [("photo_days", photo_days(db)?)])
+    }
+    page
+}
+
+priv fn photo_days(db: Db) -> str needs { Sqlite } fails { Problem } {
+    // Group by day at the camera, not UTC.
+    let days: Vec<str> = []
+    for row in db.query("""
+        SELECT substr(coalesce(date_override,captured_at), 1, 10) AS day, count(*) FROM photos WHERE available
+        GROUP BY day ORDER BY day DESC
+        """, [])? {
+        days.push(json_object([("date", row.json(0)?), ("count", row.json(1)?)]))
+    }
+    json_array(days)
+}
+
+priv fn photo(db: Db, id: str) -> str needs { Sqlite } fails { Problem } {
+    let rows = db.query("$PHOTO_COLUMNS AND id=?", [.Text(id.clone())])?
+    if rows.is_empty() { fail problem(PHOTO_NOT_FOUND) }
+    read_photo(db, rows[0])?
+}
+
+priv fn read_photo(db: Db, row: Row) -> str needs { Sqlite } fails { Problem } {
+    let id = row.text(0)?
+    json_object([
+        ("id", quote(id)), ("captured_at", row.json(1)?), ("date_source", row.json(7)?),
+        ("width", row.json(2)?), ("height", row.json(3)?), ("excluded", std.json.encode(row.flag(4)?)),
+        ("filename", row.json(5)?), ("analyzed", std.json.encode(row.flag(6)?)),
+        ("regions", read_regions(db, id)?), ("themes", read_photo_themes(db, id)?),
+    ])
+}
+
+// Resolve manual and automatic themes for requested(id). Badges use the same decisions.
+priv const PHOTO_THEME_ROWS: str = """
+    SELECT m.photo_id,coalesce(t.name,m.name) AS name,m.enabled,1 AS manual
+    FROM requested p CROSS JOIN photo_themes m ON m.photo_id=p.id
+    LEFT JOIN themes t ON t.name=m.name COLLATE NOCASE
+    UNION ALL
+    SELECT s.photo_id,t.name,1,0
+    FROM requested p CROSS JOIN theme_scores s ON s.photo_id=p.id
+    JOIN themes t ON t.id=s.theme_id WHERE s.score>=?2 AND NOT EXISTS (
+        SELECT 1 FROM photo_themes m WHERE m.photo_id=s.photo_id AND m.name=t.name COLLATE NOCASE
+    )
+    """
+
+priv fn read_photo_themes(db: Db, id: str) -> str needs { Sqlite } fails { Problem } {
+    let themes: Vec<str> = []
+    for row in db.query("""
+        WITH requested(id) AS (VALUES (?1)), effective_themes AS ($PHOTO_THEME_ROWS)
+        SELECT name,enabled,manual FROM effective_themes ORDER BY name COLLATE NOCASE
+        """, [.Text(id.clone()), .Real(THEME_FLOOR)])? {
+        themes.push(json_object([
+            ("name", row.json(0)?), ("enabled", std.json.encode(row.flag(1)?)), ("manual", std.json.encode(row.flag(2)?)),
+        ]))
+    }
+    json_array(themes)
+}
+
+priv fn set_photo_date(db: Db, input: std.json.Value) needs { Sqlite } fails { Problem } {
+    let id = text(input, "photo_id", ID_LIMIT)?
+    let day: Option<str> = match input.get_view("date") {
+        .Some(.Str { value }) => .Some(validate_date(value, false, "photo")?),
+        .Some(.Null) => .None,
+        _ => fail problem("Choose a photo date"),
+    }
+    // Confirming an estimate can leave the displayed day unchanged. Require both keys,
+    // even when a value is null, so a missing snapshot cannot authorize an edit.
+    let rows = db.query("$PHOTO_COLUMNS AND id=?", [.Text(id.clone())])?
+    let .Some(previous) = input.get_view("previous") else { fail problem(DATE_CHANGED) }
+    let .Some(source) = input.get_view("previous_source") else { fail problem(DATE_CHANGED) }
+    if rows.is_empty() || previous.encode() != rows[0].json(1)? || source.encode() != rows[0].json(7)? {
+        fail problem(DATE_CHANGED)
+    }
+    let _ = db.exec("UPDATE photos SET date_override=? WHERE id=?", [db_text(day), .Text(id)])?
+}
+
+priv fn exclude_photo(db: Db, input: std.json.Value) needs { Sqlite } fails { Problem } {
+    let id = text(input, "photo_id", ID_LIMIT)?
+    let excluded = boolean(input, "excluded")?
+    require_change(db.exec("UPDATE photos SET excluded = ?1 WHERE id = ?2 AND available", [db_bool(excluded), .Text(id)])?, "Photo")?
+}
+
+priv fn available_photo(db: Db, id: str) -> bool needs { Sqlite } fails { Problem } {
+    db.one("SELECT EXISTS(SELECT 1 FROM photos WHERE id = ?1 AND available)", [.Text(id.clone())])?.flag(0)?
+}
+
+priv fn set_photo_theme(db: Db, input: std.json.Value) needs { Sqlite } fails { Problem } {
+    let id = text(input, "photo_id", ID_LIMIT)?
+    let name = text(input, "name", NAME_LIMIT)?
+    if !available_photo(db, id)? { fail problem(PHOTO_NOT_FOUND) }
+    if input.get_view("enabled") is .Some(.Null) {
+        // Unlike bulk review, Photos can reset a decision on an excluded photo.
+        let previous = boolean(input, "previous")?
+        let deleted = db.exec("DELETE FROM photo_themes WHERE photo_id=?1 AND name=?2 AND enabled=?3",
+            [.Text(id), .Text(name), db_bool(previous)])?
+        if deleted == 0 { fail problem("This photo’s theme decision changed. Reopen the photo to review it.") }
+        return
+    }
+    let enabled = boolean(input, "enabled")?
+    let _ = db.exec("""
+        INSERT INTO photo_themes (photo_id, name, enabled) VALUES (?1, ?2, ?3)
+        ON CONFLICT (photo_id, name) DO UPDATE SET enabled = excluded.enabled
+        """, [.Text(id), .Text(name), db_bool(enabled)])?
+}
+
+priv fn save_theme(db: Db, input: std.json.Value) needs { Sqlite } fails { Problem } {
+    let id = optional_integer(input, "id", 1, std.i64.MAX)?
+    let name = text(input, "name", NAME_LIMIT)?
+    let description = device_trim(field(input, "description").as_str() ?? "")
+    if description.is_empty() { fail problem("Enter a description for the theme") }
+    let length: u64 = 0
+    for ch in description.chars() {
+        length += 1
+        if length > 1000 || (ch < 32 && ch != '\n' && ch != '\r' && ch != '\t') || (ch >= 127 && ch <= 159) {
+            fail problem("Description must be at most 1000 characters and contain no unprintable characters")
+        }
+    }
+    let duplicate = db.one("SELECT EXISTS(SELECT 1 FROM themes WHERE name = ?1 COLLATE NOCASE AND id IS NOT ?2)",
+        [.Text(name.clone()), db_int(id)])?
+    if duplicate.flag(0)? { fail problem("A theme with that name already exists") }
+    let .Some(key) = id else {
+        let _ = db.exec("INSERT INTO themes (name, description) VALUES (?1, ?2)", [.Text(name), .Text(description)])?
+        return
+    }
+    let old = db.query("SELECT name, description FROM themes WHERE id = ?1", [.Int(key)])?
+    if old.is_empty() { fail problem("Theme not found") }
+    let _ = db.exec("UPDATE themes SET name = ?1, description = ?2 WHERE id = ?3",
+        [.Text(name.clone()), .Text(description.clone()), .Int(key)])?
+    // The worker embeds the description, not the display name.
+    if device_trim(old[0].text(1)?) != description {
+        let _ = db.exec("DELETE FROM theme_scores WHERE theme_id = ?1", [.Int(key)])?
+    }
+    let old_name = old[0].text(0)?
+    if old_name != name { rename_theme_references(db, old_name, name)? }
+}
+
+priv fn rename_theme_references(db: Db, old: str, new: str) needs { Sqlite } fails { Problem } {
+    // If both names already have a manual override, preserve the destination decision.
+    let _ = db.exec("UPDATE OR IGNORE photo_themes SET name = ?2 WHERE name = ?1 COLLATE NOCASE",
+        [.Text(old.clone()), .Text(new.clone())])?
+    if !std.text.eq_ignore_ascii_case(old, new) {
+        let _ = db.exec("DELETE FROM photo_themes WHERE name = ?1 COLLATE NOCASE", [.Text(old.clone())])?
+    }
+    let _ = db.exec("""
+        UPDATE rules SET themes = (SELECT json_group_array(name) FROM (
+            SELECT DISTINCT CASE WHEN value = ?1 COLLATE NOCASE THEN ?2 ELSE value END AS name
+            FROM json_each(rules.themes)))
+        WHERE EXISTS(SELECT 1 FROM json_each(rules.themes) WHERE value = ?1 COLLATE NOCASE)
+        """, [.Text(old.clone()), .Text(new.clone())])?
+}
+
+priv fn frame_details(input: std.json.Value) -> (str, str, Option<bool>) fails { Problem } {
+    let name = text(input, "name", NAME_LIMIT)?
+    let enhance = optional_boolean(input, "smart_enhance")?
+    let orientation = text(input, "orientation", 10)?
+    if orientation != "portrait" && orientation != "landscape" {
+        fail problem("Orientation must be portrait or landscape")
+    }
+    (name, orientation, enhance)
+}
+
+priv fn update_frame(db: Db, input: std.json.Value) needs { Sqlite } fails { Problem } {
+    let id = text(input, "id", ID_LIMIT)?
+    let (name, orientation, enhance) = frame_details(input)?
+    // A sleeping frame can change leases. Verify the serial on the next live operation.
+    let host: Cell = match optional_text(input, "host", 128)? {
+        .Some(address) => .Text(endpoint(address)?),
+        .None => .Null,
+    }
+    let smart: Cell = match enhance { .Some(enabled) => db_bool(enabled), .None => .Null }
+    require_change(db.exec("""
+        UPDATE frames SET name = ?1, orientation = ?2, host = COALESCE(?3, host),
+        smart_enhance = COALESCE(?4, smart_enhance) WHERE id = ?5
+        """, [.Text(name), .Text(orientation), host, smart, .Text(id)])?, "Frame")?
+}
