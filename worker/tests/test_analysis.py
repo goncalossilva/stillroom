@@ -817,9 +817,9 @@ class ConcurrentEditsTest(unittest.TestCase):
 
     def test_cat_framing_upgrade_retries_misses_and_small_heads_once(self) -> None:
         with self.db:
-            # The previous contrast pass finished a and c but was interrupted on b.
-            self.db.execute("CREATE TABLE worker_cat_head_recovery(photo_id TEXT PRIMARY KEY)")
-            self.db.execute("INSERT INTO worker_cat_head_recovery VALUES('b')")
+            # The previous thumbnail pass finished a and c but was interrupted on b.
+            self.db.execute("CREATE TABLE worker_cat_thumbnail_retry(photo_id TEXT PRIMARY KEY)")
+            self.db.execute("INSERT INTO worker_cat_thumbnail_retry VALUES('b')")
             self.db.execute("UPDATE photos SET excluded=id='c'")
             self.db.execute(
                 """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,cat_head)
@@ -828,6 +828,11 @@ class ConcurrentEditsTest(unittest.TestCase):
                 (CAT_MODEL,),
             )
         worker_tables(self.db)
+        self.assertIsNone(
+            self.db.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name='worker_cat_thumbnail_retry'"
+            ).fetchone()
+        )
         head = (0.4, 0.2, 0.3, 0.6)
         with patch(
             "worker.index.CatHeadFinder.locate", side_effect=[None, InterruptedError, head, head]
