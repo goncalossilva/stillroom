@@ -68,38 +68,14 @@ jobs:
   # Keep pull requests and manual runs read-only, including same-repository PRs.
   images:
     if: github.event_name != 'push'
-    uses: ./.github/workflows/images.yml
-
-  candidates:
-    if: github.event_name == 'push'
-    permissions:
-      contents: read
-      packages: write
-    uses: ./.github/workflows/images.yml
-    with:
-      push: true
+    uses: ./.github/workflows/publish.yml
 
   publish:
-    needs: [checks, advisories, candidates]
-    runs-on: ubuntu-26.04
-    concurrency: publish-latest
+    needs: [checks, advisories]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
       contents: read
       packages: write
-    steps:
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Tag both architectures together if this is still main
-        env:
-          GH_TOKEN: ${{ github.token }}
-          IMAGE: ghcr.io/${{ github.repository }}
-          AMD64: ${{ needs.candidates.outputs.amd64 }}
-          ARM64: ${{ needs.candidates.outputs.arm64 }}
-        run: |
-          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
-          if [ "$head" = "$GITHUB_SHA" ]; then
-            docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$AMD64" "$IMAGE@$ARM64"
-          fi
+    uses: ./.github/workflows/publish.yml
+    with:
+      push: true
