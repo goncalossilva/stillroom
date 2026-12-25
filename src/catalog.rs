@@ -24,7 +24,6 @@ pub(crate) const CROP_REGIONS: &str = concat!(
 );
 
 pub(crate) fn crop_subject(row: &Row<'_>) -> rusqlite::Result<crate::device::CropSubject> {
-    let head: Option<String> = row.get("cat_head")?;
     Ok(crate::device::CropSubject {
         rect: crate::device::CropRect {
             x: row.get("x")?,
@@ -34,8 +33,13 @@ pub(crate) fn crop_subject(row: &Row<'_>) -> rusqlite::Result<crate::device::Cro
         },
         face: row.get("face")?,
         named: row.get_ref("name")? != rusqlite::types::ValueRef::Null,
-        cat_head: head.and_then(|json| serde_json::from_str(&json).ok()),
+        cat_head: read_head(row)?,
     })
+}
+
+fn read_head(row: &Row<'_>) -> rusqlite::Result<Option<crate::device::CropRect>> {
+    let head: Option<String> = row.get("cat_head")?;
+    Ok(head.and_then(|json| serde_json::from_str(&json).ok()))
 }
 
 pub const PHOTO_NOT_FOUND: &str = "Photo not found";
@@ -639,7 +643,7 @@ fn read_photo(c: &Connection, row: &Row<'_>) -> rusqlite::Result<Value> {
 fn read_regions(c: &Connection, photo_id: &str) -> rusqlite::Result<Vec<Value>> {
     let mut statement = c.prepare_cached(&format!(
         "{} SELECT id,kind,x,y,w,h,label,suggestion,manual,recognizable,body_only,background,labelable,
-                   recognition_pending,manual_conflict
+                   recognition_pending,manual_conflict,cat_head
          FROM appearances WHERE photo_id=? ORDER BY y,x,id",
         subjects::MEMBERS
     ))?;
@@ -650,6 +654,7 @@ fn read_regions(c: &Connection, photo_id: &str) -> rusqlite::Result<Vec<Value>> 
                 "kind": row.get::<_, String>(1)?,
                 "x": row.get::<_, f64>(2)?, "y": row.get::<_, f64>(3)?,
                 "w": row.get::<_, f64>(4)?, "h": row.get::<_, f64>(5)?,
+                "head": read_head(row)?,
                 "label": row.get::<_, Option<String>>(6)?,
                 "suggested_name": row.get::<_, Option<String>>(7)?,
                 "manual": row.get::<_, bool>(8)?,

@@ -290,15 +290,22 @@ mod tests {
         )?;
         let portrait = || photo_crop(&c, "photo", 120, 180, "portrait");
         let centered = portrait()?;
+        let photo = || catalog::photo(&c, "photo");
+        assert_eq!(photo()?["regions"][0].get("head"), Some(&Value::Null));
         let landscape = photo_crop(&c, "photo", 120, 180, "landscape")?;
         assert!(centered.x + centered.w < 0.8);
         c.execute("UPDATE regions SET cat_head='[0.60,0.2,0.20,0.27]'", [])?;
         let shifted = portrait()?;
+        assert_eq!(
+            photo()?["regions"][0]["head"],
+            json!({"x": 0.6, "y": 0.2, "w": 0.2, "h": 0.27})
+        );
         assert!((shifted.x + shifted.w - 0.83).abs() < 1e-9, "{shifted:?}");
         assert_eq!(photo_crop(&c, "photo", 120, 180, "landscape")?, landscape);
         c.execute("UPDATE regions SET cat_head='[0.10,0.2,0.20,0.27]'", [])?;
         assert!(portrait()?.x < 0.1);
         c.execute("UPDATE regions SET cat_head='null'", [])?;
+        assert_eq!(photo()?["regions"][0].get("head"), Some(&Value::Null));
         assert_eq!(portrait()?, centered);
         c.execute_batch(
             "UPDATE regions SET cat_head='[0.60,0.2,0.20,0.27]';
