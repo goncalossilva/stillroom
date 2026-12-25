@@ -5,10 +5,10 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{
-    ID_LIMIT, NAME_LIMIT, invalidate_library, reject_name, rows, save_label, text,
+    ID_LIMIT, NAME_LIMIT, display_rect, invalidate_library, reject_name, rows, save_label, text,
     thumbnail_badges_sql,
 };
-use crate::{engine::StoreResult, selection::THEME_FLOOR};
+use crate::{device::CropRect, engine::StoreResult, selection::THEME_FLOOR};
 
 mod matches;
 mod naming;
@@ -35,7 +35,7 @@ pub fn list(c: &Connection) -> Result<Value, String> {
                count(*) FILTER (WHERE suggestion IS NULL) AS appearances, count(suggestion),
                count(DISTINCT photo_id) FILTER (WHERE label IS NOT NULL AND recognizable AND NOT excluded),
                max(CASE WHEN suggestion IS NULL THEN recognizable + w*h ELSE -1 END) AS quality,
-               {MATCH_PAIR}, captured_at, body_only,
+               {MATCH_PAIR}, captured_at, body_only, cat_head,
                coalesce((SELECT preference FROM subject_preferences p
                          WHERE p.kind=members.kind AND p.name=members.label),'normal') AS preference
         FROM members LEFT JOIN subject_matches ON region_id=id
@@ -63,7 +63,7 @@ pub fn detail(c: &Connection, id: &str) -> Result<Value, String> {
         ), {}
         SELECT s.id,s.photo_id,s.x,s.y,s.w,s.h,s.recognizable,s.excluded,s.subject,s.suggestion IS NOT NULL,s.captured_at,
                s.kind='person' AND s.label IS NULL AND s.suggestion IS NULL AND s.recognizable AND NOT s.excluded,
-               s.body_only,b.people,b.cats,b.themes
+               s.body_only,s.cat_head,b.people,b.cats,b.themes
         FROM selected s LEFT JOIN badges b ON b.id=s.photo_id
         ORDER BY s.captured_at DESC,s.photo_id,s.id",
         thumbnail_badges_sql()
@@ -103,10 +103,10 @@ pub fn detail(c: &Connection, id: &str) -> Result<Value, String> {
 }
 
 fn appearance(row: &Row<'_>) -> rusqlite::Result<Value> {
+    let CropRect { x, y, w, h } = display_rect(row)?;
     Ok(json!({
         "id": row.get::<_, String>(0)?, "photo_id": row.get::<_, String>(1)?,
-        "x": row.get::<_, f64>(2)?, "y": row.get::<_, f64>(3)?,
-        "w": row.get::<_, f64>(4)?, "h": row.get::<_, f64>(5)?,
+        "x": x, "y": y, "w": w, "h": h,
         "recognizable": row.get::<_, bool>(6)?, "excluded": row.get::<_, bool>(7)?,
         "body_only": row.get::<_, bool>("body_only")?,
         "captured_at": row.get::<_, Option<String>>("captured_at")?

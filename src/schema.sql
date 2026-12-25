@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS regions (
     kind TEXT NOT NULL CHECK (kind IN ('person','cat')),
     x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,
     embedding BLOB, model TEXT NOT NULL DEFAULT '', suggested_name TEXT, cluster_id TEXT,
-    cat_head TEXT, -- Cover-only rectangle. SQL NULL is pending; JSON null records a miss.
+    cat_head TEXT, -- Display and framing rectangle. SQL NULL is pending; JSON null records a miss.
     manual_model TEXT, -- Recognition compatibility for a drawn box; NULL until attempted.
     manual_conflict INTEGER NOT NULL DEFAULT 0 -- Ambiguous ownership of an automatic box.
 );

@@ -29,6 +29,17 @@ pub(crate) struct CropRect {
     pub(crate) h: f64,
 }
 
+impl CropRect {
+    pub(crate) fn is_valid(self) -> bool {
+        let Self { x, y, w, h } = self;
+        [x, y, w, h].into_iter().all(|v| (0.0..=1.0).contains(&v))
+            && w > 0.0
+            && h > 0.0
+            && x + w <= 1.0 + f64::EPSILON
+            && y + h <= 1.0 + f64::EPSILON
+    }
+}
+
 pub(crate) struct CropSubject {
     pub(crate) rect: CropRect,
     pub(crate) face: bool,
@@ -134,15 +145,10 @@ pub(crate) fn render_portrait(source: File, rect: CropRect) -> Result<Vec<u8>, S
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn portrait_crop(rect: CropRect, width: u32, height: u32) -> Result<(u32, u32, u32), String> {
-    let CropRect { x, y, w, h } = rect;
-    if ![x, y, w, h].into_iter().all(|v| (0.0..=1.0).contains(&v))
-        || w == 0.0
-        || h == 0.0
-        || x + w > 1.0 + f64::EPSILON
-        || y + h > 1.0 + f64::EPSILON
-    {
+    if !rect.is_valid() {
         return Err("Invalid portrait region".into());
     }
+    let CropRect { x, y, w, h } = rect;
     // Match the thumbnail fallback: 45% context, then center the square and slide
     // it inside the raster at the edges. Quantize to whole source pixels.
     let side = ((w * f64::from(width)).max(h * f64::from(height)) * 1.45)

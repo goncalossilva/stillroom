@@ -6,7 +6,7 @@ use serde_json::Value;
 use super::{
     CHANGED, ID_LIMIT, MEMBERS, NAME_LIMIT, invalidate_matches, save_label, selection, text,
 };
-use crate::engine::StoreResult;
+use crate::{catalog::display_rect, device::CropRect, engine::StoreResult};
 
 const MAX_APPEARANCES: usize = 1_000;
 const CROP_TOLERANCE: f64 = 1e-6;
@@ -124,7 +124,7 @@ fn validate(
     // Like the gallery, include excluded and unrecognizable appearances but not suggestions.
     let sql = format!(
         "{MEMBERS}
-        SELECT id,kind,photo_id,label,subject,x,y,w,h FROM members
+        SELECT id,kind,photo_id,label,subject,x,y,w,h,cat_head FROM members
         WHERE suggestion IS NULL
           AND subject IN (SELECT value FROM json_each(?1) UNION ALL SELECT ?2)
         ORDER BY (subject IS ?2) DESC,recognizable+w*h DESC,id"
@@ -172,9 +172,9 @@ fn validate(
 }
 
 fn matches_crop(row: &Row<'_>, crop: &Crop) -> rusqlite::Result<bool> {
-    // Face recovery can move a region without changing its id.
-    let current: Crop = [row.get(5)?, row.get(6)?, row.get(7)?, row.get(8)?];
-    Ok(current
+    // The worker can update the reviewed crop without changing the region ID.
+    let CropRect { x, y, w, h } = display_rect(row)?;
+    Ok([x, y, w, h]
         .into_iter()
         .zip(crop)
         .all(|(a, b)| (a - b).abs() <= CROP_TOLERANCE))

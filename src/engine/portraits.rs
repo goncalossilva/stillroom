@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use super::{Result, StoreResult, connect, derived, message};
+use crate::catalog::{display_rect, subjects::MEMBERS};
 use crate::device::{CropRect, render_portrait};
 
 const CACHE_ENTRIES: usize = 64;
@@ -43,22 +44,11 @@ impl PortraitCache {
         // can also change when the worker saves another region on the same photo.
         let (source, crop) = connect(db)?.query_row(
             &format!(
-                "{} SELECT p.source,r.x,r.y,r.w,r.h FROM members r
-             JOIN photos p ON p.id=r.photo_id WHERE r.id=?",
-                crate::catalog::subjects::MEMBERS
+                "{MEMBERS} SELECT p.source,r.x,r.y,r.w,r.h,r.cat_head FROM members r
+                 JOIN photos p ON p.id=r.photo_id WHERE r.id=?"
             ),
             [id],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    CropRect {
-                        x: r.get(1)?,
-                        y: r.get(2)?,
-                        w: r.get(3)?,
-                        h: r.get(4)?,
-                    },
-                ))
-            },
+            |r| Ok((r.get::<_, String>(0)?, display_rect(r)?)),
         )?;
         let source = derived(db, "sources", &source)?;
         let file = File::open(&source)?;
@@ -136,6 +126,20 @@ mod tests {
         c.execute("UPDATE regions SET x=0.85 WHERE id='face'", [])?;
         let right = cache.get(&db, "face")?;
         assert_ne!(left, right);
+
+        c.execute(
+            "INSERT INTO regions(id,photo_id,kind,x,y,w,h,model)
+             VALUES('cat','photo','cat',.1,.1,.8,.8,'pet')",
+            [],
+        )?;
+        let body = cache.get(&db, "cat")?;
+        c.execute(
+            "UPDATE regions SET cat_head='[0.85,0.40,0.05,0.05]' WHERE id='cat'",
+            [],
+        )?;
+        assert_eq!(cache.get(&db, "cat")?, right);
+        c.execute("UPDATE regions SET cat_head='null' WHERE id='cat'", [])?;
+        assert_eq!(cache.get(&db, "cat")?, body);
 
         c.execute_batch(
             "INSERT INTO regions(id,photo_id,kind,x,y,w,h,model)

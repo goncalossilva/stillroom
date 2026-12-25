@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::calendar::{Cadence, RuleDates, parse_times, parse_timezone};
+use crate::device::{CropRect, CropSubject};
 
 pub mod subjects;
 pub mod themes;
@@ -23,21 +24,34 @@ pub(crate) const CROP_REGIONS: &str = concat!(
      FROM detections r WHERE NOT r.background"
 );
 
-pub(crate) fn crop_subject(row: &Row<'_>) -> rusqlite::Result<crate::device::CropSubject> {
-    Ok(crate::device::CropSubject {
-        rect: crate::device::CropRect {
-            x: row.get("x")?,
-            y: row.get("y")?,
-            w: row.get("w")?,
-            h: row.get("h")?,
-        },
+pub(crate) fn crop_subject(row: &Row<'_>) -> rusqlite::Result<CropSubject> {
+    Ok(CropSubject {
+        rect: read_rect(row)?,
         face: row.get("face")?,
         named: row.get_ref("name")? != rusqlite::types::ValueRef::Null,
         cat_head: read_head(row)?,
     })
 }
 
-fn read_head(row: &Row<'_>) -> rusqlite::Result<Option<crate::device::CropRect>> {
+// Show and validate the same crop everywhere a user reviews an appearance.
+// Frame selection and rendering need the full detection and head separately.
+pub(crate) fn display_rect(row: &Row<'_>) -> rusqlite::Result<CropRect> {
+    match read_head(row)? {
+        Some(head) if head.is_valid() => Ok(head),
+        _ => read_rect(row),
+    }
+}
+
+fn read_rect(row: &Row<'_>) -> rusqlite::Result<CropRect> {
+    Ok(CropRect {
+        x: row.get("x")?,
+        y: row.get("y")?,
+        w: row.get("w")?,
+        h: row.get("h")?,
+    })
+}
+
+fn read_head(row: &Row<'_>) -> rusqlite::Result<Option<CropRect>> {
     let head: Option<String> = row.get("cat_head")?;
     Ok(head.and_then(|json| serde_json::from_str(&json).ok()))
 }
@@ -649,12 +663,11 @@ fn read_regions(c: &Connection, photo_id: &str) -> rusqlite::Result<Vec<Value>> 
     ))?;
     statement
         .query_map([photo_id], |row| {
+            let CropRect { x, y, w, h } = display_rect(row)?;
             Ok(json!({
                 "id": row.get::<_, String>(0)?,
                 "kind": row.get::<_, String>(1)?,
-                "x": row.get::<_, f64>(2)?, "y": row.get::<_, f64>(3)?,
-                "w": row.get::<_, f64>(4)?, "h": row.get::<_, f64>(5)?,
-                "head": read_head(row)?,
+                "x": x, "y": y, "w": w, "h": h,
                 "label": row.get::<_, Option<String>>(6)?,
                 "suggested_name": row.get::<_, Option<String>>(7)?,
                 "manual": row.get::<_, bool>(8)?,
@@ -1533,6 +1546,46 @@ mod tests {
     }
 
     #[test]
+    fn naming_a_cat_checks_the_box_shown_for_review() -> TestResult {
+        let c = db()?;
+        insert_photo(&c, "photo", true)?;
+        c.execute(
+            "INSERT INTO regions(id,photo_id,kind,x,y,w,h,model) VALUES('cat','photo','cat',.1,.2,.8,.6,'pet')",
+            [],
+        )?;
+        let assign = |groups: &Value| {
+            subjects::edit(
+                &c,
+                &json!({"op":"assign", "groups":groups, "name":"Mittens"}),
+            )
+        };
+        let before = subjects::unnamed(&c)?;
+        c.execute("UPDATE regions SET cat_head='[0.6,0.3,0.2,0.25]'", [])?;
+        assert!(assign(&before).is_err(), "the body crop is stale");
+
+        let photo = photo(&c, "photo")?;
+        let region = &photo["regions"][0];
+        assert!(region.get("head").is_none());
+        let gallery = subjects::list(&c)?;
+        let detail = subjects::detail(&c, "cat")?;
+        let choices = subjects::unnamed(&c)?;
+        for shown in [
+            region,
+            &gallery[0]["cover"],
+            &detail["members"][0],
+            &choices[0]["members"][0],
+        ] {
+            assert_eq!(shown["id"], "cat");
+            assert_eq!(
+                ["x", "y", "w", "h"].map(|k| shown[k].as_f64()),
+                [0.6, 0.3, 0.2, 0.25].map(Some)
+            );
+        }
+        assign(&choices)?;
+        Ok(())
+    }
+
+    #[test]
     fn subject_selection_keeps_the_gallery_order_and_all_appearances() -> TestResult {
         let c = db()?;
         for id in ["a", "b", "c"] {
@@ -1621,6 +1674,7 @@ mod tests {
              SELECT id,id,CASE WHEN id IN ('c','d') THEN 'cat' ELSE 'person' END,
                     0,0,.2,.3,x'01',CASE WHEN id IN ('a','a2') THEN 'auto:a' END FROM photos;
              UPDATE photos SET captured_at='2026-07-14T19:31:00' WHERE id='a2';
+             UPDATE regions SET w=.6,h=.7,cat_head='[0,0,0.2,0.3]' WHERE id='c';
              INSERT INTO subject_matches VALUES ('a',9,2),('a2',9,2),('b',9,1),('c',2,1),('d',2,1);",
         )?;
         let people = subjects::detail(&c, "a")?;

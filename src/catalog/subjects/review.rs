@@ -26,7 +26,7 @@ pub fn unnamed(c: &Connection) -> Result<Value, String> {
     // group's likely matches. Keep the gallery order and put the cover first.
     let sql = format!(
         "{MEMBERS}
-        SELECT id,photo_id,x,y,w,h,recognizable,excluded,subject,kind,captured_at,body_only
+        SELECT id,photo_id,x,y,w,h,recognizable,excluded,subject,kind,captured_at,body_only,cat_head
         FROM members WHERE label IS NULL AND suggestion IS NULL
         WINDOW g AS (PARTITION BY subject)
         ORDER BY count(*) OVER g DESC, max(recognizable+w*h) OVER g DESC, subject,
@@ -55,10 +55,10 @@ pub fn recommendations(c: &Connection) -> Result<Value, String> {
             HAVING count(*)=2 AND min(kind)=max(kind)
         ), reviewed AS MATERIALIZED (
             SELECT m.id,m.photo_id,m.x,m.y,m.w,m.h,m.recognizable,m.excluded,m.captured_at,
-                   m.subject,m.kind,m.body_only,g.review_pair,g.photos,g.quality
+                   m.subject,m.kind,m.body_only,m.cat_head,g.review_pair,g.photos,g.quality
             FROM members m JOIN grouped g USING(subject) JOIN paired USING(review_pair)
         )
-        SELECT id,photo_id,x,y,w,h,recognizable,excluded,review_pair,subject,kind,captured_at,body_only
+        SELECT id,photo_id,x,y,w,h,recognizable,excluded,review_pair,subject,kind,captured_at,body_only,cat_head
         FROM reviewed WHERE review_pair NOT IN ({CONFLICTS})
         ORDER BY review_pair,photos DESC,quality DESC,subject,captured_at DESC,photo_id,id"
     );

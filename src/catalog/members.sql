@@ -18,7 +18,8 @@ WITH vectors AS NOT MATERIALIZED (
            r.model='manual' AND l.region_id IS NOT NULL AND r.manual_model IS NULL AS recognition_pending,
            r.model='manual' AND r.manual_conflict<>0 AS manual_conflict,
            r.model GLOB 'yolox22-person:*' AS body_only,
-           r.kind='person' AND r.model GLOB 'yunet*' AS face, r.cat_head,
+           r.kind='person' AND r.model GLOB 'yunet*' AS face,
+           CASE WHEN r.kind='cat' AND r.model<>'manual' THEN r.cat_head END AS cat_head,
            p.available, p.excluded, coalesce(p.date_override,p.captured_at) AS captured_at,
            l.name AS label,
            -- A confirmation may have changed since the last worker pass.

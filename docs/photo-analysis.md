@@ -24,7 +24,9 @@ A cat’s face can look like a person to the face detector. If a detected face f
 
 The upgrade also checks existing detections. It skips drawings, named faces, rejected names and manually grouped faces. **Keep separate** tells Stillroom not to group two appearances, not whether either is a person. If that’s the only review, the face must look like a cat at both resolutions and a second detector must find a cat’s head in the same spot before Stillroom removes it. Separations between remaining appearances still apply.
 
-For people, Stillroom lines up the eyes, nose and mouth before comparing faces. If it can’t get a usable alignment, it retries the face crop at different sizes and every 45° around the full circle. For cats, it compares the visible body, not just the face. A close-up can make a good portrait without being useful for matching.
+For people, Stillroom lines up the eyes, nose and mouth before comparing faces. If it can’t get a usable alignment, it retries the face crop at different sizes and every 45° around the full circle.
+
+When Stillroom finds a cat’s head, the numbered box and portrait focus on it. Otherwise, they show the visible body. Stillroom uses the body for matching either way. Boxes you draw stay as drawn.
 
 You can label a numbered box even when Stillroom can’t use it for matching. If it missed someone, choose **Draw a region** and box one face or one cat. Include the cat’s visible body if possible.
 
