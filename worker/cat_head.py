@@ -46,12 +46,13 @@ class CatHeadFinder:
         *,
         previous: Box | None = None,
         fallback: Box | None = None,
+        thumbnail: Path | None = None,
     ) -> Box | None:
         """Return an unpadded face window in upright source coordinates, or abstain."""
         x, y, w, h = body
         if not (0 <= x < x + w <= 1.000000001 and 0 <= y < y + h <= 1.000000001):
             return None
-        if previous is not None and not _small(previous, body):
+        if previous is not None and not small_head(previous, body):
             return previous
 
         rgb = np.asarray(image)
@@ -61,16 +62,23 @@ class CatHeadFinder:
             if primary.ambiguous:
                 return None  # Losing sight of a second head at a smaller scale proves nothing.
             head = primary.head
-            if head is not None and not _small(head, body):
+            if head is not None and not small_head(head, body):
                 return head
 
-        # Dark fur can hide the face or leave only a muzzle-sized detection. Only expand
-        # an existing hint if the larger face accounts for the entire original window.
+        # Dark fur can hide the face or leave only a muzzle-sized detection.
         secondary = self._scan(rgb, body, recover=True)
+        if secondary.ambiguous:
+            return head
         larger = secondary.head
-        if larger is None or _small(larger, body):
-            return head if head is not None or secondary.ambiguous else fallback
+        if thumbnail is not None and (larger is None or small_head(larger, body)):
+            # The importer resamples before JPEG encoding. Run both passes independently
+            # on those pixels, never pooling votes across the two images.
+            with Image.open(thumbnail) as thumb:
+                larger = self.locate(thumb, body)
+        if larger is None or small_head(larger, body):
+            return head if head is not None else fallback
         if head is not None:
+            # Only expand a hint if the larger face contains the entire original window.
             x, y, w, h = head
             a, b, u, v = larger
             if not (a <= x and b <= y and x + w <= a + u and y + h <= b + v):
@@ -155,7 +163,7 @@ def _rotated(gray: MatLike, angle: int) -> tuple[MatLike, MatLike | None]:
     return view, cv2.invertAffineTransform(transform)
 
 
-def _small(head: Box, body: Box) -> bool:
+def small_head(head: Box, body: Box) -> bool:
     # A cascade window is square in pixels. Compare against the shorter body axis.
     return max(head[2] / body[2], head[3] / body[3]) < 0.30
 

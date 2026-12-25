@@ -1,4 +1,6 @@
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 import cv2
@@ -67,6 +69,25 @@ class CatHeadFinderTest(unittest.TestCase):
             partial: Box = (0.73, 0.33, 0.09, 0.18)
             self.assertEqual(finder.locate(dark, BODY, previous=partial), partial)
 
+    def test_thumbnail_can_recover_a_miss_or_expand_only_a_matching_muzzle(self) -> None:
+        source = marker_photo()
+        thumb = Path(self.enterContext(TemporaryDirectory())) / "thumb.jpg"
+        dark = marker_photo((568, 148)).point(lambda value: value // 4)
+        dark.thumbnail((512, 512), Image.Resampling.LANCZOS)
+        dark.save(thumb, quality=84)
+        cascade = Mock(detectMultiScale=marker_windows)
+        finder = CatHeadFinder()
+        with patch.object(CatHeadFinder, "_cascades", (cascade, cascade)):
+            head = finder.locate(source, BODY, thumbnail=thumb)
+            assert head is not None
+            self.assertAlmostEqual(head[0] + head[2] / 2, 568 / 800, delta=0.005)
+            muzzle: Box = (0.67, 0.33, 0.09, 0.18)
+            other: Box = (0.25, 0.33, 0.09, 0.18)
+            self.assertEqual(finder.locate(source, BODY, previous=muzzle, thumbnail=thumb), head)
+            self.assertEqual(finder.locate(source, BODY, previous=other, thumbnail=thumb), other)
+            thumb.unlink()
+            self.assertEqual(finder.locate(source, BODY, previous=head, thumbnail=thumb), head)
+
     def test_contrast_alone_cannot_promote_a_small_feature_to_a_head(self) -> None:
         def small(gray: MatLike, **_options: object) -> list[tuple[int, int, int, int]]:
             return marker_windows(gray, 28)
@@ -89,7 +110,7 @@ class CatHeadFinderTest(unittest.TestCase):
         ambiguous = Mock(detectMultiScale=loses_one_head)
         with patch.object(CatHeadFinder, "_cascades", (ambiguous, ambiguous)):
             photo = marker_photo((244, 148), (568, 148))
-            self.assertIsNone(CatHeadFinder().locate(photo, BODY))
+            self.assertIsNone(CatHeadFinder().locate(photo, BODY, thumbnail=Path("unused")))
             self.assertIsNone(CatHeadFinder().locate(photo, BODY, fallback=(0.2, 0.2, 0.2, 0.4)))
 
     def test_abstains_when_cascades_agree_in_only_one_view(self) -> None:

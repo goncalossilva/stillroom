@@ -18,7 +18,7 @@ from typing import NamedTuple
 import numpy as np
 from PIL import Image
 
-from .cat_head import CatHeadFinder
+from .cat_head import CatHeadFinder, small_head
 from .dates import filename_date
 from .inference import (
     BODY_MODEL,
@@ -384,11 +384,13 @@ def extend_regions(db: sqlite3.Connection, analysis: Analyzer) -> None:
                     if rescan:
                         db.execute("DELETE FROM worker_face_rescan WHERE photo_id=?", (pid,))
                 if head is not None:
-                    db.execute(
+                    changed = db.execute(
                         """UPDATE regions SET cat_head=? WHERE id=?
                            AND (cat_head IS NULL OR cat_head='null')""",
                         (json.dumps(head), cats[0].id),
-                    )
+                    ).rowcount
+                    if changed:
+                        queue_small_head(db, pid, cats[0].region.box, head)
                 if check_faces:
                     db.execute("DELETE FROM worker_cat_faces WHERE photo_id=?", (pid,))
 
@@ -619,10 +621,16 @@ def save_detections(
     return written
 
 
+def queue_small_head(db: sqlite3.Connection, pid: str, body: Box, head: Box) -> None:
+    # A rejected human face can supply a hint before the lone-cat pass sees the thumbnail.
+    if small_head(head, body):
+        db.execute("INSERT OR IGNORE INTO worker_cat_head_recovery VALUES(?)", (pid,))
+
+
 def find_cat_heads(db: sqlite3.Connection) -> None:
     # Only a lone foreground cat can shift the cover. Recheck after inference so a
     # concurrent annotation or deletion wins without locking the catalog during a scan.
-    pending = """SELECT r.id,p.id,p.source,r.x,r.y,r.w,r.h,r.cat_head
+    pending = """SELECT r.id,p.id,p.source,p.thumb,r.x,r.y,r.w,r.h,r.cat_head
                  FROM regions r JOIN photos p ON p.id=r.photo_id
                  LEFT JOIN worker_cat_head_recovery q ON q.photo_id=p.id
                  WHERE p.available AND NOT p.excluded AND r.kind='cat' AND r.model=?
@@ -636,11 +644,13 @@ def find_cat_heads(db: sqlite3.Connection) -> None:
     ).fetchall():
         last = batch[-1][0]
         for row in batch:
-            rid, pid, source, x, y, w, h, saved = row
+            rid, pid, source, thumb, x, y, w, h, saved = row
             previous = None if saved in (None, "null") else tuple(json.loads(saved))
             try:
                 with Image.open(source) as image:
-                    head = finder.locate(image, (x, y, w, h), previous=previous)
+                    head = finder.locate(
+                        image, (x, y, w, h), previous=previous, thumbnail=Path(thumb)
+                    )
             except FileNotFoundError:
                 continue
             with write_snapshot(db):
@@ -697,6 +707,8 @@ def save_region(db: sqlite3.Connection, photo: str, r: Region) -> str:
            ON CONFLICT(id) DO UPDATE SET embedding=excluded.embedding""",
         (rid, photo, r.kind, *r.box, blob, r.model, json.dumps(r.cat_head) if r.cat_head else None),
     )
+    if r.cat_head is not None:
+        queue_small_head(db, photo, r.box, r.cat_head)
     return rid
 
 

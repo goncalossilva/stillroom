@@ -846,6 +846,22 @@ class ConcurrentEditsTest(unittest.TestCase):
             [("a", "null"), ("b", "[0.4, 0.2, 0.3, 0.6]"), ("c", "[0.4, 0.2, 0.3, 0.6]")],
         )
 
+    def test_new_cat_with_a_muzzle_hint_still_gets_one_thumbnail_retry(self) -> None:
+        worker_tables(self.db)
+        muzzle: Box = (0.5, 0.4, 0.1, 0.2)
+        cat = Region("cat", (0.1, 0.1, 0.8, 0.7), CAT_MODEL, cat_head=muzzle)
+        thumb = self.data / "thumb.jpg"
+        with self.db:
+            self.db.execute("UPDATE photos SET thumb=? WHERE id='a'", (str(thumb),))
+            replace_regions(self.db, "a", [cat])
+        with patch("worker.index.CatHeadFinder.locate", return_value=muzzle) as scan:
+            find_cat_heads(self.db)
+            worker_tables(self.db)
+            find_cat_heads(self.db)
+        scan.assert_called_once()
+        self.assertEqual(scan.call_args.kwargs["thumbnail"], thumb)
+        self.assertEqual(scan.call_args.kwargs["previous"], muzzle)
+
     def test_cat_framing_keeps_reviews_and_does_not_repeat_misses_or_race_an_edit(self) -> None:
         worker_tables(self.db)
         blob = self.vector.tobytes()
