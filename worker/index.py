@@ -120,13 +120,16 @@ def worker_tables(db: sqlite3.Connection) -> None:
                SELECT 1 FROM regions f WHERE f.photo_id=r.photo_id AND f.model GLOB 'yunet*')""",
         (CAT_MODEL,),
     )
+    # Include completed and unfinished contrast checks. SQL NULL already enters
+    # the normal framing pass; JSON null is a saved miss that needs a fresh retry.
     snapshot_photos(
         db,
-        "worker_cat_head_recovery",
+        "worker_cat_thumbnail_retry",
         """SELECT DISTINCT photo_id FROM regions
            WHERE kind='cat' AND model=? AND cat_head IS NOT NULL""",
         (CAT_MODEL,),
     )
+    db.execute("DROP TABLE IF EXISTS worker_cat_head_recovery")
 
 
 def snapshot_photos(
@@ -624,7 +627,7 @@ def save_detections(
 def queue_small_head(db: sqlite3.Connection, pid: str, body: Box, head: Box) -> None:
     # A rejected human face can supply a hint before the lone-cat pass sees the thumbnail.
     if small_head(head, body):
-        db.execute("INSERT OR IGNORE INTO worker_cat_head_recovery VALUES(?)", (pid,))
+        db.execute("INSERT OR IGNORE INTO worker_cat_thumbnail_retry VALUES(?)", (pid,))
 
 
 def find_cat_heads(db: sqlite3.Connection) -> None:
@@ -632,7 +635,7 @@ def find_cat_heads(db: sqlite3.Connection) -> None:
     # concurrent annotation or deletion wins without locking the catalog during a scan.
     pending = """SELECT r.id,p.id,p.source,p.thumb,r.x,r.y,r.w,r.h,r.cat_head
                  FROM regions r JOIN photos p ON p.id=r.photo_id
-                 LEFT JOIN worker_cat_head_recovery q ON q.photo_id=p.id
+                 LEFT JOIN worker_cat_thumbnail_retry q ON q.photo_id=p.id
                  WHERE p.available AND NOT p.excluded AND r.kind='cat' AND r.model=?
                    AND (r.cat_head IS NULL OR q.photo_id IS NOT NULL) AND NOT EXISTS (
                        SELECT 1 FROM classified_regions other WHERE other.photo_id=r.photo_id
@@ -659,7 +662,7 @@ def find_cat_heads(db: sqlite3.Connection) -> None:
                 # JSON null marks an attempted miss; SQL NULL still needs analysis.
                 if saved is None or head != previous:
                     db.execute("UPDATE regions SET cat_head=? WHERE id=?", (json.dumps(head), rid))
-                db.execute("DELETE FROM worker_cat_head_recovery WHERE photo_id=?", (pid,))
+                db.execute("DELETE FROM worker_cat_thumbnail_retry WHERE photo_id=?", (pid,))
 
 
 def replace_regions(db: sqlite3.Connection, photo: str, regions: list[Region]) -> None:

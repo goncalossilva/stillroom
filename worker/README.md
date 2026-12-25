@@ -34,7 +34,7 @@ Each photo and its progress commit together. Excluded photos wait until included
 
 YOLOX and RF-DETR cat boxes share a recognition key, so it can’t tell which detector found a cat. On upgrade, the worker reruns RF-DETR once on photos with automatic cats, including named ones, and finishes any pending searches on photos without cats. It uses the same duplicate filtering as new uploads. A box reproduced to within one source pixel on every edge keeps its ID, vector, framing hint and reviews. **Names and reviews on replaced or missing boxes are discarded, not transferred.** New detections go through normal matching, face checks and framing. Drawn cats stay in place. The refresh resumes after interruptions and waits until excluded photos are included again.
 
-The worker also revisits saved cat framing hints and misses once on upgrade. It keeps existing hints unless it can expand a small one to a full face. This check resumes after interruptions and waits for excluded photos to be included again.
+On upgrade, the worker retries saved cat framing misses and small hints once, even if the earlier contrast check already ran. It keeps existing hints unless it can expand a small one to a full face. The pass resumes after interruptions and waits until the cat is the only foreground subject in an included photo. Only future crops can change.
 
 ## Development checks
 
