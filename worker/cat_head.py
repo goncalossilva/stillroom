@@ -15,6 +15,8 @@ from cv2.data import haarcascades
 from cv2.typing import MatLike
 from PIL import Image
 
+from .rotation import FACE_ANGLES, rotated_crop
+
 if TYPE_CHECKING:
     from .inference import Box
 
@@ -56,36 +58,51 @@ class CatHeadFinder:
             return previous
 
         rgb = np.asarray(image)
+        upright = self._upright(rgb, body, previous)
+        head = upright.head
+        if upright.ambiguous or (head is not None and not small_head(head, body)):
+            return head
+        if fallback is not None:
+            return head or fallback  # A verified face already supplies a location.
+
+        sources = [rgb]
+        if thumbnail is not None:
+            # The importer resamples before JPEG encoding. Give those pixels both
+            # upright passes before trying more orientations on either image.
+            with Image.open(thumbnail) as thumb:
+                sources.append(np.asarray(thumb))
+            retry = self._upright(sources[-1], body)
+            if retry.ambiguous:
+                return head
+            if retry.head is not None and not small_head(retry.head, body):
+                return _expand(head, retry.head).head
+
+        # Use the smaller, stricter contrast pass for full-circle recovery.
+        for source in sources:
+            turned = self._scan(source, body, recover=True, turns=FACE_ANGLES[1:])
+            if turned.ambiguous:
+                return head
+            if turned.head is not None and not small_head(turned.head, body):
+                return _expand(head, turned.head).head
+        return head
+
+    def _upright(self, rgb: MatLike, body: Box, previous: Box | None = None) -> _Scan:
         head = previous
         if head is None:
             primary = self._scan(rgb, body, recover=False)
-            if primary.ambiguous:
-                return None  # Losing sight of a second head at a smaller scale proves nothing.
             head = primary.head
-            if head is not None and not small_head(head, body):
-                return head
+            if primary.ambiguous or (head is not None and not small_head(head, body)):
+                return primary
 
         # Dark fur can hide the face or leave only a muzzle-sized detection.
         secondary = self._scan(rgb, body, recover=True)
-        if secondary.ambiguous:
-            return head
-        larger = secondary.head
-        if thumbnail is not None and (larger is None or small_head(larger, body)):
-            # The importer resamples before JPEG encoding. Run both passes independently
-            # on those pixels, never pooling votes across the two images.
-            with Image.open(thumbnail) as thumb:
-                larger = self.locate(thumb, body)
-        if larger is None or small_head(larger, body):
-            return head if head is not None else fallback
-        if head is not None:
-            # Only expand a hint if the larger face contains the entire original window.
-            x, y, w, h = head
-            a, b, u, v = larger
-            if not (a <= x and b <= y and x + w <= a + u and y + h <= b + v):
-                return head
-        return larger
+        if secondary.head is None or small_head(secondary.head, body):
+            return _Scan(head, secondary.ambiguous)
+        return _expand(head, secondary.head)
 
-    def _scan(self, source: MatLike, body: Box, *, recover: bool) -> _Scan:
+    def _scan(
+        self, source: MatLike, body: Box, *, recover: bool, turns: tuple[int, ...] = (0,)
+    ) -> _Scan:
         x, y, w, h = body
         source_height, source_width = source.shape[:2]
         max_width, max_height = (288, 540) if recover else (512, 960)
@@ -105,15 +122,24 @@ class CatHeadFinder:
         gray = cv2.cvtColor(rgb[top:bottom, left:right], cv2.COLOR_RGB2GRAY)
         if recover:
             gray = cv2.equalizeHist(gray)
-        angles = range(-10, 11, 2) if recover else (0, -5, 5, -10, 10, -15, 15)
-        windows = [
-            hit
-            for hit in self._windows(gray, min_side, angles)
-            if x * width <= hit.x + left <= (x + w) * width
-            and y * height <= hit.y + top <= (y + h) * height
-            and hit.side <= 1.22 * body_side
-        ]
-        hits = _agreeing_hits(windows, recover=recover)
+        offsets = range(-10, 11, 2) if recover else (0, -5, 5, -10, 10, -15, 15)
+        windows: list[_Hit] = []
+        hits: list[_Hit] = []
+        for turn in turns:
+            # Each orientation must qualify on its own. Keep every view for the
+            # rival check, even when a stronger consensus wins in a later turn.
+            angles = (turn + offset for offset in offsets)
+            group = [
+                hit
+                for hit in self._windows(gray, min_side, angles)
+                if x * width <= hit.x + left <= (x + w) * width
+                and y * height <= hit.y + top <= (y + h) * height
+                and hit.side <= 1.22 * body_side
+            ]
+            windows.extend(group)
+            agreed = _agreeing_hits(group, recover=recover)
+            if agreed and len(agreed) > len(hits):
+                hits = agreed
         if not hits:
             return _Scan()
         rivals = [hit for hit in windows if not any(_same(hit, ref) for ref in hits)]
@@ -155,12 +181,17 @@ def _rotated(gray: MatLike, angle: int) -> tuple[MatLike, MatLike | None]:
     if angle == 0:
         return gray, None
     h, w = gray.shape
-    transform = np.asarray(cv2.getRotationMatrix2D((w / 2, h / 2), angle, 1.0), dtype=np.float64)
-    cos, sin = abs(transform[0, 0]), abs(transform[0, 1])
-    rw, rh = ceil(w * cos + h * sin), ceil(w * sin + h * cos)
-    transform[:, 2] += ((rw - w) / 2, (rh - h) / 2)
-    view = cv2.warpAffine(gray, transform, (rw, rh), borderValue=127)
-    return view, cv2.invertAffineTransform(transform)
+    return rotated_crop(gray, angle, (w / 2, h / 2))
+
+
+def _expand(head: Box | None, larger: Box) -> _Scan:
+    # A conflicting face is not a miss to retry at another angle.
+    if head is not None:
+        x, y, w, h = head
+        a, b, u, v = larger
+        if not (a <= x and b <= y and x + w <= a + u and y + h <= b + v):
+            return _Scan(head, ambiguous=True)
+    return _Scan(larger)
 
 
 def small_head(head: Box, body: Box) -> bool:

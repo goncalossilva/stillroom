@@ -1,4 +1,5 @@
 import unittest
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
@@ -48,6 +49,44 @@ class CatHeadFinderTest(unittest.TestCase):
         self.assertAlmostEqual(y + h / 2, 148 / 400, delta=0.005)
         self.assertAlmostEqual(w, 64 / 512)
         self.assertAlmostEqual(h, 64 / 256)
+
+    def test_tilted_head_maps_back_to_the_far_end_of_the_body(self) -> None:
+        photo = marker_photo()
+        ImageDraw.Draw(photo).line((526, 106, 610, 190), fill="#404040", width=9)
+
+        def level_eyes(gray: MatLike, **_options: object) -> list[tuple[int, int, int, int]]:
+            # Only the contrast pass near 45° can see a bright, horizontal marker.
+            y, x = np.nonzero(gray > 200)
+            if not len(x) or np.ptp(x) < 3 * np.ptp(y):
+                return []
+            return marker_windows(gray)
+
+        cascade = Mock(detectMultiScale=level_eyes)
+        finder = CatHeadFinder()
+        with patch.object(CatHeadFinder, "_cascades", (cascade, cascade)):
+            self.assertIsNone(finder.detect(photo, BODY))
+            head = finder.locate(photo, BODY)
+            assert head is not None
+            self.assertAlmostEqual(head[0] + head[2] / 2, 568 / 800, delta=0.005)
+            self.assertAlmostEqual(head[1] + head[3] / 2, 148 / 400, delta=0.005)
+
+    def test_turns_cannot_pool_weak_votes_or_hide_a_later_rival(self) -> None:
+        votes = {43, 45, 47, 88, 90, 92}
+
+        def windows(_gray: MatLike, _side: int, angles: Iterable[int]) -> Iterator[_Hit]:
+            for angle in angles:
+                if angle in votes:
+                    for extended in (False, True):
+                        yield _Hit(160 if angle > 0 else 60, 60, 48, angle, extended)
+
+        finder = CatHeadFinder()
+        photo = marker_photo()
+        with patch.object(finder, "_windows", windows):
+            self.assertIsNone(finder.locate(photo, BODY))
+            votes.update({41, 49})
+            self.assertIsNotNone(finder.locate(photo, BODY))
+            votes.add(-135)
+            self.assertIsNone(finder.locate(photo, BODY))
 
     def test_contrast_pass_recovers_a_dark_face_and_expands_only_a_nested_muzzle(self) -> None:
         photo = marker_photo((568, 148))

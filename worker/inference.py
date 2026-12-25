@@ -18,6 +18,7 @@ from PIL import Image
 
 from . import models
 from .cat_head import CatHeadFinder
+from .rotation import FACE_ANGLES, QUARTER_TURNS, rotated_crop
 
 Vector = NDArray[np.float32]
 Box = tuple[float, float, float, float]
@@ -252,17 +253,6 @@ def _float_tensor(value: object) -> Vector:
     if not isinstance(value, np.ndarray) or value.dtype != np.float32:
         raise ValueError("expected a float32 ONNX output tensor")
     return np.asarray(value, dtype=np.float32)
-
-
-def _tilted_crop(
-    bgr: MatLike, center: tuple[float, float], extent: int, angle: int
-) -> tuple[MatLike, MatLike]:
-    # Center on the detected face, not the padded crop: it can be cut off at a photo edge.
-    side = min(1024, extent)
-    transform = np.asarray(cv2.getRotationMatrix2D(center, angle, side / extent), dtype=np.float64)
-    transform[:, 2] += (side / 2 - center[0], side / 2 - center[1])
-    crop = cv2.warpAffine(bgr, transform, (side, side), borderValue=(127, 127, 127))
-    return crop, cv2.invertAffineTransform(transform)
 
 
 def _recovery_box(
@@ -506,15 +496,17 @@ class Analyzer:
         observed: Box | None = None
         upright: _FaceHit | None = None
         alignments: list[tuple[MatLike, list[_FaceHit], bool]] = []
-        angles: tuple[int, ...] = (0, 90, -90, 180)
-        if not is_body:
-            angles += (45, -45, 135, -135)
+        angles = QUARTER_TURNS if is_body else FACE_ANGLES
         for angle in angles:
             inverse = None
             if angle % 90:
+                # Center on the face even when the photo edge cuts off the padding.
                 center = (x + w / 2) * width - left, (y + h / 2) * height - top
                 extent = round((1 + 2 * pad) * max(w * width, h * height))
-                crop, inverse = _tilted_crop(bgr, center, extent, angle)
+                side = min(1024, extent)
+                crop, inverse = rotated_crop(
+                    bgr, angle, center, size=(side, side), scale=side / extent
+                )
             else:
                 crop = np.ascontiguousarray(np.rot90(bgr, angle // 90)) if angle else bgr
             rh, rw = crop.shape[:2]

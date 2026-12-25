@@ -26,7 +26,7 @@ The upgrade also checks existing detections. It skips drawings, named faces, rej
 
 For people, Stillroom lines up the eyes, nose and mouth before comparing faces. If it can’t get a usable alignment, it retries the face crop at different sizes and every 45° around the full circle.
 
-When Stillroom finds a cat’s head, the numbered box and portrait focus on it. Otherwise, they show the visible body. Stillroom uses the body for matching either way. Boxes you draw stay as drawn.
+When Stillroom finds a cat’s head, the numbered box and portrait focus on it. If the cat is the only foreground subject, Stillroom also tries 45° turns before falling back to the visible body. It uses the body for matching either way. Boxes you draw stay as drawn.
 
 You can label a numbered box even when Stillroom can’t use it for matching. If it missed someone, choose **Draw a region** and box one face or one cat. Include the cat’s visible body if possible.
 
