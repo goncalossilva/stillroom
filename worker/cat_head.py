@@ -7,7 +7,6 @@ from itertools import combinations
 from math import ceil, floor, hypot
 from pathlib import Path
 from statistics import median
-from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
@@ -15,10 +14,8 @@ from cv2.data import haarcascades
 from cv2.typing import MatLike
 from PIL import Image
 
+from .boxes import Box, contains
 from .rotation import FACE_ANGLES, rotated_crop
-
-if TYPE_CHECKING:
-    from .inference import Box
 
 
 @dataclass(frozen=True)
@@ -186,11 +183,8 @@ def _rotated(gray: MatLike, angle: int) -> tuple[MatLike, MatLike | None]:
 
 def _expand(head: Box | None, larger: Box) -> _Scan:
     # A conflicting face is not a miss to retry at another angle.
-    if head is not None:
-        x, y, w, h = head
-        a, b, u, v = larger
-        if not (a <= x and b <= y and x + w <= a + u and y + h <= b + v):
-            return _Scan(head, ambiguous=True)
+    if head is not None and not contains(larger, head):
+        return _Scan(head, ambiguous=True)
     return _Scan(larger)
 
 

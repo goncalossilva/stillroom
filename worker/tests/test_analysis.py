@@ -13,6 +13,7 @@ import numpy as np
 from PIL import Image, ImageOps
 
 from worker import models
+from worker.boxes import Box
 from worker.dates import PhotoDate, filename_date
 from worker.index import (
     analyze_photos,
@@ -35,7 +36,6 @@ from worker.inference import (
     PERSON_MODEL,
     VECTOR_DTYPE,
     Analyzer,
-    Box,
     Region,
     Vector,
     theme_score,

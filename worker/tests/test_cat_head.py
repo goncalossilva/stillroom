@@ -9,8 +9,8 @@ import numpy as np
 from cv2.typing import MatLike
 from PIL import Image, ImageDraw
 
+from worker.boxes import Box
 from worker.cat_head import CatHeadFinder, _agreeing_hits, _Hit
-from worker.inference import Box
 from worker.tests.support import FIXTURES
 
 BODY: Box = (0.12, 0.12, 0.79, 0.76)

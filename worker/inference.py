@@ -17,11 +17,11 @@ from numpy.typing import NDArray
 from PIL import Image
 
 from . import models
+from .boxes import Box, box_iou, contains, inside, intersection_size, position_in_body
 from .cat_head import CatHeadFinder
 from .rotation import FACE_ANGLES, QUARTER_TURNS, rotated_crop
 
 Vector = NDArray[np.float32]
-Box = tuple[float, float, float, float]
 
 # The catalog stores little-endian float32 embeddings on every platform.
 VECTOR_DTYPE = np.dtypes.Float32DType().newbyteorder("<")
@@ -85,47 +85,22 @@ def _imagenet_input(rgb: MatLike) -> Vector:
     return np.ascontiguousarray(pixels.transpose(2, 0, 1)[None], dtype=np.float32)
 
 
-def _intersection_size(a: Box, b: Box) -> tuple[float, float]:
-    ax, ay, aw, ah = a
-    bx, by, bw, bh = b
-    w = max(0.0, min(ax + aw, bx + bw) - max(ax, bx))
-    h = max(0.0, min(ay + ah, by + bh) - max(ay, by))
-    return w, h
-
-
-def _contains(outer: Box, inner: Box) -> bool:
-    x, y, w, h = outer
-    a, b, u, v = inner
-    return x <= a and y <= b and a + u <= x + w and b + v <= y + h
-
-
-def _inside(box: Box, region: Box) -> bool:
-    x, y = _position_in_body(box, region)
-    return 0 <= x <= 1 and 0 <= y <= 1
-
-
 def _head_area(box: Box, body: Box) -> bool:
-    x, y = _position_in_body(box, body)
+    x, y = position_in_body(box, body)
     return 0 <= x <= 1 and -0.1 <= y <= 0.45
 
 
 def _covered_by(face: Box, region: Box) -> bool:
     # A neighboring face can have its center just inside a corner of the box.
-    w, h = _intersection_size(face, region)
+    w, h = intersection_size(face, region)
     return w * h >= 0.75 * face[2] * face[3]
 
 
 def _already_detected(box: Box, known: Region) -> bool:
-    if known.model == "manual" and _inside(box, known.box):
+    if known.model == "manual" and inside(box, known.box):
         return True  # A drawing can cover much more than the face.
     # Use YuNet's suppression threshold between passes too, keeping the primary.
     return box_iou(box, known.box) > FACE_NMS
-
-
-def box_iou(a: Box, b: Box) -> float:
-    w, h = _intersection_size(a, b)
-    intersection = w * h
-    return intersection / (a[2] * a[3] + b[2] * b[3] - intersection) if intersection else 0.0
 
 
 def _same_face(a: Box, b: Box) -> bool:
@@ -166,7 +141,7 @@ def match_drawings(
     for index, face in enumerate(detections):
         claims = []
         if face.kind == "person" and face.model != BODY_MODEL:
-            claims = [i for i in drawings if _inside(face.box, saved[i].box)]
+            claims = [i for i in drawings if inside(face.box, saved[i].box)]
         if not claims:
             matches.append((index, None))
             continue
@@ -181,7 +156,7 @@ def match_drawings(
                 and other is not drawing
                 and other.kind == "person"
                 and (other.model == "manual" or other.model.startswith("yunet"))
-                and _inside(other.box, drawing.box)
+                and inside(other.box, drawing.box)
                 for other in saved + detections
             )
         ):
@@ -219,7 +194,7 @@ def duplicate_cats(boxes: list[Box]) -> set[int]:
 
 
 def _same_cat(box: Box, body: Box) -> bool:
-    w, h = _intersection_size(box, body)
+    w, h = intersection_size(box, body)
     _, _, bw, bh = body
     covered = w * h / (box[2] * box[3])
     if covered < 0.75:
@@ -238,14 +213,8 @@ def _same_cat(box: Box, body: Box) -> bool:
         # A larger crop should reach the edge within 5% of its own length.
         return covered >= 0.95 and across >= 0.85 and edge <= min(1 / 3, 0.55 * length)
 
-    x, y = _position_in_body(box, body)
+    x, y = position_in_body(box, body)
     return at_end(x, box[2] / bw, h / bh) or at_end(y, box[3] / bh, w / bw)
-
-
-def _position_in_body(part: Box, body: Box) -> tuple[float, float]:
-    x, y, w, h = body
-    px, py, pw, ph = part
-    return (px + pw / 2 - x) / w, (py + ph / 2 - y) / h
 
 
 def _float_tensor(value: object) -> Vector:
@@ -285,7 +254,7 @@ def _recovery_box(
 def _owns_face(person: Region, box: Box, others: list[Region]) -> bool:
     is_body = person.model == BODY_MODEL
     if is_body:
-        px, py = _position_in_body(box, person.box)
+        px, py = position_in_body(box, person.box)
         if not (0.15 <= px <= 0.85 and 0 <= py <= 0.45):
             return False
     for other in others:
@@ -293,7 +262,7 @@ def _owns_face(person: Region, box: Box, others: list[Region]) -> bool:
             return False
         if min(other.box[2:]) <= 0:
             continue
-        if other.model == "manual" and _inside(box, other.box):
+        if other.model == "manual" and inside(box, other.box):
             return False  # The user already marked this face.
         if is_body and other.model == BODY_MODEL and _head_area(box, other.box):
             return False  # The head could belong to either body.
@@ -381,7 +350,7 @@ class Analyzer:
         for i, face in enumerate(people):
             if not face.model.startswith("yunet"):
                 continue
-            bodies = [c.box for c in cats if c.model == CAT_MODEL and _contains(c.box, face.box)]
+            bodies = [c.box for c in cats if c.model == CAT_MODEL and contains(c.box, face.box)]
             if not bodies or (i in separated and len(bodies) != 1):
                 continue
             confirm_in = bodies[0] if i in separated else None
@@ -401,8 +370,8 @@ class Analyzer:
         bodies = [
             Region("person", box, BODY_MODEL)
             for box in self._bodies(np.asarray(image))
-            if any(_inside(face, box) for face in rejected)
-            and not any(_inside(person.box, box) for person in people)
+            if any(inside(face, box) for face in rejected)
+            and not any(inside(person.box, box) for person in people)
         ]
         head = None
         # A rescan can reject the same face at slightly different coordinates. Never
@@ -416,7 +385,7 @@ class Analyzer:
         people = list(faces)
         for box in self._bodies(np.asarray(image)):
             # Prefer the aligned face region for naming; do not ask twice about one person.
-            if not any(_inside(face.box, box) for face in faces):
+            if not any(inside(face.box, box) for face in faces):
                 people.append(Region("person", box, BODY_MODEL))
         return self.recover_faces(image, people)
 
@@ -430,7 +399,7 @@ class Analyzer:
         self, image: Image.Image, region: Region, others: list[Region]
     ) -> tuple[Vector | None, bool]:
         """Return usable evidence and distinguish competing faces from an ordinary miss."""
-        if any(_inside(other.box, region.box) for other in others if other.model != BODY_MODEL):
+        if any(inside(other.box, region.box) for other in others if other.model != BODY_MODEL):
             return None, region.kind == "person"
         if region.kind == "cat":
             return self._cat_vector(image, region.box), False
@@ -518,11 +487,11 @@ class Analyzer:
                     if min(box[2:]) <= 0:
                         continue
                     if is_body:
-                        px, py = _position_in_body(box, person.box)
+                        px, py = position_in_body(box, person.box)
                         if not (0 <= px <= 1 and -0.1 <= py <= 1):
                             continue
                     elif drawn:
-                        if not _inside(box, person.box):
+                        if not inside(box, person.box):
                             continue
                     elif not _same_face(box, person.box):
                         continue

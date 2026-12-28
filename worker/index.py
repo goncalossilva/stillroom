@@ -18,6 +18,7 @@ from typing import NamedTuple
 import numpy as np
 from PIL import Image
 
+from .boxes import Box, box_iou
 from .cat_head import CatHeadFinder, small_head
 from .dates import filename_date
 from .inference import (
@@ -27,10 +28,8 @@ from .inference import (
     PERSON_MODEL,
     VECTOR_DTYPE,
     Analyzer,
-    Box,
     Region,
     Vector,
-    box_iou,
     match_drawings,
     match_faces,
     theme_score,
