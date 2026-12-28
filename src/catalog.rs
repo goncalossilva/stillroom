@@ -470,6 +470,13 @@ fn unlabel(c: &Connection, input: &Value) -> Result<(), String> {
             [id],
         )
         .map_err(db_error)?;
+        // A drawing can also veto a cat head. Retry only misses in this photo.
+        c.execute(
+            "UPDATE regions SET cat_head=NULL WHERE kind='cat' AND model<>'manual'
+             AND cat_head='null' AND photo_id=(SELECT photo_id FROM regions WHERE id=?1)",
+            [id],
+        )
+        .map_err(db_error)?;
         c.execute("DELETE FROM rejections WHERE region_id = ?1", [id])
             .map_err(db_error)?;
         c.execute("DELETE FROM regions WHERE id = ?1", [id])
@@ -1242,7 +1249,13 @@ mod tests {
             assert_eq!(regions[1]["label"], "Pip");
         }
         assert_eq!(regions[1]["manual"], true);
+        c.execute("UPDATE regions SET cat_head='null' WHERE id='detected'", [])?;
         mutate(&c, &json!({"op":"unlabel", "region_id":regions[1]["id"]}))?;
+        assert!(exists(
+            &c,
+            "SELECT EXISTS(SELECT 1 FROM regions WHERE id=?1 AND cat_head IS NULL)",
+            "detected",
+        )?);
         let remaining = read_regions(&c, "cat")?;
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0]["id"], "detected");
