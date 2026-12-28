@@ -88,6 +88,57 @@ class CatHeadFinderTest(unittest.TestCase):
             votes.add(-135)
             self.assertIsNone(finder.locate(photo, BODY))
 
+    def test_between_turns_a_small_head_needs_two_matching_images_and_cat_evidence(self) -> None:
+        photo = marker_photo()
+        thumb = Path(self.enterContext(TemporaryDirectory())) / "thumb.jpg"
+        photo.resize((512, 256)).save(thumb)
+        center = 150
+
+        def windows(_gray: MatLike, _side: int, angles: Iterable[int]) -> Iterator[_Hit]:
+            nonlocal center
+            for angle in angles:
+                if -23 <= angle <= -13:
+                    for extended in (False, True):
+                        yield _Hit(center, 60, 30, angle, extended)
+
+        def confirm(_head: Box) -> bool:
+            nonlocal center
+            center = 60  # A second cat appears in the thumbnail instead.
+            return True
+
+        finder = CatHeadFinder()
+        with patch.object(finder, "_windows", windows):
+            self.assertIsNone(finder.locate(photo, BODY, verify=lambda _: True))
+            self.assertIsNone(finder.locate(photo, BODY, thumbnail=thumb, verify=lambda _: False))
+            head = finder.locate(photo, BODY, thumbnail=thumb, verify=lambda _: True)
+            assert head is not None
+            self.assertAlmostEqual(head[2], 30 / 288)
+            self.assertIsNone(finder.locate(photo, BODY, thumbnail=thumb, verify=confirm))
+
+    def test_a_verified_face_can_contain_its_muzzle_but_not_a_second_face(self) -> None:
+        photo = marker_photo()
+        rival_y = 120
+
+        def windows(_gray: MatLike, _side: int, angles: Iterable[int]) -> Iterator[_Hit]:
+            for angle in angles:
+                for extended in (False, True):
+                    yield _Hit(160, 90, 120, angle, extended)
+                if abs(angle) <= 5:
+                    # One noisy vote protrudes; the median muzzle is fully inside.
+                    yield _Hit(160, rival_y, 50, angle, False)
+                    if angle == 0:
+                        yield _Hit(160, rival_y + 7, 50, angle, True)
+
+        finder = CatHeadFinder()
+        with patch.object(finder, "_windows", windows):
+            self.assertIsNone(finder.detect(photo, BODY))
+            self.assertIsNone(finder.locate(photo, BODY, verify=lambda _: False))
+            head = finder.locate(photo, BODY, verify=lambda _: True)
+            assert head is not None
+            self.assertAlmostEqual(head[2], 120 / 512)
+            rival_y = 130
+            self.assertIsNone(finder.locate(photo, BODY, verify=lambda _: True))
+
     def test_contrast_pass_recovers_a_dark_face_and_expands_only_a_nested_muzzle(self) -> None:
         photo = marker_photo((568, 148))
         dark = photo.point(lambda value: value // 4)

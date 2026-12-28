@@ -1,9 +1,8 @@
 """Cat face localization and cover-crop hints, independent of subject recognition."""
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from functools import cached_property
-from itertools import combinations
 from math import ceil, floor, hypot
 from pathlib import Path
 from statistics import median
@@ -14,8 +13,11 @@ from cv2.data import haarcascades
 from cv2.typing import MatLike
 from PIL import Image
 
-from .boxes import Box, contains
+from .boxes import Box, box_iou, contains
 from .rotation import FACE_ANGLES, rotated_crop
+
+# Interleave the 45° turns without sharing votes between orientations.
+INTERMEDIATE_TURNS = tuple(turn + 22 for turn in FACE_ANGLES)
 
 
 @dataclass(frozen=True)
@@ -46,6 +48,7 @@ class CatHeadFinder:
         previous: Box | None = None,
         fallback: Box | None = None,
         thumbnail: Path | None = None,
+        verify: Callable[[Box], bool] | None = None,
     ) -> Box | None:
         """Return an unpadded face window in upright source coordinates, or abstain."""
         x, y, w, h = body
@@ -55,7 +58,7 @@ class CatHeadFinder:
             return previous
 
         rgb = np.asarray(image)
-        upright = self._upright(rgb, body, previous)
+        upright = self._upright(rgb, body, previous, verify)
         head = upright.head
         if upright.ambiguous or (head is not None and not small_head(head, body)):
             return head
@@ -68,7 +71,7 @@ class CatHeadFinder:
             # upright passes before trying more orientations on either image.
             with Image.open(thumbnail) as thumb:
                 sources.append(np.asarray(thumb))
-            retry = self._upright(sources[-1], body)
+            retry = self._upright(sources[-1], body, None, verify)
             if retry.ambiguous:
                 return head
             if retry.head is not None and not small_head(retry.head, body):
@@ -76,29 +79,63 @@ class CatHeadFinder:
 
         # Use the smaller, stricter contrast pass for full-circle recovery.
         for source in sources:
-            turned = self._scan(source, body, recover=True, turns=FACE_ANGLES[1:])
+            turned = self._scan(source, body, recover=True, turns=FACE_ANGLES[1:], verify=verify)
             if turned.ambiguous:
                 return head
             if turned.head is not None and not small_head(turned.head, body):
                 return _expand(head, turned.head).head
+        if verify is not None:
+            candidate = self._intermediate(sources, body, verify)
+            if candidate is not None and (head is None or not small_head(candidate, body)):
+                return _expand(head, candidate).head
         return head
 
-    def _upright(self, rgb: MatLike, body: Box, previous: Box | None = None) -> _Scan:
+    def _intermediate(
+        self, sources: list[MatLike], body: Box, verify: Callable[[Box], bool]
+    ) -> Box | None:
+        # Near the edge of a turn, neither cascade may see enough level views.
+        # Require independent cat evidence. A small window could be just a muzzle,
+        # so both the source and thumbnail must independently locate it too.
+        small = None
+        for source in sources:
+            scan = self._scan(source, body, recover=True, turns=INTERMEDIATE_TURNS, verify=verify)
+            if scan.ambiguous:
+                return None
+            if scan.head is None:
+                continue
+            if not verify(scan.head):
+                return None
+            if small is not None:
+                return scan.head if box_iou(small, scan.head) >= 0.5 else None
+            if not small_head(scan.head, body):
+                return scan.head
+            small = scan.head
+        return None
+
+    def _upright(
+        self, rgb: MatLike, body: Box, previous: Box | None, verify: Callable[[Box], bool] | None
+    ) -> _Scan:
         head = previous
         if head is None:
-            primary = self._scan(rgb, body, recover=False)
+            primary = self._scan(rgb, body, recover=False, verify=verify)
             head = primary.head
             if primary.ambiguous or (head is not None and not small_head(head, body)):
                 return primary
 
         # Dark fur can hide the face or leave only a muzzle-sized detection.
-        secondary = self._scan(rgb, body, recover=True)
+        secondary = self._scan(rgb, body, recover=True, verify=verify)
         if secondary.head is None or small_head(secondary.head, body):
             return _Scan(head, secondary.ambiguous)
         return _expand(head, secondary.head)
 
     def _scan(
-        self, source: MatLike, body: Box, *, recover: bool, turns: tuple[int, ...] = (0,)
+        self,
+        source: MatLike,
+        body: Box,
+        *,
+        recover: bool,
+        turns: tuple[int, ...] = (0,),
+        verify: Callable[[Box], bool] | None = None,
     ) -> _Scan:
         x, y, w, h = body
         source_height, source_width = source.shape[:2]
@@ -123,8 +160,6 @@ class CatHeadFinder:
         windows: list[_Hit] = []
         hits: list[_Hit] = []
         for turn in turns:
-            # Each orientation must qualify on its own. Keep every view for the
-            # rival check, even when a stronger consensus wins in a later turn.
             angles = (turn + offset for offset in offsets)
             group = [
                 hit
@@ -133,22 +168,37 @@ class CatHeadFinder:
                 and y * height <= hit.y + top <= (y + h) * height
                 and hit.side <= 1.22 * body_side
             ]
-            windows.extend(group)
             agreed = _agreeing_hits(group, recover=recover)
+            # At the intermediate turns we verify candidates independently, so
+            # only qualifying orientations compete. Keep every competing window
+            # within those turns, and retain the stricter veto on the first pass.
+            if agreed or turns != INTERMEDIATE_TURNS:
+                windows.extend(group)
             if agreed and len(agreed) > len(hits):
                 hits = agreed
         if not hits:
             return _Scan()
-        rivals = [hit for hit in windows if not any(_same(hit, ref) for ref in hits)]
-        if any(_view(a) != _view(b) and _same(a, b) for a, b in combinations(rivals, 2)):
-            return _Scan(ambiguous=True)
+        window = _window(hits)
+        u, v, side, _ = window
+        x0, y0 = max(0.0, left + u), max(0.0, top + v)
+        x1, y1 = min(width, left + u + side), min(height, top + v + side)
+        head = (x0 / width, y0 / height, (x1 - x0) / width, (y1 - y0) / height)
 
-        cx = median(hit.x for hit in hits) + left
-        cy = median(hit.y for hit in hits) + top
-        half = median(hit.side for hit in hits) / 2
-        x0, y0 = max(0.0, cx - half), max(0.0, cy - half)
-        x1, y1 = min(width, cx + half), min(height, cy + half)
-        return _Scan((x0 / width, y0 / height, (x1 - x0) / width, (y1 - y0) / height))
+        # A much smaller window entirely inside a verified face can be its muzzle.
+        # Compare median windows: individual rotation votes jitter at the edges.
+        rivals = [hit for hit in windows if not any(_same(hit, ref) for ref in hits)]
+        nested = False
+        for anchor in rivals:
+            cluster = {_view(hit): hit for hit in rivals if _same(anchor, hit)}
+            if len(cluster) < 2:
+                continue
+            rival = _window(list(cluster.values()))
+            if verify is None or rival[2] > side / 2 or not contains(window, rival):
+                return _Scan(ambiguous=True)
+            nested = True
+        if nested and verify is not None and not verify(head):
+            return _Scan(ambiguous=True)
+        return _Scan(head)
 
     @cached_property
     def _cascades(self) -> tuple[cv2.CascadeClassifier, ...]:
@@ -191,6 +241,13 @@ def _expand(head: Box | None, larger: Box) -> _Scan:
 def small_head(head: Box, body: Box) -> bool:
     # A cascade window is square in pixels. Compare against the shorter body axis.
     return max(head[2] / body[2], head[3] / body[3]) < 0.30
+
+
+def _window(hits: list[_Hit]) -> Box:
+    side = median(hit.side for hit in hits)
+    x = median(hit.x for hit in hits) - side / 2
+    y = median(hit.y for hit in hits) - side / 2
+    return x, y, side, side
 
 
 def _view(hit: _Hit) -> tuple[int, bool]:
