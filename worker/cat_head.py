@@ -19,6 +19,9 @@ from .rotation import FACE_ANGLES, rotated_crop
 # Interleave the 45° turns without sharing votes between orientations.
 INTERMEDIATE_TURNS = tuple(turn + 22 for turn in FACE_ANGLES)
 
+# Check ownership, requiring independent cat evidence for uncertain windows.
+VerifyHead = Callable[[Box, bool], bool]
+
 
 @dataclass(frozen=True)
 class _Hit:
@@ -48,7 +51,7 @@ class CatHeadFinder:
         previous: Box | None = None,
         fallback: Box | None = None,
         thumbnail: Path | None = None,
-        verify: Callable[[Box], bool] | None = None,
+        verify: VerifyHead | None = None,
     ) -> Box | None:
         """Return an unpadded face window in upright source coordinates, or abstain."""
         x, y, w, h = body
@@ -90,9 +93,7 @@ class CatHeadFinder:
                 return _expand(head, candidate).head
         return head
 
-    def _intermediate(
-        self, sources: list[MatLike], body: Box, verify: Callable[[Box], bool]
-    ) -> Box | None:
+    def _intermediate(self, sources: list[MatLike], body: Box, verify: VerifyHead) -> Box | None:
         # Near the edge of a turn, neither cascade may see enough level views.
         # Require independent cat evidence. A small window could be just a muzzle,
         # so both the source and thumbnail must independently locate it too.
@@ -103,8 +104,6 @@ class CatHeadFinder:
                 return None
             if scan.head is None:
                 continue
-            if not verify(scan.head):
-                return None
             if small is not None:
                 return scan.head if box_iou(small, scan.head) >= 0.5 else None
             if not small_head(scan.head, body):
@@ -113,7 +112,7 @@ class CatHeadFinder:
         return None
 
     def _upright(
-        self, rgb: MatLike, body: Box, previous: Box | None, verify: Callable[[Box], bool] | None
+        self, rgb: MatLike, body: Box, previous: Box | None, verify: VerifyHead | None
     ) -> _Scan:
         head = previous
         if head is None:
@@ -135,7 +134,7 @@ class CatHeadFinder:
         *,
         recover: bool,
         turns: tuple[int, ...] = (0,),
-        verify: Callable[[Box], bool] | None = None,
+        verify: VerifyHead | None = None,
     ) -> _Scan:
         x, y, w, h = body
         source_height, source_width = source.shape[:2]
@@ -196,8 +195,10 @@ class CatHeadFinder:
             if verify is None or rival[2] > side / 2 or not contains(window, rival):
                 return _Scan(ambiguous=True)
             nested = True
-        if nested and verify is not None and not verify(head):
-            return _Scan(ambiguous=True)
+        # A window on a neighboring subject is a miss, not a reason to stop
+        # before a different scale or rotation can find this cat's own face.
+        if verify is not None and not verify(head, nested or turns == INTERMEDIATE_TURNS):
+            return _Scan(ambiguous=nested)
         return _Scan(head)
 
     @cached_property

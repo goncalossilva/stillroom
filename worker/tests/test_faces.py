@@ -132,6 +132,7 @@ class FaceRecoveryTest(unittest.TestCase):
             person, kept = analysis.regions(Image.new("RGB", (320, 200)))
         self.assertEqual(person, Region("person", body, BODY_MODEL))
         self.assertEqual(kept.box, cat)
+        self.assertIsNone(kept.cat_head)  # Group head checks need the restored body too.
 
     def test_reviews_never_choose_between_competing_faces(self) -> None:
         left = Region("person", (0.1, 0.1, 0.2, 0.3), FACE_ONLY_MODEL)

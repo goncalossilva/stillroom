@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections.abc import Iterable, Iterator
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -14,6 +15,7 @@ from PIL import Image, ImageOps
 
 from worker import models
 from worker.boxes import Box
+from worker.cat_head import VerifyHead, _Hit
 from worker.dates import PhotoDate, filename_date
 from worker.index import (
     analyze_photos,
@@ -442,7 +444,11 @@ class ConcurrentEditsTest(unittest.TestCase):
         face = Region("person", (0, 0, 0.2, 0.3), FACE_ONLY_MODEL)
         self.analysis.regions.side_effect = [[], InterruptedError, cats]
         self.analysis.people.side_effect = [[], [], [face]]
-        with patch("worker.index.Analyzer", return_value=self.analysis), patch("builtins.print"):
+        with (
+            patch("worker.index.Analyzer", return_value=self.analysis),
+            patch("worker.index.CatHeadFinder.locate", return_value=None),
+            patch("builtins.print"),
+        ):
             run(self.data)
             self.analysis.regions.assert_called_once()  # Only a is included and lacks a cat.
             with self.writer:
@@ -512,7 +518,7 @@ class ConcurrentEditsTest(unittest.TestCase):
         self.assertEqual(self.analysis.regions.call_count, 3)
         self.assertTrue(all(c.kwargs["cats_only"] for c in self.analysis.regions.call_args_list))
         self.analysis.image_vector.assert_not_called()
-        self.assertEqual(locate.call_count, 2)  # Only b and c are now lone cats.
+        self.assertEqual(locate.call_count, 3)  # Includes the cat beside drawings in a.
         self.assertEqual(
             [rid for (rid,) in self.db.execute("SELECT id FROM regions ORDER BY id")],
             ["drawn", "face", "worker:body:a", "worker:body:b", "worker:body:c"],
@@ -815,43 +821,63 @@ class ConcurrentEditsTest(unittest.TestCase):
             [(*tiny.box, "Sam")],
         )
 
-    def test_cat_framing_upgrade_retries_misses_and_small_heads_once(self) -> None:
+    def test_cat_head_upgrade_resumes_per_photo_and_keeps_good_hints(self) -> None:
         with self.db:
-            # The previous thumbnail pass finished a and c but was interrupted on b.
             self.db.execute("CREATE TABLE worker_cat_thumbnail_retry(photo_id TEXT PRIMARY KEY)")
             self.db.execute("INSERT INTO worker_cat_thumbnail_retry VALUES('b')")
-            self.db.execute("UPDATE photos SET excluded=id='c'")
+            self.db.execute("CREATE TABLE worker_cat_tilt_retry(photo_id TEXT PRIMARY KEY)")
+            self.db.execute("INSERT INTO worker_cat_tilt_retry VALUES('a')")
+            self.db.execute("UPDATE photos SET excluded=id='b'")
             self.db.execute(
-                """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,cat_head)
-                   SELECT id,id,'cat',.1,.1,.8,.7,?,
-                       CASE WHEN id='b' THEN '[0.5,0.4,0.1,0.2]' ELSE 'null' END FROM photos""",
+                """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,cat_head) VALUES
+                    ('worker:a:left','a','cat',.05,.1,.25,.7,?1,'null'),
+                    ('worker:a:middle','a','cat',.35,.1,.25,.7,?1,'[0.45,0.3,0.03,0.06]'),
+                    ('worker:a:right','a','cat',.7,.1,.25,.7,?1,'[0.73,0.2,0.18,0.3]'),
+                    ('worker:b','b','cat',.1,.1,.8,.7,?1,'[0.5,0.3]'),
+                    ('worker:c','c','cat',.1,.1,.8,.7,?1,NULL),
+                    ('drawn','a','cat',.1,.85,.25,.1,'manual',NULL),
+                    ('other','a','cat',.6,.85,.25,.1,?1,'null')""",
                 (CAT_MODEL,),
             )
         worker_tables(self.db)
         self.assertIsNone(
-            self.db.execute(
-                "SELECT 1 FROM sqlite_schema WHERE name='worker_cat_thumbnail_retry'"
-            ).fetchone()
+            self.db.execute("""SELECT 1 FROM sqlite_schema WHERE name IN (
+                'worker_cat_thumbnail_retry','worker_cat_tilt_retry')""").fetchone()
         )
+        queue = "SELECT photo_id FROM worker_cat_head_retry ORDER BY 1"
+        self.assertEqual(self.db.execute(queue).fetchall(), [("a",), ("b",)])
+        middle = (0.4, 0.2, 0.16, 0.3)
         head = (0.4, 0.2, 0.3, 0.6)
         with patch(
-            "worker.index.CatHeadFinder.locate", side_effect=[None, InterruptedError, head, head]
+            "worker.index.CatHeadFinder.locate",
+            side_effect=[None, InterruptedError, None, middle, head, head],
         ) as scan:
             with self.assertRaises(InterruptedError):
-                find_cat_heads(self.db)
+                find_cat_heads(self.db, self.analysis)
+            self.assertEqual(self.db.execute(queue).fetchall(), [("a",), ("b",)])
             worker_tables(self.db)
-            find_cat_heads(self.db)
-            self.assertEqual(scan.call_count, 3)
-            self.assertEqual(scan.call_args.kwargs["previous"], (0.5, 0.4, 0.1, 0.2))
+            find_cat_heads(self.db, self.analysis)
+            self.assertEqual(scan.call_count, 5)
+            self.assertEqual(scan.call_args_list[3].kwargs["previous"], (0.45, 0.3, 0.03, 0.06))
+            self.assertEqual(self.db.execute(queue).fetchall(), [("b",)])
             with self.writer:
-                self.writer.execute("UPDATE photos SET excluded=0 WHERE id='c'")
-            find_cat_heads(self.db)
+                self.writer.execute("UPDATE photos SET excluded=0 WHERE id='b'")
+            find_cat_heads(self.db, self.analysis)
             worker_tables(self.db)
-            find_cat_heads(self.db)
-        self.assertEqual(scan.call_count, 4)
+            find_cat_heads(self.db, self.analysis)
+        self.assertEqual(scan.call_count, 6)
+        self.assertEqual(self.db.execute(queue).fetchall(), [])
         self.assertEqual(
             self.db.execute("SELECT id,cat_head FROM regions ORDER BY id").fetchall(),
-            [("a", "null"), ("b", "[0.4, 0.2, 0.3, 0.6]"), ("c", "[0.4, 0.2, 0.3, 0.6]")],
+            [
+                ("drawn", None),
+                ("other", "null"),
+                ("worker:a:left", "null"),
+                ("worker:a:middle", "[0.4, 0.2, 0.16, 0.3]"),
+                ("worker:a:right", "[0.73,0.2,0.18,0.3]"),
+                ("worker:b", "[0.4, 0.2, 0.3, 0.6]"),
+                ("worker:c", "[0.4, 0.2, 0.3, 0.6]"),
+            ],
         )
 
     def test_new_cat_with_a_muzzle_hint_still_gets_one_thumbnail_retry(self) -> None:
@@ -863,40 +889,135 @@ class ConcurrentEditsTest(unittest.TestCase):
             self.db.execute("UPDATE photos SET thumb=? WHERE id='a'", (str(thumb),))
             replace_regions(self.db, "a", [cat])
         with patch("worker.index.CatHeadFinder.locate", return_value=muzzle) as scan:
-            find_cat_heads(self.db)
+            find_cat_heads(self.db, self.analysis)
             worker_tables(self.db)
-            find_cat_heads(self.db)
+            find_cat_heads(self.db, self.analysis)
         scan.assert_called_once()
         self.assertEqual(scan.call_args.kwargs["thumbnail"], thumb)
         self.assertEqual(scan.call_args.kwargs["previous"], muzzle)
 
-    def test_cat_framing_keeps_reviews_and_does_not_repeat_misses_or_race_an_edit(self) -> None:
+    def test_cat_heads_leave_neighbors_intact_and_reject_rival_geometry(self) -> None:
         worker_tables(self.db)
+        with self.db:
+            self.db.execute(
+                """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model)
+                   SELECT 'worker:'||id,id,'cat',.1,.1,.8,.7,? FROM photos""",
+                (CAT_MODEL,),
+            )
+            self.db.execute(
+                """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,cat_head) VALUES
+                    ('person','a','person',.05,.05,.9,.9,?,NULL),
+                    ('drawn','b','cat',.4,.2,.26,.3,'manual',NULL),
+                    ('worker:neighbor','c','cat',.55,.1,.4,.7,?,'[0.45,0.2,0.27,0.3]')""",
+                (BODY_MODEL, CAT_MODEL),
+            )
+        self.analysis.confirms_cat_head.return_value = True
+        head: Box = (0.4, 0.2, 0.26, 0.3)  # Its center is outside the neighboring cat's body.
+
+        def locate(*_args: object, verify: VerifyHead, **_options: object) -> Box | None:
+            return head if verify(head, False) else None
+
+        with patch("worker.index.CatHeadFinder.locate", side_effect=locate):
+            find_cat_heads(self.db, self.analysis)
+        self.analysis.confirms_cat_head.assert_called_once()  # An enclosing person body is fine.
+        self.assertEqual(
+            self.db.execute("SELECT id,cat_head FROM regions ORDER BY id").fetchall(),
+            [
+                ("drawn", None),
+                ("person", None),
+                ("worker:a", "[0.4, 0.2, 0.26, 0.3]"),
+                ("worker:b", "null"),
+                ("worker:c", "null"),
+                ("worker:neighbor", "[0.45,0.2,0.27,0.3]"),
+            ],
+        )
+
+    def test_two_cats_claiming_the_same_head_both_keep_their_body_boxes(self) -> None:
+        worker_tables(self.db)
+        with self.db:
+            self.db.execute(
+                """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model) VALUES
+                    ('worker:left','a','cat',.1,.1,.4,.7,?1),
+                    ('worker:right','a','cat',.5,.1,.4,.7,?1)""",
+                (CAT_MODEL,),
+            )
+        # Each center belongs to one body, but the windows describe the same face.
+        with patch(
+            "worker.index.CatHeadFinder.locate",
+            side_effect=[(0.38, 0.2, 0.2, 0.2), (0.42, 0.2, 0.2, 0.2)],
+        ):
+            find_cat_heads(self.db, self.analysis)
+        self.assertEqual(
+            self.db.execute("SELECT cat_head FROM regions").fetchall(), [("null",)] * 2
+        )
+
+    def test_group_retries_when_only_the_contrast_window_is_a_cat(self) -> None:
+        worker_tables(self.db)
+        cat = Region("cat", (0.1, 0.1, 0.35, 0.7), CAT_MODEL)
+        neighbor = Region("cat", (0.55, 0.1, 0.35, 0.7), "manual")
+        with self.db:
+            replace_regions(self.db, "a", [cat, neighbor])
+        self.analysis.confirms_cat_head.side_effect = [False, True]
+
+        def windows(_gray: object, _side: int, angles: Iterable[int]) -> Iterator[_Hit]:
+            # At the two different image scales these hits describe different faces.
+            for angle in angles:
+                for extended in (False, True):
+                    yield _Hit(80, 120, 64, angle, extended)
+
+        with patch("worker.index.CatHeadFinder._windows", side_effect=windows):
+            find_cat_heads(self.db, self.analysis)
+        self.assertEqual(self.analysis.confirms_cat_head.call_count, 2)
+        y = self.db.execute(
+            "SELECT json_extract(cat_head,'$[1]') FROM regions WHERE model=?", (CAT_MODEL,)
+        ).fetchone()[0]
+        self.assertGreater(y, 0.35)  # Only the second window is this far down.
+
+    def test_cat_head_retry_keeps_reviews_and_yields_if_a_human_face_moves(self) -> None:
         blob = self.vector.tobytes()
         with self.db:
             self.db.execute(
-                """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,embedding)
-                   SELECT id,id,'cat',.1,.1,.8,.7,?,? FROM photos""",
+                """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model,embedding,cat_head)
+                   SELECT 'worker:'||id,id,'cat',.1,.1,.8,.7,?,?,
+                          CASE WHEN id='c' THEN 'null' END FROM photos""",
                 (CAT_MODEL, blob),
             )
-            self.db.execute("INSERT INTO labels VALUES('a','Fern')")
+            self.db.execute("INSERT INTO labels VALUES('worker:a','Fern')")
+            self.db.execute(
+                """INSERT INTO regions(id,photo_id,kind,x,y,w,h,model)
+                   VALUES('person','c','person',.1,.2,.2,.2,?)""",
+                (FACE_ONLY_MODEL,),
+            )
+        worker_tables(self.db)
+        self.analysis.confirms_cat_head.return_value = True
+        head: Box = (0.6, 0.2, 0.2, 0.2)
 
-        def locate(*_args: object, **_options: object) -> tuple[float, ...] | None:
-            if scan.call_count == 1:
-                return (0.6, 0.2, 0.2, 0.2)
+        def locate(*_args: object, verify: VerifyHead, **_options: object) -> Box | None:
+            if scan.call_count == 2:
+                return None
             if scan.call_count == 3:
                 with self.writer:
-                    self.writer.execute("""INSERT INTO regions(id,photo_id,kind,x,y,w,h,model)
-                        VALUES('other','c','cat',0,0,.2,.3,'manual')""")
-            return None
+                    self.writer.execute("UPDATE regions SET x=.6 WHERE id='person'")
+            return head if verify(head, False) else None
 
         with patch("worker.index.CatHeadFinder.locate", side_effect=locate) as scan:
-            find_cat_heads(self.db)
-            find_cat_heads(self.db)
-        self.assertEqual(scan.call_count, 3)
+            find_cat_heads(self.db, self.analysis)
+            self.assertEqual(
+                self.db.execute("SELECT photo_id FROM worker_cat_head_retry").fetchall(),
+                [("c",)],
+            )
+            find_cat_heads(self.db, self.analysis)
+            find_cat_heads(self.db, self.analysis)
+        self.assertEqual(scan.call_count, 4)
+        self.analysis.confirms_cat_head.assert_called_once()  # The moved face vetoes the retry.
         self.assertEqual(
             self.db.execute("SELECT id,cat_head FROM regions ORDER BY id").fetchall(),
-            [("a", "[0.6, 0.2, 0.2, 0.2]"), ("b", "null"), ("c", None), ("other", None)],
+            [
+                ("person", None),
+                ("worker:a", "[0.6, 0.2, 0.2, 0.2]"),
+                ("worker:b", "null"),
+                ("worker:c", "null"),
+            ],
         )
         self.assertEqual(
             self.db.execute("""SELECT x,y,w,h,model,embedding,name FROM regions

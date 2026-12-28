@@ -358,6 +358,10 @@ class Analyzer:
                 rejected[i] = face.box
         return rejected
 
+    def confirms_cat_head(self, image: Image.Image, head: Box) -> bool:
+        """Require both the tight and wider source crops to identify a cat."""
+        return self._cat_views(image, head) == (True, True)
+
     def cat_face_context(
         self,
         image: Image.Image,
@@ -374,9 +378,15 @@ class Analyzer:
             and not any(inside(person.box, box) for person in people)
         ]
         head = None
-        # A rescan can reject the same face at slightly different coordinates. Never
-        # choose between distinct heads. The cropper ignores hints in group photos.
-        if rejected and len(cats) == 1 and all(_same_face(rejected[0], b) for b in rejected[1:]):
+        # A rescan can reject the same face at slightly different coordinates.
+        # In groups, let the head pass check ownership against all saved boxes.
+        if (
+            rejected
+            and len(cats) == 1
+            and not people
+            and not bodies
+            and all(_same_face(rejected[0], b) for b in rejected[1:])
+        ):
             head = CatHeadFinder().locate(image, cats[0].box, fallback=rejected[0])
         return bodies, head
 

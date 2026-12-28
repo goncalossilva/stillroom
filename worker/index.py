@@ -9,6 +9,7 @@ import sys
 from collections import Counter, defaultdict
 from collections.abc import Generator
 from contextlib import closing, contextmanager
+from dataclasses import replace
 from io import BytesIO
 from itertools import chain
 from pathlib import Path
@@ -18,12 +19,13 @@ from typing import NamedTuple
 import numpy as np
 from PIL import Image
 
-from .boxes import Box, box_iou
+from .boxes import Box, box_iou, inside
 from .cat_head import CatHeadFinder, small_head
 from .dates import filename_date
 from .inference import (
     BODY_MODEL,
     CAT_MODEL,
+    FACE_NMS,
     FACE_ONLY_MODEL,
     PERSON_MODEL,
     VECTOR_DTYPE,
@@ -57,8 +59,8 @@ def run(data: Path, *, model_dir: Path = MODEL_DIR) -> None:
         refresh_cats(db, analysis)
         analyzed = analyze_photos(db, analysis)
         extend_regions(db, analysis)
+        find_cat_heads(db, analysis)
         analysis.release_image_models()
-        find_cat_heads(db)
         scored = score_themes(db, analysis)
         suggestions(db)
         cluster_subjects(db)
@@ -119,15 +121,16 @@ def worker_tables(db: sqlite3.Connection) -> None:
                SELECT 1 FROM regions f WHERE f.photo_id=r.photo_id AND f.model GLOB 'yunet*')""",
         (CAT_MODEL,),
     )
-    # Revisit saved misses and small hints, including unfinished thumbnail retries.
-    # SQL NULL already enters the normal pass, and the finder keeps good hints.
+    # This includes interrupted photo retries. Previously skipped group photos
+    # still have SQL NULL and enter the normal pass without a queue entry.
     snapshot_photos(
         db,
-        "worker_cat_tilt_retry",
-        """SELECT DISTINCT photo_id FROM regions
-           WHERE kind='cat' AND model=? AND cat_head IS NOT NULL""",
+        "worker_cat_head_retry",
+        f"""SELECT DISTINCT r.photo_id FROM regions r
+            WHERE {AUTOMATIC_CAT} AND r.cat_head IS NOT NULL""",
         (CAT_MODEL,),
     )
+    db.execute("DROP TABLE IF EXISTS worker_cat_tilt_retry")
     db.execute("DROP TABLE IF EXISTS worker_cat_thumbnail_retry")
     db.execute("DROP TABLE IF EXISTS worker_cat_head_recovery")
 
@@ -386,7 +389,7 @@ def extend_regions(db: sqlite3.Connection, analysis: Analyzer) -> None:
                             db.execute(REMOVE_REDUNDANT_BODIES, (pid,))
                     if rescan:
                         db.execute("DELETE FROM worker_face_rescan WHERE photo_id=?", (pid,))
-                if head is not None:
+                if head is not None and not any(s.region.model == "manual" for s in remaining):
                     changed = db.execute(
                         """UPDATE regions SET cat_head=? WHERE id=?
                            AND (cat_head IS NULL OR cat_head='null')""",
@@ -600,6 +603,9 @@ def save_detections(
         if guard:
             db.execute("SAVEPOINT detection")
         if match is None:
+            # A drawing added during inference wasn't visible to cat_face_context.
+            if r.cat_head is not None and any(s.region.model == "manual" for s in saved):
+                r = replace(r, cat_head=None)
             rid = save_region(db, pid, r)
         else:
             rid = saved[match].id
@@ -624,45 +630,138 @@ def save_detections(
     return written
 
 
-def queue_small_head(db: sqlite3.Connection, pid: str, body: Box, head: Box) -> None:
-    # A rejected human face can supply a hint before the lone-cat pass sees the thumbnail.
-    if small_head(head, body):
-        db.execute("INSERT OR IGNORE INTO worker_cat_tilt_retry VALUES(?)", (pid,))
-
-
-def find_cat_heads(db: sqlite3.Connection) -> None:
-    # Only a lone foreground cat can shift the cover. Recheck after inference so a
-    # concurrent annotation or deletion wins without locking the catalog during a scan.
-    pending = """SELECT r.id,p.id,p.source,p.thumb,r.x,r.y,r.w,r.h,r.cat_head
-                 FROM regions r JOIN photos p ON p.id=r.photo_id
-                 LEFT JOIN worker_cat_tilt_retry q ON q.photo_id=p.id
-                 WHERE p.available AND NOT p.excluded AND r.kind='cat' AND r.model=?
-                   AND (r.cat_head IS NULL OR q.photo_id IS NOT NULL) AND NOT EXISTS (
-                       SELECT 1 FROM classified_regions other WHERE other.photo_id=r.photo_id
-                           AND other.id<>r.id AND NOT other.background)"""
+def find_cat_heads(db: sqlite3.Connection, analysis: Analyzer) -> None:
+    pending = f"""SELECT p.id,p.source,p.thumb,q.photo_id FROM photos p
+                  LEFT JOIN worker_cat_head_retry q ON q.photo_id=p.id
+                  WHERE p.available AND NOT p.excluded AND EXISTS (
+                      SELECT 1 FROM regions r WHERE r.photo_id=p.id AND {AUTOMATIC_CAT}
+                          AND (r.cat_head IS NULL OR q.photo_id IS NOT NULL))"""
     finder = CatHeadFinder()
     last = ""
     while batch := db.execute(
-        f"{pending} AND r.id>? ORDER BY r.id LIMIT 32", (CAT_MODEL, last)
+        f"{pending} AND p.id>? ORDER BY p.id LIMIT 32", (CAT_MODEL, last)
     ).fetchall():
         last = batch[-1][0]
         for row in batch:
-            rid, pid, source, thumb, x, y, w, h, saved = row
-            previous = None if saved in (None, "null") else tuple(json.loads(saved))
-            try:
-                with Image.open(source) as image:
-                    head = finder.locate(
-                        image, (x, y, w, h), previous=previous, thumbnail=Path(thumb)
-                    )
-            except FileNotFoundError:
-                continue
-            with write_snapshot(db):
-                if db.execute(f"{pending} AND r.id=?", (CAT_MODEL, rid)).fetchone() != row:
+            pid, source, thumb, retry = row
+            regions = head_regions(db, pid)
+            cats = [r for r in regions if r.needs_head(retry is not None)]
+            proposals: dict[str, Box | None] = {}
+            if cats:
+                thumbnail = Path(thumb) if thumb else None
+                try:
+                    with Image.open(source) as image:
+                        for cat in cats:
+                            neighbors = [r for r in regions if r is not cat]
+                            proposals[cat.id] = find_cat_head(
+                                finder, analysis, image, cat, thumbnail, neighbors
+                            )
+                except FileNotFoundError:
                     continue
-                # JSON null marks an attempted miss; SQL NULL still needs analysis.
-                if saved is None or head != previous:
-                    db.execute("UPDATE regions SET cat_head=? WHERE id=?", (json.dumps(head), rid))
-                db.execute("DELETE FROM worker_cat_tilt_retry WHERE photo_id=?", (pid,))
+            # Compare all claims before saving any. Two overlapping head windows
+            # can straddle adjacent body boxes; neither cat should win by ID.
+            updates = []
+            for cat in cats:
+                head = proposals[cat.id]
+                if head is not None and any(
+                    other is not None and rid != cat.id and overlaps_head(head, other)
+                    for rid, other in proposals.items()
+                ):
+                    head = cat.head
+                if cat.saved is None or head != cat.head:
+                    updates.append((json.dumps(head), cat.id))
+            with write_snapshot(db):
+                if db.execute(f"{pending} AND p.id=?", (CAT_MODEL, pid)).fetchone() != row:
+                    continue
+                if head_regions(db, pid) != regions:
+                    continue  # A drawing or deletion can change ownership.
+                db.executemany("UPDATE regions SET cat_head=? WHERE id=?", updates)
+                db.execute("DELETE FROM worker_cat_head_retry WHERE photo_id=?", (pid,))
+
+
+def find_cat_head(
+    finder: CatHeadFinder,
+    analysis: Analyzer,
+    image: Image.Image,
+    cat: HeadRegion,
+    thumbnail: Path | None,
+    neighbors: list[HeadRegion],
+) -> Box | None:
+    group = any(not other.background for other in neighbors)
+
+    def verify(head: Box, needs_evidence: bool) -> bool:
+        if not owns_cat_head(head, cat.box, neighbors):
+            return False
+        return not (group or needs_evidence) or analysis.confirms_cat_head(image, head)
+
+    return finder.locate(image, cat.box, previous=cat.head, thumbnail=thumbnail, verify=verify)
+
+
+class HeadRegion(NamedTuple):
+    id: str
+    kind: str
+    model: str
+    box: Box
+    saved: str | None
+    background: bool
+
+    @property
+    def head(self) -> Box | None:
+        if self.saved is None or self.saved == "null":
+            return None
+        try:
+            values = json.loads(self.saved)
+            if not isinstance(values, list):
+                return None
+            x, y, w, h = map(float, values)
+        except TypeError, ValueError, OverflowError:
+            return None
+        if 0 <= x < x + w <= 1.000000001 and 0 <= y < y + h <= 1.000000001:
+            return x, y, w, h
+        return None
+
+    def needs_head(self, retry: bool) -> bool:
+        if self.kind != "cat" or self.model != CAT_MODEL or not self.id.startswith("worker:"):
+            return False
+        # SQL NULL is pending. JSON null is a recorded miss, only revisited on upgrade.
+        head = self.head
+        return self.saved is None or (retry and (head is None or small_head(head, self.box)))
+
+
+def head_regions(db: sqlite3.Connection, pid: str) -> list[HeadRegion]:
+    return [
+        HeadRegion(rid, kind, model, (x, y, w, h), head, background)
+        for rid, kind, model, x, y, w, h, head, background in db.execute(
+            """SELECT id,kind,model,x,y,w,h,cat_head,background FROM classified_regions
+               WHERE photo_id=? ORDER BY id""",
+            (pid,),
+        )
+    ]
+
+
+def owns_cat_head(head: Box, body: Box, neighbors: list[HeadRegion]) -> bool:
+    if not inside(head, body):
+        return False
+    for other in neighbors:
+        # A person's body may surround a cat. Its geometry doesn't locate a face.
+        if other.kind == "person" and other.model.startswith("yolox22-person:"):
+            continue
+        for rival in (other.box, other.head):
+            if rival is None or min(rival[2:]) <= 0:
+                continue
+            if overlaps_head(head, rival):
+                return False
+    return True
+
+
+def overlaps_head(head: Box, rival: Box) -> bool:
+    return inside(head, rival) or inside(rival, head) or box_iou(head, rival) >= FACE_NMS
+
+
+def queue_small_head(db: sqlite3.Connection, pid: str, body: Box, head: Box) -> None:
+    # A rejected human face can supply a small hint before the general head pass.
+    if small_head(head, body):
+        db.execute("INSERT OR IGNORE INTO worker_cat_head_retry VALUES(?)", (pid,))
 
 
 def replace_regions(db: sqlite3.Connection, photo: str, regions: list[Region]) -> None:
@@ -710,7 +809,7 @@ def save_region(db: sqlite3.Connection, photo: str, r: Region) -> str:
            ON CONFLICT(id) DO UPDATE SET embedding=excluded.embedding""",
         (rid, photo, r.kind, *r.box, blob, r.model, json.dumps(r.cat_head) if r.cat_head else None),
     )
-    if r.cat_head is not None:
+    if r.kind == "cat" and r.model == CAT_MODEL and r.cat_head is not None:
         queue_small_head(db, photo, r.box, r.cat_head)
     return rid
 

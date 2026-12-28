@@ -101,16 +101,17 @@ class CatHeadFinderTest(unittest.TestCase):
                     for extended in (False, True):
                         yield _Hit(center, 60, 30, angle, extended)
 
-        def confirm(_head: Box) -> bool:
+        def confirm(_head: Box, needs_evidence: bool) -> bool:
+            self.assertTrue(needs_evidence)
             nonlocal center
             center = 60  # A second cat appears in the thumbnail instead.
             return True
 
         finder = CatHeadFinder()
         with patch.object(finder, "_windows", windows):
-            self.assertIsNone(finder.locate(photo, BODY, verify=lambda _: True))
-            self.assertIsNone(finder.locate(photo, BODY, thumbnail=thumb, verify=lambda _: False))
-            head = finder.locate(photo, BODY, thumbnail=thumb, verify=lambda _: True)
+            self.assertIsNone(finder.locate(photo, BODY, verify=lambda *_: True))
+            self.assertIsNone(finder.locate(photo, BODY, thumbnail=thumb, verify=lambda *_: False))
+            head = finder.locate(photo, BODY, thumbnail=thumb, verify=lambda *_: True)
             assert head is not None
             self.assertAlmostEqual(head[2], 30 / 288)
             self.assertIsNone(finder.locate(photo, BODY, thumbnail=thumb, verify=confirm))
@@ -132,12 +133,12 @@ class CatHeadFinderTest(unittest.TestCase):
         finder = CatHeadFinder()
         with patch.object(finder, "_windows", windows):
             self.assertIsNone(finder.detect(photo, BODY))
-            self.assertIsNone(finder.locate(photo, BODY, verify=lambda _: False))
-            head = finder.locate(photo, BODY, verify=lambda _: True)
+            self.assertIsNone(finder.locate(photo, BODY, verify=lambda *_: False))
+            head = finder.locate(photo, BODY, verify=lambda _, needs_evidence: needs_evidence)
             assert head is not None
             self.assertAlmostEqual(head[2], 120 / 512)
             rival_y = 130
-            self.assertIsNone(finder.locate(photo, BODY, verify=lambda _: True))
+            self.assertIsNone(finder.locate(photo, BODY, verify=lambda *_: True))
 
     def test_contrast_pass_recovers_a_dark_face_and_expands_only_a_nested_muzzle(self) -> None:
         photo = marker_photo((568, 148))
