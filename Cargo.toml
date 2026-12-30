@@ -12,7 +12,7 @@ axum = "0.8"
 jiff = { version = "1.1.1", features = ["tzdb-bundle-always"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 mdns-sd = { version = "0.23", default-features = false }
-rusqlite = { version = "0.43.0", features = ["bundled", "cache"] }
+rusqlite = { version = "0.44.0", features = ["bundled", "cache"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
