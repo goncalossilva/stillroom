@@ -360,6 +360,30 @@ fn review_portrait_rejects_non_jpeg_or_oversized_sources() -> TestResult {
 }
 
 #[test]
+fn smart_enhance_gives_central_shadows_more_weight() {
+    let patch = |start, color, background| {
+        let square = start..start + 32;
+        RgbImage::from_fn(256, 256, |x, y| {
+            if square.contains(&x) && square.contains(&y) {
+                Rgb(color)
+            } else {
+                Rgb([background; 3])
+            }
+        })
+    };
+    // Same histogram, opposite sides of the darkness threshold.
+    let mut corner = patch(0, [32; 3], 160);
+    assert!(!smart_enhance::apply(&mut corner));
+    let mut center = patch(96, [32; 3], 160);
+    assert!(smart_enhance::apply(&mut center));
+    assert_eq!(center[(100, 100)], Rgb([43; 3]));
+    assert_eq!(center[(0, 0)], Rgb([167; 3]));
+
+    assert!(!smart_enhance::apply(&mut patch(96, [32, 0, 0], 160)));
+    assert!(!smart_enhance::apply(&mut patch(96, [32; 3], 220)));
+}
+
+#[test]
 fn smart_enhance_lifts_shadows_without_rewriting_bright_photos_or_the_library() -> TestResult {
     let dir = tempfile::tempdir()?;
     let source = dir.path().join("thumb.jpg");
@@ -374,12 +398,10 @@ fn smart_enhance_lifts_shadows_without_rewriting_bright_photos_or_the_library() 
     let original = fs::read(&source)?;
     let preview = enhanced_thumbnail(&source)?;
     let pixels = image::load_from_memory(&preview)?.into_rgb8();
-    assert_color(*pixels.get_pixel(16, 120), [0; 3]);
-    let [r, g, b] = pixels.get_pixel(48, 120).0;
-    assert!(r > 60 && r == g && g == b);
-    let [r, _, b] = pixels.get_pixel(96, 120).0;
-    assert!(r > b + 50);
-    assert_color(*pixels.get_pixel(144, 120), [240; 3]);
+    assert_color(pixels[(16, 120)], [13; 3]);
+    assert_color(pixels[(48, 120)], [62; 3]);
+    assert_color(pixels[(96, 120)], [94, 56, 54]);
+    assert_color(pixels[(144, 120)], [241; 3]);
     let crop = cover_crop(photo.dimensions(), photo.dimensions(), "portrait", &[])?;
     render(&source, &out, 160, 240, "portrait", crop, true)?;
     assert_eq!(fs::read(out)?, preview);

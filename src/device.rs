@@ -6,6 +6,7 @@
 //! [pull]: https://github.com/ARPOBOT-BLOOMIN8/eink_canvas_home_assistant_component/blob/main/docs/Schedule_Pull_API.md
 
 mod rendition;
+mod smart_enhance;
 #[cfg(test)]
 mod tests;
 

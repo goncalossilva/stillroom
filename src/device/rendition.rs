@@ -5,11 +5,11 @@ use std::path::Path;
 
 use image::codecs::jpeg::{JpegDecoder, JpegEncoder};
 use image::imageops::{self, FilterType};
-use image::{DynamicImage, ImageDecoder, ImageReader, Limits, Pixel, Rgb, RgbImage};
+use image::{DynamicImage, ImageDecoder, ImageReader, Limits, Rgb, RgbImage};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::portrait_dimensions;
+use super::{portrait_dimensions, smart_enhance};
 
 const MAX_SOURCE_DIMENSION: u32 = 12_000;
 const MAX_SOURCE_PIXELS: u64 = 64_000_000;
@@ -106,7 +106,7 @@ pub(crate) fn render(
 
     let mut source = flatten_on_white(decode(source)?);
     if smart_enhance {
-        enhance(&mut source);
+        smart_enhance::apply(&mut source);
     }
     let (x, w) = pixel_span(crop.x, crop.w, source.width());
     let (y, h) = pixel_span(crop.y, crop.h, source.height());
@@ -163,51 +163,12 @@ fn portrait_crop(rect: CropRect, width: u32, height: u32) -> Result<(u32, u32, u
 /// Use the same treatment before cropping the preview. Never alter the library thumbnail.
 pub(crate) fn enhanced_thumbnail(path: &Path) -> Result<Vec<u8>, String> {
     let mut photo = flatten_on_white(decode(path)?);
-    if !enhance(&mut photo) {
+    if !smart_enhance::apply(&mut photo) {
         return fs::read(path).map_err(|err| err.to_string());
     }
     let mut bytes = Vec::new();
     encode_jpeg(&mut bytes, &photo)?;
     Ok(bytes)
-}
-
-/// Stillroom's own shadow and color curve for reflective displays. Judge the whole
-/// photo so changing the orientation doesn't change the strength of the correction.
-fn enhance(photo: &mut RgbImage) -> bool {
-    let mut light = 0_u64;
-    let mut shadows = 0_u64;
-    for pixel in photo.pixels() {
-        let y = pixel.to_luma()[0];
-        light += u64::from(y);
-        shadows += u64::from(128_u8.saturating_sub(y));
-    }
-    // Skip bright scenes (mean luma ≥ 180) and those with little shadow
-    // (mean deficit below middle gray ≤ 4). Ease in rather than switching abruptly.
-    let n = photo.pixels().len() as f32;
-    let strength = ((180.0 - light as f32 / n) / 52.0)
-        .min((shadows as f32 / n - 4.0) / 32.0)
-        .clamp(0.0, 1.0);
-    if strength == 0.0 {
-        return false;
-    }
-
-    // Lift dark tones by up to 28 levels without raising black. A small
-    // chroma boost counters washout. Both taper to zero in the highlights.
-    let curve: [_; 256] = std::array::from_fn(|level| {
-        let y = level as f32;
-        let fade = (1.0 - y / 224.0).max(0.0);
-        let lift = strength * 0.85 * y * fade * fade;
-        let saturation = strength * 0.16 * fade;
-        // Scale each channel's distance from luma, leaving neutral tones neutral.
-        (1.0 + saturation, lift - y * saturation)
-    });
-    for pixel in photo.pixels_mut() {
-        let (scale, offset) = curve[usize::from(pixel.to_luma()[0])];
-        // Round to the nearest level; conversion saturates at 0 and 255.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        pixel.apply(|c| (f32::from(c) * scale + offset + 0.5) as u8);
-    }
-    true
 }
 
 fn layout(width: u32, height: u32, orientation: &str) -> Result<(u32, u32, bool), String> {

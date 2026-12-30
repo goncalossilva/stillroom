@@ -661,7 +661,7 @@ fn smart_enhance_is_frozen_at_pull_not_first_download() -> Test {
     assert!(plain.abs_diff(50) <= 1);
     let second = offer("second")?;
     enhance(false)?;
-    assert!(download(&second)? > plain);
+    assert!(download(&second)?.abs_diff(66) <= 1);
     let state = state_page(&db, 0)?;
     assert_eq!(state["frames"][0]["smart_enhance"], false);
     let history = &state["frames"][0]["history"];
