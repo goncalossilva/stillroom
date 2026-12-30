@@ -159,7 +159,7 @@ export function createFrames({
       ${orientations.map(option => `<label><input type="radio" name="orientation" value="${option}"${option === (frame?.orientation ?? 'landscape') ? ' checked' : ''}>${option.charAt(0).toUpperCase() + option.slice(1)}</label>`).join('')}
     </fieldset>
     <label class="check enhance"><input type="checkbox" name="smart_enhance"${frame?.smart_enhance ? ' checked' : ''}>
-      <span>Smart Enhance<br><span class="help">Lift shadows and boost color in darker photos.</span></span>
+      <span>Smart Enhance<br><span class="help">Lift shadows in darker photos.</span></span>
     </label>
     ${formEnd(frame ? 'Save' : 'Register frame')}
   </form>`,

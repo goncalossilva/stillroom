@@ -18,7 +18,7 @@ Switch between views without sending anything. The e-ink effect plays only on th
 
 - **Show now** sends the preview to an awake frame’s gallery without moving its next wake. An accepted upload doesn’t confirm that the screen changed.
 - **Sync now** reads an awake frame’s status without changing its settings.
-- **Smart Enhance** lifts shadows and boosts color in darker photos. Turn it on when adding or editing a frame. It affects previews and photos sent to that frame, not the library, device settings or mobile app.
+- **Smart Enhance** lifts shadows in darker photos. Turn it on when adding or editing a frame. It affects previews and photos sent to that frame, not the library, device settings or mobile app.
 
 ## Photos
 

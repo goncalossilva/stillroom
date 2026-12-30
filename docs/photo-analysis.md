@@ -64,7 +64,9 @@ Choose **Confirm** or **Reject** to override a match. The choice survives a desc
 
 Stillroom fills the screen without stretching the image. It slides the crop to keep as many faces whole as possible, giving extra weight to prominent and named subjects. If a lone cat won’t fit, Stillroom tries to keep its head in view. Check the crop in **Frames → Preview**. [Who’s visible in the crop](photo-selection.md#why-do-i-see-some-people-more-often) affects how Stillroom varies upcoming picks.
 
-**Smart Enhance** is optional per frame. It lifts shadows and boosts color in darker scenes. It doesn’t change what Stillroom recognizes, which photo it picks or the saved library image.
+**Smart Enhance** is optional per frame. Stillroom independently implements the BLOOMIN8 app’s default Gaussian shadow curve and Natural color mode. Before cropping, it checks 16 areas of the photo, giving extra weight to the center and the darkest area. It skips bright photos and those with little shadow.
+
+The preview and the photo sent to the frame use the same adjustment. Recognition, photo selection and the saved library image stay unchanged.
 
 ## What stays on the server
 
