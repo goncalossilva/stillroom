@@ -18,10 +18,10 @@ use tokio::sync::{Mutex, RwLock};
 use crate::{catalog, database_path, engine, jobs};
 
 // Keep photo file writes/deletion from racing readers, including frame renditions.
-static PHOTO_FILES: RwLock<Mutex<engine::PortraitCache>> =
-    RwLock::const_new(Mutex::const_new(engine::PortraitCache::new()));
-// Allow one portrait decode at a time without blocking more threads for a grid.
-static PORTRAIT_RENDER: Mutex<()> = Mutex::const_new(());
+static PHOTO_FILES: RwLock<Mutex<engine::PreviewCache>> =
+    RwLock::const_new(Mutex::const_new(engine::PreviewCache::new()));
+// Allow one full-source preview decode at a time without blocking threads for a grid.
+static PREVIEW_RENDER: Mutex<()> = Mutex::const_new(());
 
 pub fn public_routes(router: &mut Router) {
     router.get("/", index);
@@ -451,25 +451,25 @@ async fn thumb(
     Params(id): Params<String>,
     Query(options): Query<Thumbnail>,
 ) -> laravel::Result<Response> {
-    Ok(laravel::task::spawn_blocking(move || {
-        let path = engine::thumb(&database_path(), &id);
-        if options.smart_enhance {
-            jpeg_bytes(path.and_then(|path| crate::device::enhanced_thumbnail(&path)))
-        } else {
-            jpeg(path)
-        }
-    })
-    .await?)
+    if options.smart_enhance {
+        return preview(id, engine::Preview::Enhanced).await;
+    }
+    let path = laravel::task::spawn_blocking(move || engine::thumb(&database_path(), &id)).await?;
+    Ok(jpeg(path))
 }
 
 async fn portrait(Params(id): Params<String>) -> laravel::Result<Response> {
+    preview(id, engine::Preview::Portrait).await
+}
+
+async fn preview(id: String, kind: engine::Preview) -> laravel::Result<Response> {
     // Queue outside the file lock so a pending delete/import does not need to
     // wait for a whole grid. Keep both guards through any cancelled request.
-    let render = PORTRAIT_RENDER.lock().await;
+    let render = PREVIEW_RENDER.lock().await;
     let files = PHOTO_FILES.read().await;
     let image = laravel::task::spawn_blocking(move || {
         let _render = render;
-        files.blocking_lock().get(&database_path(), &id)
+        files.blocking_lock().get(&database_path(), &id, kind)
     })
     .await?;
     Ok(jpeg_bytes(image))

@@ -17,8 +17,8 @@ const MAX_DECODE_BYTES: u64 = 256 * 1024 * 1024;
 const JPEG_QUALITY: u8 = 90;
 const PORTRAIT_SIZE: u32 = 320;
 // The importer writes upright RGB JPEGs with a longest edge of at most 2560px.
-const PORTRAIT_SOURCE_SIZE: u32 = 2560;
-const PORTRAIT_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
+const PREVIEW_SOURCE_SIZE: u32 = 2560;
+const PREVIEW_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Coordinates in the upright source image, before any firmware rotation.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -105,8 +105,8 @@ pub(crate) fn render(
     }
 
     let mut source = flatten_on_white(decode(source)?);
-    if smart_enhance {
-        smart_enhance::apply(&mut source);
+    if smart_enhance && let Some(curve) = smart_enhance::analyze(&source) {
+        curve.apply(&mut source);
     }
     let (x, w) = pixel_span(crop.x, crop.w, source.width());
     let (y, h) = pixel_span(crop.y, crop.h, source.height());
@@ -121,19 +121,8 @@ pub(crate) fn render(
 
 /// Render only the review crop from the importer's upright source JPEG.
 pub(crate) fn render_portrait(source: File, rect: CropRect) -> Result<Vec<u8>, String> {
-    if source.metadata().map_err(|err| err.to_string())?.len() > PORTRAIT_SOURCE_BYTES {
-        return Err("Portrait source is too large".into());
-    }
-    let decoder = JpegDecoder::new(BufReader::new(source)).map_err(decode_error)?;
-    let (width, height) = decoder.dimensions();
-    if !(1..=PORTRAIT_SOURCE_SIZE).contains(&width) || !(1..=PORTRAIT_SOURCE_SIZE).contains(&height)
-    {
-        return Err("Invalid portrait source dimensions".into());
-    }
-    let (x, y, side) = portrait_crop(rect, width, height)?;
-    let source = DynamicImage::from_decoder(decoder)
-        .map_err(decode_error)?
-        .into_rgb8();
+    let source = preview_source(source)?;
+    let (x, y, side) = portrait_crop(rect, source.width(), source.height())?;
     let region = imageops::crop_imm(&source, x, y, side, side);
     let size = side.min(PORTRAIT_SIZE);
     let portrait = imageops::resize(&*region, size, size, FilterType::CatmullRom);
@@ -160,15 +149,31 @@ fn portrait_crop(rect: CropRect, width: u32, height: u32) -> Result<(u32, u32, u
     Ok((start(x + w / 2.0, width), start(y + h / 2.0, height), side))
 }
 
-/// Use the same treatment before cropping the preview. Never alter the library thumbnail.
-pub(crate) fn enhanced_thumbnail(path: &Path) -> Result<Vec<u8>, String> {
-    let mut photo = flatten_on_white(decode(path)?);
-    if !smart_enhance::apply(&mut photo) {
+/// Resampling can move a photo across the enhancement threshold. Decide from the
+/// same upright source as delivery, then apply that curve to the small preview.
+pub(crate) fn enhanced_thumbnail(source: File, path: &Path) -> Result<Vec<u8>, String> {
+    let mut photo = preview_source(File::open(path).map_err(|err| err.to_string())?)?;
+    let Some(curve) = smart_enhance::analyze(&preview_source(source)?) else {
         return fs::read(path).map_err(|err| err.to_string());
-    }
+    };
+    curve.apply(&mut photo);
     let mut bytes = Vec::new();
     encode_jpeg(&mut bytes, &photo)?;
     Ok(bytes)
+}
+
+fn preview_source(source: File) -> Result<RgbImage, String> {
+    if source.metadata().map_err(|err| err.to_string())?.len() > PREVIEW_SOURCE_BYTES {
+        return Err("Preview source is too large".into());
+    }
+    let decoder = JpegDecoder::new(BufReader::new(source)).map_err(decode_error)?;
+    let (width, height) = decoder.dimensions();
+    if !(1..=PREVIEW_SOURCE_SIZE).contains(&width) || !(1..=PREVIEW_SOURCE_SIZE).contains(&height) {
+        return Err("Invalid preview source dimensions".into());
+    }
+    Ok(DynamicImage::from_decoder(decoder)
+        .map_err(decode_error)?
+        .into_rgb8())
 }
 
 fn layout(width: u32, height: u32, orientation: &str) -> Result<(u32, u32, bool), String> {

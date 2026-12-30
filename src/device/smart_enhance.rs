@@ -2,8 +2,18 @@
 
 use image::RgbImage;
 
+pub(super) struct Curve([u8; 256]);
+
+impl Curve {
+    pub(super) fn apply(&self, photo: &mut RgbImage) {
+        for channel in photo.iter_mut() {
+            *channel = self.0[usize::from(*channel)];
+        }
+    }
+}
+
 /// Judge the whole photo before cropping. The tiles select one curve, not local corrections.
-pub(super) fn apply(photo: &mut RgbImage) -> bool {
+pub(super) fn analyze(photo: &RgbImage) -> Option<Curve> {
     let (brightness, tiles) = sample(photo);
     let center = (tiles[1][1] + tiles[1][2] + tiles[2][1] + tiles[2][2]) / 4.0;
     let all = tiles.as_flattened();
@@ -11,7 +21,7 @@ pub(super) fn apply(photo: &mut RgbImage) -> bool {
     let darkest = all.iter().copied().fold(0.0, f64::max);
     let darkness = 0.3 * mean + 0.3 * darkest + 0.4 * center;
     if brightness > 0.75 || darkness < 0.12 {
-        return false;
+        return None;
     }
 
     let fraction = ((darkness - 0.12) / 0.48).clamp(0.0, 1.0);
@@ -43,11 +53,7 @@ pub(super) fn apply(photo: &mut RgbImage) -> bool {
         width = (width + 0.04).min(0.18);
     }
 
-    let curve = gaussian_curve(strength, peak, width);
-    for channel in photo.iter_mut() {
-        *channel = curve[usize::from(*channel)];
-    }
-    true
+    Some(Curve(gaussian_curve(strength, peak, width)))
 }
 
 /// Sample the top-left of each cell in a 256×256 grid, without allocating a resized image.

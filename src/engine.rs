@@ -12,8 +12,8 @@ mod frames;
 pub use frames::{CHANGED as PREVIEW_CHANGED, snapshot};
 mod photos;
 pub use photos::photo_ids;
-mod portraits;
-pub(crate) use portraits::PortraitCache;
+mod previews;
+pub(crate) use previews::{Preview, PreviewCache};
 mod protocol;
 pub use protocol::{INVALID_REQUEST, UNKNOWN_FRAME, UNKNOWN_RECEIPT, image, pull, signal};
 #[cfg(test)]
