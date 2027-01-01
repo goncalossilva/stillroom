@@ -20,7 +20,7 @@ If nothing qualifies, the frame keeps its picture. Stillroom doesn’t relax the
 
 Someone in 100 photos has more chances to appear in a different scene, year or combination of people than someone in five. Stillroom doesn’t give them 20 times the weight, nor does it reserve turns for the person with fewer photos. It scores each photo on its own merits.
 
-In **Subjects → Edit → Show on frames**, **More often** and **Favorite** give photos of that person or cat an advantage over **Normal**. A close-up gets more of a boost than a tiny face in a crowd. Someone cropped out of the picture adds nothing. Several preferred subjects can contribute, up to a shared limit. These choices don’t guarantee a particular frequency or override the Calendar.
+In **Subjects → Edit → Show on frames**, **More often** and **Favorite** give photos of that person or cat an advantage over **Normal**. A close-up gets more of a boost than a tiny face in a crowd. When someone comes up again as a smaller subject, their preference gives less of a boost. The boost recovers as the earlier pick ages. Someone cropped out of the picture adds nothing. Several preferred subjects can contribute, up to a shared limit. These choices don’t guarantee a particular frequency or override the Calendar.
 
 After a close-up of someone, another portrait of them is less attractive than a portrait of someone new, all else equal. Adding a small companion to the second portrait won’t cancel out the repeated lead. A group shot where the same person is barely visible gets a smaller penalty.
 
@@ -30,7 +30,7 @@ Three distinctions matter:
 - **Upcoming picks** use the actual crop for each frame. A name outside the crop contributes nothing to variety. An unnamed subject can still stand out, but Stillroom can’t track that person by name. Background detections don’t count.
 - **Past offers** use the names confirmed or suggested in the full photo **now**, not a record of who was visible in the old crop. Rejecting a suggestion today can therefore change how that photo counts in history.
 
-When a special date requires one particular name, Stillroom doesn’t penalize that name for repeating. It can still vary companions, and it puts more weight on changes of scene and year.
+When a special date requires one particular name, Stillroom doesn’t penalize that name for repeating or reduce its preference boost. It can still vary companions, and it puts more weight on changes of scene and year.
 
 [Photo dates](photo-analysis.md#where-photo-dates-come-from) can help vary the year and favor pictures taken near a named occasion. Stillroom uses your corrections, recorded capture dates, dates retained from older imports and estimates from camera-style filename timestamps. Weaker estimates affect only the gallery. Photo dates never set wake times or decide which photos qualify.
 
@@ -81,7 +81,7 @@ Stillroom considers saved picks first, then fills missing ones in wake order. Ea
 | Named variety | `0.4 × strongest novelty − 0.7 × strongest repetition`, weighted by prominence in the candidate crop. |
 | Scene and year | Reward distance from reference photos. Coefficients are 0.45 and 0.35, or 0.75 and 0.60 for rules with names. Missing dates or incompatible scene vectors aren’t evidence of variety. |
 | Calendar proximity | For rules with names, up to 0.25 for capture month/day near the start of the occasion, falling to zero at 31 days. |
-| Subject preference | Add `bonus = 0.9 × min(1, sum of visible preferences)`. Each distinct subject contributes `strength × √(a / max(m, 0.0625))` using their largest visible area `a` and the largest subject area `m`. Strengths are 0, 0.4 and 0.8. |
+| Subject preference | Add `bonus = 0.9 × min(1, sum of visible preferences)`. For each distinct subject, let `s = √(a / max(m, 0.0625))` using their largest visible area `a` and the largest subject area `m`. Multiply their strength (0, 0.4 or 0.8) by `s × (1 − exposure × (1 − s))`. Exposure is the strongest historical or planned name weight, or zero for a sole required Calendar name. This blends from square-root to linear area weighting as exposure rises. |
 | Repeat penalty | Subtract the **largest** of `6 × exact-repeat weight`, `3 × near-duplicate weight` (scene cosine ≥ 0.92), or the household penalty below. |
 
 The household penalty is `min(2, offers of this photo in the rotation) × (1 − bonus × clamp(2 × age − 1, 0, 1))`. Age is the position of its most recent qualifying household offer (newest = 1) divided by **N**.

@@ -7,6 +7,7 @@ pub(super) fn explain(
     references: &References<'_>,
     rule: Option<&Rule>,
     occasion: Option<Date>,
+    fixed_name: Option<&str>,
 ) -> String {
     let mut reason = rule.map_or_else(String::new, |r| format!("{}: ", r.title));
     let why = match second {
@@ -14,7 +15,7 @@ pub(super) fn explain(
         Some(next) if !best.beats(next) => {
             "The top photos tied, so Stillroom picked the first by photo ID.".into()
         }
-        Some(next) => describe(best, next, references, occasion),
+        Some(next) => describe(best, next, references, occasion, fixed_name),
     };
     reason.push_str(&why);
     // A repeat is useful context, not necessarily why this photo won.
@@ -33,9 +34,12 @@ fn describe(
     next: &Candidate<'_>,
     references: &References<'_>,
     occasion: Option<Date>,
+    fixed_name: Option<&str>,
 ) -> String {
     match strongest(best, next, occasion) {
-        Advantage::Preference => preference(best, next),
+        Advantage::Preference => preference(best, next, |name| {
+            references.preference_exposure(name, fixed_name)
+        }),
         Advantage::Prominence => prominent_subject(best),
         Advantage::Novelty(name) => {
             let who = best.photo.subject(name);
@@ -188,15 +192,20 @@ fn prominent_subject(best: &Candidate<'_>) -> String {
     format!("{who} stands out in this crop.")
 }
 
-fn preference(best: &Candidate<'_>, next: &Candidate<'_>) -> String {
+fn preference(
+    best: &Candidate<'_>,
+    next: &Candidate<'_>,
+    exposure: impl Fn(&str) -> f64,
+) -> String {
     let (a, b) = (&best.matched.visible, &next.matched.visible);
     // Don't credit a favorite who contributed just as much to the other photo.
     let mut gains = a.preferred.iter().filter(|&(key, &entry)| {
+        let exposure = exposure(key.0);
         let other = b
             .preferred
             .get(key)
-            .map_or(0.0, |&e| b.preference_weight(e));
-        a.preference_weight(entry) > other
+            .map_or(0.0, |&e| b.preference_weight(e, exposure));
+        a.preference_weight(entry, exposure) > other
     });
     match (gains.next(), gains.next(), gains.next()) {
         (Some((key, &(setting, _))), None, _) => {

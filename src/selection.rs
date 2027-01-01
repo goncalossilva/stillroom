@@ -404,7 +404,14 @@ fn choose(
     };
     Pick {
         photo_id: Some(best.id.to_owned()),
-        reason: explanation::explain(&best, second.as_ref(), references, rule, occasion),
+        reason: explanation::explain(
+            &best,
+            second.as_ref(),
+            references,
+            rule,
+            occasion,
+            fixed_name.as_deref(),
+        ),
     }
 }
 
@@ -547,6 +554,7 @@ struct References<'a> {
     history: &'a BTreeMap<String, History>,
     recent: &'a [String],
     planned: &'a Planned<'a>,
+    legacy_preferences: bool,
 }
 
 impl<'a> References<'a> {
@@ -591,6 +599,7 @@ impl<'a> References<'a> {
             history,
             recent: history.get(frame).map_or(&[], |h| &h.recent),
             planned,
+            legacy_preferences: false,
         }
     }
 
@@ -603,7 +612,9 @@ impl<'a> References<'a> {
         fixed_name: Option<&str>,
     ) -> Score<'p> {
         let exact_repeat = 6.0 * self.photos.get(id).copied().unwrap_or_default();
-        let bonus = matched.visible.preference_bonus();
+        let bonus = matched
+            .visible
+            .preference_bonus(|name| self.preference_exposure(name, fixed_name));
         let rotation = photo.rotation_penalty(bonus);
         let (mut duplicate, mut scene) = (Strongest::default(), Strongest::default());
         let mut year = 0.0_f64;
@@ -660,6 +671,15 @@ impl<'a> References<'a> {
             penalty,
             repeat,
         }
+    }
+
+    fn preference_exposure(&self, name: &str, fixed_name: Option<&str>) -> f64 {
+        if self.legacy_preferences || Some(name) == fixed_name {
+            return 0.0;
+        }
+        let history = self.historical_names.get(name).copied().unwrap_or_default();
+        let planned = self.planned.names.get(name).copied().unwrap_or_default();
+        history.max(planned)
     }
 
     fn subject_variety<'p>(
@@ -844,18 +864,20 @@ struct VisibleSubjects<'a> {
 }
 
 impl VisibleSubjects<'_> {
-    fn preference_bonus(&self) -> f64 {
+    fn preference_bonus(&self, exposure: impl Fn(&str) -> f64) -> f64 {
         let preference: f64 = self
             .preferred
-            .values()
-            .map(|&entry| self.preference_weight(entry))
+            .iter()
+            .map(|(&(name, _), &entry)| self.preference_weight(entry, exposure(name)))
             .sum();
         0.9 * preference.min(1.0)
     }
 
-    fn preference_weight(&self, (setting, area): (Preference, f64)) -> f64 {
-        // A tiny face shouldn't get full credit just because it's the only one.
-        setting.strength() * (area / self.main_subject.max(0.0625)).sqrt()
+    fn preference_weight(&self, (setting, area): (Preference, f64), exposure: f64) -> f64 {
+        // Ease the square-root lift for smaller subjects that already came up.
+        // A full-size lead keeps its bonus; older appearances have less effect.
+        let size = (area / self.main_subject.max(0.0625)).sqrt();
+        setting.strength() * size * (1.0 - exposure * (1.0 - size))
     }
 
     fn lead(&self) -> (Option<&str>, f64) {
@@ -1622,6 +1644,56 @@ mod tests {
     }
 
     #[test]
+    fn a_repeated_preferred_companion_does_not_tip_a_close_pick() -> TestResult {
+        let db = catalog()?;
+        frame(&db, "hall")?;
+        photo(&db, "group", None, &[], Some("Ana"))?;
+        photo(&db, "portrait", None, &[], Some("Ana"))?;
+        photo(&db, "previous", None, &[], Some("Pip"))?;
+        db.execute_batch(
+            "UPDATE photos SET excluded=1 WHERE id='previous';
+             UPDATE regions SET w=.5,h=.5 WHERE photo_id='group';
+             UPDATE regions SET w=.54,h=.54 WHERE photo_id='portrait';
+             INSERT INTO regions (id,photo_id,kind,x,y,w,h)
+                VALUES ('companion','group','person',.7,.1,.2,.2);
+             INSERT INTO labels VALUES ('companion','Pip');
+             INSERT INTO subject_preferences VALUES ('person','Pip','more_often');",
+        )?;
+        let slots = [("hall".into(), at(SLOT)?)];
+        let fresh = plan(&db, &slots)?;
+        assert_eq!(fresh["hall"].photo_id.as_deref(), Some("group"));
+        assert!(
+            fresh["hall"]
+                .reason
+                .contains("“More often” setting for Pip")
+        );
+
+        delivery(&db, "hall", "previous", "2026-06-17T08:00:00Z", None)?;
+        assert_eq!(
+            plan(&db, &slots)?["hall"].photo_id.as_deref(),
+            Some("portrait")
+        );
+
+        // The extra weight comes back as the offer moves down the history window.
+        photo(&db, "filler", None, &[], None)?;
+        db.execute("UPDATE photos SET excluded=1 WHERE id='filler'", [])?;
+        for day in 18..=23 {
+            delivery(
+                &db,
+                "hall",
+                "filler",
+                &format!("2026-06-{day}T08:00:00Z"),
+                None,
+            )?;
+        }
+        assert_eq!(
+            plan(&db, &slots)?["hall"].photo_id.as_deref(),
+            Some("group")
+        );
+        Ok(())
+    }
+
+    #[test]
     fn preferences_count_each_visible_subject_once_and_cap_group_photos() -> TestResult {
         let db = catalog()?;
         photo(&db, "group", None, &[], Some("Ana"))?;
@@ -1639,7 +1711,7 @@ mod tests {
         let bonus = || -> rusqlite::Result<f64> {
             Ok(load_photos(&db)?["group"]
                 .visible_subjects(&panel)
-                .preference_bonus())
+                .preference_bonus(|_| 0.0))
         };
         // The cat covers a quarter of the lead's area, so both contribute equally.
         assert!((bonus()? - 0.72).abs() < 1e-9);

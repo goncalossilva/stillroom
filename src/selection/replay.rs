@@ -143,7 +143,11 @@ impl Turn {
         let planned = self.other_picks(db, &photos)?;
         let replay = || -> Result<_> {
             let history = load_history(db)?;
-            let refs = References::new(&self.frame, &history, &planned, &photos);
+            let refs = References {
+                // Reconstruct picks made before smaller repeat bonuses were softened.
+                legacy_preferences: true,
+                ..References::new(&self.frame, &history, &planned, &photos)
+            };
             let pick = choose(&photos, &refs, None, &self.panel);
             Ok((pick.photo_id.as_ref() == Some(&self.photo)).then_some(pick.reason))
         };
