@@ -1,5 +1,8 @@
 //! Calendar eligibility comes first; novelty is only compared inside the eligible set.
 mod explanation;
+mod replay;
+
+pub(crate) use replay::refresh_explanations;
 
 use std::collections::BTreeMap;
 

@@ -4,6 +4,8 @@ Stillroom chooses **photos, not people**. It first finds the photos allowed by t
 
 In **Frames**, use **?** on a current or upcoming photo to see what gave it the biggest advantage over the next-best match. For example, if both photos are from 2026 but only one features a favorite, the explanation can point to your preference rather than the year. If the top photos tied or only one qualified, Stillroom says so.
 
+**Reconstructed** means Stillroom replayed an older pick using the saved offers and today’s library. The same photo won again, but the original comparison wasn’t recorded.
+
 ## Which photos can win?
 
 Only available photos that aren’t excluded can win. Stillroom uses the first special date in Calendar that matches the frame and local day. Rules don’t stack.

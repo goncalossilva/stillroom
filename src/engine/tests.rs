@@ -692,6 +692,76 @@ fn failure_and_successful_retry_update_the_next_pick_without_replacing_the_offer
 }
 
 #[test]
+fn replay_explains_only_the_visible_picks_without_replacing_them() -> Test {
+    let dir = tempdir()?;
+    let db = dir.path().join("db");
+    init(&db)?;
+    let wake = stamp(Timestamp::now() + SignedDuration::from_hours(1));
+    register(&db, "hall", &wake)?;
+    register(&db, "den", &wake)?;
+    let c = connect(&db)?;
+    for id in ["aa", "bb", "cc", "dd", "ee", "ff"] {
+        import(&db, id)?;
+    }
+    c.execute_batch(
+        "INSERT INTO regions(id,photo_id,kind,x,y,w,h,model)
+             SELECT id,id,'cat',0,0,.4,.4,'manual' FROM photos;
+         INSERT INTO labels SELECT id,id FROM regions;
+         INSERT INTO subject_preferences VALUES('cat','cc','favorite'),('cat','dd','more_often')",
+    )?;
+    // Pull order differs from frame order. Later pulls plan the previous
+    // frame's next photo with the remaining picks already reserved.
+    for round in ["first", "second"] {
+        for frame in ["hall", "den"] {
+            pull(&db, ORIGIN, frame, frame, round, None, None)?;
+            signal(&db, frame, round, true)?;
+        }
+    }
+    let mut expected = state_page(&db, 0)?;
+    let old = "Household rotation: Picked from 6 available photos.";
+    c.execute("UPDATE deliveries SET reason=?", [old])?;
+    c.execute("UPDATE plans SET reason=?", [old])?;
+    let reconstructed = |reason: &mut Value| -> Test {
+        let text = reason.as_str().ok_or("missing reason")?;
+        *reason = json!(format!("Reconstructed: {text}"));
+        Ok(())
+    };
+    for frame in expected["frames"].as_array_mut().ok_or("frames")? {
+        frame["history"][1]["reason"] = json!(old);
+        reconstructed(&mut frame["history"][0]["reason"])?;
+        // Both acknowledgement timings pick the final unused photo for Den,
+        // but the runner-up changes. Don't claim either comparison as fact.
+        if frame["id"] == "den" {
+            frame["preview"]["reason"] = json!(old);
+        } else {
+            reconstructed(&mut frame["preview"]["reason"])?;
+        }
+    }
+    super::refresh_explanations(&db)?;
+    let after = state_page(&db, 0)?;
+    assert_eq!(after["frames"], expected["frames"]);
+    assert_eq!(
+        after["frame_revision"],
+        expected["frame_revision"].as_i64().ok_or("revision")? + 1
+    );
+
+    // A changed winner or crop cannot justify rewriting the old explanation.
+    c.execute(
+        "UPDATE plans SET reason=?,photo_id=(SELECT photo_id FROM deliveries
+         WHERE frame_id='hall' AND pull_id='second') WHERE frame_id='hall'",
+        [old],
+    )?;
+    c.execute(
+        "UPDATE deliveries SET reason=?,crop=NULL WHERE frame_id='den' AND pull_id='second'",
+        [old],
+    )?;
+    let before = state_page(&db, 0)?;
+    super::refresh_explanations(&db)?;
+    assert_eq!(state_page(&db, 0)?, before);
+    Ok(())
+}
+
+#[test]
 fn actual_pull_reuses_household_preview_and_render_then_records_feedback() -> Test {
     let dir = tempdir()?;
     let db = dir.path().join("db");

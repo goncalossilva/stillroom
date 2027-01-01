@@ -88,6 +88,10 @@ pub(crate) fn init_subject_preferences(path: &Path) -> Result<()> {
     .map_err(message)
 }
 
+pub(crate) fn refresh_explanations(path: &Path) -> Result<()> {
+    transact(path, |tx| selection::refresh_explanations(tx)).map_err(message)
+}
+
 pub fn action(path: &Path, origin: &str, input: &Value) -> Result<Value> {
     match input["op"].as_str() {
         Some("discover") => return device::discover(),
