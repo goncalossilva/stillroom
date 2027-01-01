@@ -1,6 +1,8 @@
 # How Stillroom picks the next photo
 
-Stillroom chooses **photos, not people**. It first finds the photos allowed by the Calendar, then picks the highest-scoring one for each frame. It favors variety without trying to give everyone equal time. Open **Frames → Preview** and use **?** for a short explanation of a particular pick.
+Stillroom chooses **photos, not people**. It first finds the photos allowed by the Calendar, then picks the highest-scoring one for each frame. It favors variety without trying to give everyone equal time.
+
+In **Frames → Preview**, use **?** to see what gave the photo its biggest advantage over the next-best match. For example, if both photos are from 2026 but only one features a favorite, the explanation can point to your preference rather than the year. If the top photos tied or only one qualified, Stillroom says so.
 
 ## Which photos can win?
 
