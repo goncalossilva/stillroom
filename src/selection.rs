@@ -1,4 +1,6 @@
 //! Calendar eligibility comes first; novelty is only compared inside the eligible set.
+mod explanation;
+
 use std::collections::BTreeMap;
 
 use jiff::{
@@ -357,22 +359,27 @@ fn choose(
             .all(|name| name.eq_ignore_ascii_case(first))
             .then(|| key(first))
     });
-    let mut best: Option<(&str, Match<'_>, Score)> = None;
-    let mut count = 0;
+    let mut best: Option<Candidate<'_>> = None;
+    let mut second: Option<Candidate<'_>> = None;
     for (id, photo) in photos.iter().filter(|(_, photo)| photo.eligible) {
         let Some(matched) = Match::of(photo, rule, panel) else {
             continue;
         };
-        count += 1;
         let score = references.score(id, photo, &matched, occasion, fixed_name.as_deref());
-        if best
-            .as_ref()
-            .is_none_or(|(_, _, old)| score.total > old.total)
-        {
-            best = Some((id, matched, score));
+        let candidate = Candidate {
+            id,
+            photo,
+            matched,
+            score,
+        };
+        // Strict comparisons preserve photo ID order for both places on a tie.
+        if best.as_ref().is_none_or(|first| candidate.beats(first)) {
+            second = best.replace(candidate);
+        } else if second.as_ref().is_none_or(|next| candidate.beats(next)) {
+            second = Some(candidate);
         }
     }
-    let Some((id, matched, score)) = best else {
+    let Some(best) = best else {
         let reason = match rule {
             Some(rule) if !rule.names.is_empty() || !rule.themes.is_empty() => {
                 let filters = match (rule.names.is_empty(), rule.themes.is_empty()) {
@@ -392,67 +399,22 @@ fn choose(
             reason,
         };
     };
-    let title = rule.map_or("Household rotation", |rule| rule.title.as_str());
-    let pool = if count == 1 {
-        "The only available photo".into()
-    } else {
-        format!("Picked from {count} available photos")
-    };
-    let fit = if matched.name.is_some() || matched.theme.is_some() {
-        " matching this rule"
-    } else {
-        ""
-    };
-    let mut reason = format!("{title}: {pool}{fit}.");
-    if let Some((name, tagged)) = matched.name {
-        let source = if tagged {
-            "You tagged"
-        } else {
-            "Stillroom suggested"
-        };
-        reason.push_str(&format!(" {source} {name}."));
-    }
-    if let Some((theme, _)) = matched.theme {
-        reason.push_str(&format!(" It matches the “{theme}” theme."));
-    }
-    let photo = &photos[id];
-    if let Some(repeat) = references.repeat_reason(id, photo) {
-        reason.push_str(repeat);
-    } else if count > 1 {
-        let taken = if photo.filename_date {
-            "The filename suggests it was taken"
-        } else {
-            "Taken"
-        };
-        if let Some((event, captured)) = occasion
-            .zip(photo.captured)
-            .filter(|&(event, captured)| event_proximity(captured, event) > 0.0)
-        {
-            reason.push_str(&format!(
-                " {taken} {}, close to {} on the calendar.",
-                captured.strftime("%B %-d, %Y"),
-                event.strftime("%B %-d"),
-            ));
-        } else if let Some(captured) = photo.captured.filter(|_| score.year_variety > 0.0) {
-            reason.push_str(&format!(
-                " {taken} in {}, a change from recent or upcoming picks.",
-                captured.year(),
-            ));
-        } else if score.scene_variety >= 0.1 && !score.near_duplicate {
-            reason.push_str(" The scene differs from recent or upcoming picks.");
-        } else if matched.name.is_none() && matched.visible.main_subject >= 0.1 {
-            reason.push_str(if matched.visible.main_is_cat {
-                " A cat stands out in this photo."
-            } else {
-                " A person stands out in this photo."
-            });
-        } else if let Some(captured) = photo.captured {
-            reason.push_str(&format!(" {taken} {}.", captured.strftime("%B %-d, %Y")));
-        }
-    }
     Pick {
-        photo_id: Some(id.to_owned()),
-        reason,
+        photo_id: Some(best.id.to_owned()),
+        reason: explanation::explain(&best, second.as_ref(), references, rule, occasion),
+    }
+}
+
+struct Candidate<'a> {
+    id: &'a str,
+    photo: &'a Photo,
+    matched: Match<'a>,
+    score: Score<'a>,
+}
+
+impl Candidate<'_> {
+    fn beats(&self, other: &Self) -> bool {
+        self.score.total() > other.score.total()
     }
 }
 
@@ -509,7 +471,7 @@ impl<'a> Match<'a> {
                     .then_with(|| original_a.area.total_cmp(&original_b.area))
             });
         let (name, subject_prominence) = named.map_or_else(
-            || (None, visible.subject_prominence()),
+            || (None, visible.lead().1),
             |(name, area, original)| (Some((name, original.tagged)), area.sqrt()),
         );
         Some(Self {
@@ -526,11 +488,53 @@ struct History {
     confirmed: Option<String>,
 }
 
-struct Score {
-    total: f64,
-    scene_variety: f64,
-    year_variety: f64,
-    near_duplicate: bool,
+struct Score<'a> {
+    prominence: f64,
+    theme: f64,
+    novelty: Strongest<'a>,
+    repetition: Strongest<'a>,
+    scene: f64,
+    closest_scene: Option<&'a str>,
+    year: f64,
+    proximity: f64,
+    preference: f64,
+    penalty: f64,
+    repeat: Repeat<'a>,
+}
+
+impl Score<'_> {
+    fn total(&self) -> f64 {
+        self.prominence
+            + self.theme
+            + (self.novelty.weight - self.repetition.weight)
+            + self.scene
+            + self.year
+            + self.proximity
+            + self.preference
+            - self.penalty
+    }
+}
+
+enum Repeat<'a> {
+    Exact,
+    Similar(&'a str),
+    Rotation,
+}
+
+/// Keep the photo or subject responsible for a maximum, not just its weight.
+#[derive(Default)]
+struct Strongest<'a> {
+    key: Option<&'a str>,
+    weight: f64,
+}
+
+impl<'a> Strongest<'a> {
+    fn consider(&mut self, key: &'a str, weight: f64) {
+        if weight > self.weight {
+            self.key = Some(key);
+            self.weight = weight;
+        }
+    }
 }
 
 struct References<'a> {
@@ -538,6 +542,7 @@ struct References<'a> {
     library: &'a BTreeMap<String, Photo>,
     historical_names: BTreeMap<&'a str, f64>,
     history: &'a BTreeMap<String, History>,
+    recent: &'a [String],
     planned: &'a Planned<'a>,
 }
 
@@ -581,42 +586,24 @@ impl<'a> References<'a> {
             library,
             historical_names,
             history,
+            recent: history.get(frame).map_or(&[], |h| &h.recent),
             planned,
         }
     }
 
-    fn repeat_reason(&self, id: &str, photo: &Photo) -> Option<&'static str> {
-        if self.planned.photos.contains_key(id) {
-            Some(" This photo is also planned for another frame.")
-        } else if self.photos.contains_key(id) || photo.offers_this_rotation > 0 {
-            if self
-                .history
-                .values()
-                .any(|history| history.confirmed.as_deref() == Some(id))
-            {
-                Some(" A frame previously confirmed displaying this photo.")
-            } else {
-                Some(" This photo was offered before.")
-            }
-        } else {
-            None
-        }
-    }
-
-    fn score(
-        &self,
+    fn score<'p>(
+        &'p self,
         id: &str,
         photo: &Photo,
-        matched: &Match<'_>,
+        matched: &Match<'p>,
         occasion: Option<Date>,
         fixed_name: Option<&str>,
-    ) -> Score {
-        let quality = 0.55 * matched.subject_prominence
-            + 0.35 * matched.theme.map_or(0.0, |(_, score)| score);
-        let exact_repeat = self.photos.get(id).copied().unwrap_or_default();
-        let bonus = matched.visible.preference_bonus;
+    ) -> Score<'p> {
+        let exact_repeat = 6.0 * self.photos.get(id).copied().unwrap_or_default();
+        let bonus = matched.visible.preference_bonus();
         let rotation = photo.rotation_penalty(bonus);
-        let (mut duplicate, mut scene, mut year) = (0.0_f64, 0.0_f64, 0.0_f64);
+        let (mut duplicate, mut scene) = (Strongest::default(), Strongest::default());
+        let mut year = 0.0_f64;
         let (mut scene_exposure, mut year_exposure) = (0.0_f64, 0.0_f64);
         for (&other_id, &weight) in &self.photos {
             let Some(other) = self.library.get(other_id) else {
@@ -624,10 +611,10 @@ impl<'a> References<'a> {
             };
             if let Some(similarity) = photo.similarity(other) {
                 if similarity >= NEAR_DUPLICATE {
-                    duplicate = duplicate.max(weight);
+                    duplicate.consider(other_id, weight);
                 }
                 scene_exposure = scene_exposure.max(weight);
-                scene = scene.max(similarity * weight);
+                scene.consider(other_id, similarity * weight);
             }
             if let (Some(a), Some(b)) = (photo.captured, other.captured) {
                 let years = f64::from(a.year().abs_diff(b.year()));
@@ -641,27 +628,43 @@ impl<'a> References<'a> {
         } else {
             (0.45, 0.35)
         };
-        let scene_variety = scene_weight * (scene_exposure - scene);
+        let scene_variety = scene_weight * (scene_exposure - scene.weight);
         let year_variety = year_weight * (year_exposure - year);
         let proximity = occasion
             .zip(photo.captured)
             .map_or(0.0, |(event, day)| event_proximity(day, event));
+        let similar = 3.0 * duplicate.weight;
+        let (penalty, repeat) = if exact_repeat >= similar && exact_repeat >= rotation {
+            (exact_repeat, Repeat::Exact)
+        } else if let Some(id) = duplicate.key
+            && similar >= rotation
+        {
+            (similar, Repeat::Similar(id))
+        } else {
+            (rotation, Repeat::Rotation)
+        };
+        let (novelty, repetition) = self.subject_variety(&matched.visible, fixed_name);
         Score {
-            total: quality
-                + self.subject_variety(&matched.visible, fixed_name)
-                + scene_variety
-                + year_variety
-                + 0.25 * proximity
-                + bonus
-                - (6.0 * exact_repeat).max(3.0 * duplicate).max(rotation),
-            scene_variety,
-            year_variety,
-            near_duplicate: duplicate > 0.0,
+            prominence: 0.55 * matched.subject_prominence,
+            theme: 0.35 * matched.theme.map_or(0.0, |(_, score)| score),
+            novelty,
+            repetition,
+            scene: scene_variety,
+            closest_scene: scene.key,
+            year: year_variety,
+            proximity: 0.25 * proximity,
+            preference: bonus,
+            penalty,
+            repeat,
         }
     }
 
-    fn subject_variety(&self, visible: &VisibleSubjects<'_>, fixed_name: Option<&str>) -> f64 {
-        let (mut repetition, mut novelty) = (0.0_f64, 0.0_f64);
+    fn subject_variety<'p>(
+        &self,
+        visible: &VisibleSubjects<'p>,
+        fixed_name: Option<&str>,
+    ) -> (Strongest<'p>, Strongest<'p>) {
+        let (mut novelty, mut repetition) = (Strongest::default(), Strongest::default());
         for (&name, &area) in &visible.names {
             if Some(name) == fixed_name {
                 continue;
@@ -669,15 +672,20 @@ impl<'a> References<'a> {
             let prominence = visible.name_weight(area);
             let planned = self.planned.names.get(name).copied().unwrap_or_default();
             let historical = self.historical_names.get(name).copied();
-            repetition = repetition.max(prominence * planned.max(historical.unwrap_or_default()));
+            repetition.consider(
+                name,
+                prominence * planned.max(historical.unwrap_or_default()),
+            );
             if historical.is_none() {
                 // A tiny companion in another plan isn't a full repeat of this lead.
-                novelty = novelty.max(prominence * (1.0 - planned));
+                novelty.consider(name, prominence * (1.0 - planned));
             }
         }
         // A small new companion can't cancel out a familiar lead. Even maximum
         // novelty and subject quality can't outweigh the rotation penalty alone.
-        0.4 * novelty - 0.7 * repetition
+        novelty.weight *= 0.4;
+        repetition.weight *= 0.7;
+        (novelty, repetition)
     }
 }
 
@@ -708,10 +716,12 @@ struct Photo {
     model: String,
     offers_this_rotation: u32,
     rotation_age: f64,
+    last_offer: Option<i64>,
 }
 
 #[derive(Default)]
 struct PhotoName {
+    display: String,
     area: f64,
     tagged: bool,
 }
@@ -720,7 +730,22 @@ struct Region {
     subject: CropSubject,
     name: Option<String>,
     is_cat: bool,
-    preference: f64,
+    preference: Option<Preference>,
+}
+
+#[derive(Clone, Copy)]
+enum Preference {
+    MoreOften,
+    Favorite,
+}
+
+impl Preference {
+    fn strength(self) -> f64 {
+        match self {
+            Self::MoreOften => 0.4,
+            Self::Favorite => 0.8,
+        }
+    }
 }
 
 impl Photo {
@@ -749,7 +774,6 @@ impl Photo {
             w: 1.0,
             h: 1.0,
         });
-        let mut preferred = BTreeMap::new();
         for region in &self.regions {
             let CropRect { x, y, w, h } = region.subject.rect;
             if ![x, y, w, h].into_iter().all(f64::is_finite) {
@@ -769,11 +793,12 @@ impl Photo {
             if area > 0.0 {
                 if let Some(name) = region.name.as_deref() {
                     add_weight(&mut visible.names, name, area);
-                    if region.preference > 0.0 {
+                    if let Some(preference) = region.preference {
                         // Count each subject once, even in a collage or a reflection.
-                        let (_, largest) = preferred
+                        let (_, largest) = visible
+                            .preferred
                             .entry((name, region.is_cat))
-                            .or_insert((region.preference, area));
+                            .or_insert((preference, area));
                         *largest = largest.max(area);
                     }
                 }
@@ -783,22 +808,18 @@ impl Photo {
                 }
             }
         }
-        // A tiny face shouldn't get full credit just because it's the only one.
-        let scale = visible.main_subject.max(0.0625);
-        let preference: f64 = preferred
-            .values()
-            .map(|(strength, area)| strength * (area / scale).sqrt())
-            .sum();
-        visible.preference_bonus = 0.9 * preference.min(1.0);
         visible
     }
 
+    fn comparable_to(&self, other: &Self) -> bool {
+        !self.model.is_empty()
+            && self.model == other.model
+            && !self.vector.is_empty()
+            && self.vector.len() == other.vector.len()
+    }
+
     fn similarity(&self, other: &Self) -> Option<f64> {
-        if self.model.is_empty()
-            || self.model != other.model
-            || self.vector.is_empty()
-            || self.vector.len() != other.vector.len()
-        {
+        if !self.comparable_to(other) {
             return None;
         }
         let dot = self
@@ -816,15 +837,34 @@ struct VisibleSubjects<'a> {
     names: BTreeMap<&'a str, f64>,
     main_subject: f64,
     main_is_cat: bool,
-    preference_bonus: f64,
+    preferred: BTreeMap<(&'a str, bool), (Preference, f64)>,
 }
 
 impl VisibleSubjects<'_> {
-    fn subject_prominence(&self) -> f64 {
-        let largest_named = self.names.values().copied().fold(0.0, f64::max);
+    fn preference_bonus(&self) -> f64 {
+        let preference: f64 = self
+            .preferred
+            .values()
+            .map(|&entry| self.preference_weight(entry))
+            .sum();
+        0.9 * preference.min(1.0)
+    }
+
+    fn preference_weight(&self, (setting, area): (Preference, f64)) -> f64 {
+        // A tiny face shouldn't get full credit just because it's the only one.
+        setting.strength() * (area / self.main_subject.max(0.0625)).sqrt()
+    }
+
+    fn lead(&self) -> (Option<&str>, f64) {
         // Unidentified subjects still contribute, but size alone gets less credit.
-        self.named_prominence(largest_named)
-            .max(0.25 * self.main_subject.sqrt())
+        let unnamed = 0.25 * self.main_subject.sqrt();
+        if let Some((&name, &area)) = self.names.iter().max_by(|a, b| a.1.total_cmp(b.1)) {
+            let prominence = self.named_prominence(area);
+            if prominence >= unnamed {
+                return (Some(name), prominence);
+            }
+        }
+        (None, unnamed)
     }
 
     fn name_weight(&self, area: f64) -> f64 {
@@ -853,13 +893,14 @@ fn load_photos(db: &Connection) -> rusqlite::Result<BTreeMap<String, Photo>> {
             FROM deliveries WHERE photo_id IS NOT NULL AND confirmed IS NOT 0
             ORDER BY offered_at DESC, rowid DESC LIMIT (SELECT size FROM pool)
          ), counts AS (
-            SELECT photo_id,count(*) AS offers,1.0 * min(position) / (SELECT size FROM pool) AS age
+            SELECT photo_id,count(*) AS offers,min(position) AS last_offer,
+                   1.0 * min(position) / (SELECT size FROM pool) AS age
             FROM rotation GROUP BY photo_id
          )
          SELECT id,coalesce(date_override, CASE WHEN date_source IS NULL OR date_source IN ('camera','filename')
                                                 THEN captured_at END),
                 embedding,model,available AND NOT excluded,coalesce(offers,0),width,height,
-                date_override IS NULL AND date_source IS 'filename',coalesce(age,0)
+                date_override IS NULL AND date_source IS 'filename',coalesce(age,0),last_offer
          FROM photos LEFT JOIN counts ON photo_id=id",
     )?;
     let mut rows = statement.query([])?;
@@ -880,6 +921,7 @@ fn load_photos(db: &Connection) -> rusqlite::Result<BTreeMap<String, Photo>> {
                 size: (row.get(6)?, row.get(7)?),
                 filename_date: row.get(8)?,
                 rotation_age: row.get(9)?,
+                last_offer: row.get(10)?,
                 ..Photo::default()
             },
         );
@@ -898,22 +940,27 @@ fn load_regions(db: &Connection, photos: &mut BTreeMap<String, Photo>) -> rusqli
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
         if let Some(photo) = photos.get_mut(&row.get::<_, String>("photo_id")?) {
-            let name = row.get::<_, Option<String>>("name")?.map(|name| key(&name));
             let subject = catalog::crop_subject(row)?;
             let rect = subject.rect;
-            if let Some(name) = &name {
+            let tagged = row.get::<_, bool>("tagged")?;
+            let name = row.get::<_, Option<String>>("name")?.map(|display| {
+                let name = key(&display);
                 let original = photo.names.entry(name.clone()).or_default();
+                if !original.tagged {
+                    original.display = display;
+                }
                 original.area = original.area.max((rect.w * rect.h).clamp(0.0, 1.0));
-                original.tagged |= row.get::<_, bool>("tagged")?;
-            }
+                original.tagged |= tagged;
+                name
+            });
             photo.regions.push(Region {
                 subject,
                 name,
                 is_cat: row.get("cat")?,
                 preference: match row.get::<_, Option<String>>("preference")?.as_deref() {
-                    Some("more_often") => 0.4,
-                    Some("favorite") => 0.8,
-                    _ => 0.0,
+                    Some("more_often") => Some(Preference::MoreOften),
+                    Some("favorite") => Some(Preference::Favorite),
+                    _ => None,
                 },
             });
         }
@@ -1263,10 +1310,10 @@ mod tests {
         let slots = [("hall".to_owned(), at(SLOT)?)];
         let picked = plan(&db, &slots)?;
         assert_eq!(picked["hall"].photo_id.as_deref(), Some("valid"));
-        let reason = &picked["hall"].reason;
-        assert!(reason.contains("The only available photo matching this rule"));
-        assert!(reason.contains("You tagged Ana"));
-        assert!(reason.contains("matches the “Beach days” theme"));
+        assert_eq!(
+            picked["hall"].reason,
+            "Ana by the sea: Only this photo matches Ana and “Beach days”."
+        );
         db.execute(
             "INSERT INTO photo_themes VALUES ('valid','beach days',0)",
             [],
@@ -1277,11 +1324,7 @@ mod tests {
         db.execute("INSERT INTO photo_themes VALUES ('weak','Seaside',1)", [])?;
         let manual = plan(&db, &slots)?;
         assert_eq!(manual["hall"].photo_id.as_deref(), Some("weak"));
-        assert!(
-            manual["hall"]
-                .reason
-                .contains("matches the “Seaside” theme")
-        );
+        assert!(manual["hall"].reason.contains("Ana and “Seaside”"));
         Ok(())
     }
 
@@ -1303,8 +1346,7 @@ mod tests {
         let slots = [("hall".into(), at(SLOT)?)];
         let picked = plan(&db, &slots)?;
         assert_eq!(picked["hall"].photo_id.as_deref(), Some("beach"));
-        assert!(picked["hall"].reason.contains("suggested Ana"));
-        assert!(!picked["hall"].reason.contains("You tagged"));
+        assert!(picked["hall"].reason.contains("Ana (suggested)"));
         let group = catalog::subjects::detail(&db, "r-first")?;
         assert_eq!(group["members"].as_array().map(Vec::len), Some(2));
         assert_eq!(group["suggestions"].as_array().map(Vec::len), Some(2));
@@ -1381,18 +1423,24 @@ mod tests {
         )?;
         assert_eq!(batch["kitchen"].photo_id.as_deref(), Some("first"));
         assert_eq!(batch["hall"].photo_id.as_deref(), Some("second"));
-        assert!(batch["hall"].reason.contains("A person stands out"));
+        assert!(batch["hall"].reason.contains("tied"));
+        db.execute("UPDATE photos SET excluded=1 WHERE id='third'", [])?;
         let simultaneous = plan(
             &db,
             &[("kitchen".into(), morning), ("hall".into(), morning)],
         )?;
         assert_eq!(simultaneous["hall"].photo_id.as_deref(), Some("first"));
+        assert_eq!(
+            simultaneous["kitchen"].reason,
+            "The next-best photo was already picked for another frame."
+        );
         db.execute(
             "UPDATE plans SET photo_id='first' WHERE frame_id='kitchen' AND slot=?1",
             [SLOT],
         )?;
         let missing = plan(&db, &[("hall".into(), afternoon)])?;
         assert_eq!(missing["hall"].photo_id.as_deref(), Some("second"));
+        assert_eq!(missing["hall"].reason, simultaneous["kitchen"].reason);
         db.execute_batch(
             "DELETE FROM plans WHERE frame_id='hall';
              UPDATE frames SET next_wake='2026-06-24T11:00:00Z' WHERE id='kitchen';",
@@ -1536,7 +1584,37 @@ mod tests {
         )?;
         let named = plan(&db, &slots)?;
         assert_eq!(named["left"].photo_id.as_deref(), Some("group"));
-        assert!(named["left"].reason.contains("You tagged Pip"));
+        assert_eq!(
+            named["left"].reason,
+            "Group photo: Only this photo matches Pip."
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn explanation_credits_the_advantage_over_the_closest_photo() -> TestResult {
+        let db = catalog()?;
+        frame(&db, "hall")?;
+        photo(&db, "previous", Some("2025-01-03"), &[], None)?;
+        delivery(&db, "hall", "previous", "2026-06-23T08:00:00Z", Some(true))?;
+        for id in ["a", "b", "c"] {
+            photo(&db, id, Some("2026-06-24"), &[], Some("Ana"))?;
+        }
+        // All three bring the same year and favorite. Only A and C include Pip,
+        // and C is the closer alternative even though B comes first by ID.
+        db.execute_batch(
+            "INSERT INTO regions (id,photo_id,kind,x,y,w,h) VALUES
+                ('pip-a','a','cat',.6,.1,.3,.3),('pip-c','c','cat',.6,.1,.1,.1);
+             INSERT INTO labels VALUES ('pip-a','Pip'),('pip-c','Pip');
+             INSERT INTO subject_preferences VALUES ('person','Ana','favorite'),('cat','Pip','more_often');",
+        )?;
+        let slots = [("hall".into(), at(SLOT)?)];
+        let picks = plan(&db, &slots)?;
+        assert_eq!(picks["hall"].photo_id.as_deref(), Some("a"));
+        assert_eq!(
+            picks["hall"].reason,
+            "Your “More often” setting for Pip counted more in this crop."
+        );
         Ok(())
     }
 
@@ -1558,7 +1636,7 @@ mod tests {
         let bonus = || -> rusqlite::Result<f64> {
             Ok(load_photos(&db)?["group"]
                 .visible_subjects(&panel)
-                .preference_bonus)
+                .preference_bonus())
         };
         // The cat covers a quarter of the lead's area, so both contribute equally.
         assert!((bonus()? - 0.72).abs() < 1e-9);
@@ -1660,6 +1738,7 @@ mod tests {
         let slots = [("hall".into(), at(SLOT)?)];
         let recent = plan(&db, &slots)?;
         assert_eq!(recent["hall"].photo_id.as_deref(), Some("other"));
+        assert!(recent["hall"].reason.contains("very similar"));
 
         for day in 2..=12 {
             let id = format!("later-{day}");
@@ -1669,6 +1748,7 @@ mod tests {
         }
         let older = plan(&db, &slots)?;
         assert_eq!(older["hall"].photo_id.as_deref(), Some("burst"));
+        assert!(older["hall"].reason.contains("“Favorite” setting for Ana"));
         Ok(())
     }
 
@@ -1750,6 +1830,7 @@ mod tests {
         }
         let picks = plan(&db, &[("hall".into(), at(SLOT)?)])?;
         assert_eq!(picks["hall"].photo_id.as_deref(), Some("b"));
+        assert!(picks["hall"].reason.contains("more often this rotation"));
         assert!(picks["hall"].reason.contains("offered before"));
         Ok(())
     }
@@ -1881,9 +1962,10 @@ mod tests {
         let themed = plan(&db, &slots)?;
         assert_eq!(themed["hall"].photo_id.as_deref(), Some("d-different-year"));
         let reason = &themed["hall"].reason;
-        assert!(reason.starts_with("Beach weekend: Picked from 4 available photos"));
-        assert!(reason.contains("matches the “Beach days” theme"));
-        assert!(reason.contains("Taken in 2012"));
+        assert_eq!(
+            reason,
+            "Beach weekend: A photo from 2012 adds more variety than one from 2025."
+        );
         for id in ["a-last", "d-different-year"] {
             let tx = db.unchecked_transaction()?;
             tx.execute(
@@ -1899,7 +1981,10 @@ mod tests {
         )?;
         let scene = plan(&db, &slots)?;
         assert_eq!(scene["hall"].photo_id.as_deref(), Some("c-different-scene"));
-        assert!(scene["hall"].reason.contains("scene differs"));
+        assert_eq!(
+            scene["hall"].reason,
+            "Beach weekend: A bigger change of scene from this frame’s last pick."
+        );
         db.execute("DELETE FROM rules", [])?;
         let ordinary = plan(&db, &slots)?;
         assert_eq!(ordinary["hall"].photo_id.as_deref(), Some("e-untagged"));
@@ -1934,7 +2019,7 @@ mod tests {
         let slots = [("hall".into(), at(SLOT)?)];
         let birthday = plan(&db, &slots)?;
         assert_eq!(birthday["hall"].photo_id.as_deref(), Some("c-unseen"));
-        assert!(birthday["hall"].reason.contains("You tagged Pip"));
+        assert!(birthday["hall"].reason.contains("Ana again"));
         db.execute("UPDATE rules SET names='[\"Ana\"]'", [])?;
         let only_ana = plan(&db, &slots)?;
         assert_eq!(only_ana["hall"].photo_id.as_deref(), Some("b-familiar"));
@@ -1945,7 +2030,11 @@ mod tests {
         )?;
         let companion = plan(&db, &slots)?;
         assert_eq!(companion["hall"].photo_id.as_deref(), Some("c-unseen"));
-        assert!(companion["hall"].reason.contains("You tagged Ana"));
+        assert!(
+            companion["hall"]
+                .reason
+                .contains("Pip wasn’t in this frame’s last pick")
+        );
         Ok(())
     }
 
@@ -1977,7 +2066,7 @@ mod tests {
             let pick = preview()?;
             assert_eq!(pick.photo_id.as_deref(), Some("b"));
             let reason = &pick.reason;
-            assert!(reason.contains("June 24, 2012, close to June 24"));
+            assert!(reason.contains("June 24, 2012, on the same calendar day"));
             assert_eq!(reason.contains("filename"), source == "filename");
             assert_eq!(reason.contains("Taken"), source == "camera");
         }
@@ -2043,8 +2132,7 @@ mod tests {
         let picked = plan(&db, &[("hall".into(), at(SLOT)?)])?;
         assert_eq!(picked["hall"].photo_id.as_deref(), Some("e-older-on-date"));
         let reason = &picked["hall"].reason;
-        assert!(reason.contains("You tagged Ana"));
-        assert!(reason.contains("Taken June 25, 2012"));
+        assert!(reason.starts_with("Ana birthday: Taken June 25, 2012"));
         assert!(reason.contains("close to June 24"));
         photo(&db, "aa-no-metadata", None, &[], Some("Ana"))?;
         db.execute(
