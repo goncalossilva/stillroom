@@ -764,6 +764,7 @@ fn actual_pull_reuses_household_preview_and_render_then_records_feedback() -> Te
     assert_eq!(&h["history"][0]["photo_id"], hall);
     assert_eq!(h["history"][0]["confirmed"], true);
     assert_eq!(h["history"][0]["crop"], preview["crop"]);
+    assert_eq!(h["history"][0]["reason"], preview["reason"]);
     assert_eq!(h["snapshot"], false);
     assert_eq!(h["history"].as_array().map(Vec::len), Some(1));
     assert_eq!(h["battery"], 81);
@@ -797,7 +798,10 @@ fn actual_pull_reuses_household_preview_and_render_then_records_feedback() -> Te
             .iter()
             .any(|frame| {
                 let entry = &frame["history"][0];
-                frame["id"] == "hall" && entry["confirmed"] == true && entry["photo_id"].is_null()
+                frame["id"] == "hall"
+                    && entry["confirmed"] == true
+                    && entry["photo_id"].is_null()
+                    && entry["reason"].is_null()
             })
     );
     Ok(())

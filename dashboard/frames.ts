@@ -40,7 +40,7 @@ let wakeTimer: number | undefined;
 
 type Panel = Pick<Frame, 'width' | 'height' | 'orientation'>;
 type FramePicture = { panel: Panel; src: string; photoId: string | null; crop?: Crop | null };
-type CurrentPicture = FramePicture & { label: string; missing: string };
+type CurrentPicture = FramePicture & { label: string; missing: string; reason: string | null };
 type FrameActionOptions = {
   pending: string;
   success: string;
@@ -421,6 +421,7 @@ function frameCard(
           `Low battery · ${frame.battery}%`,
         )
       : '';
+  const why = current.photoId && current.reason ? photoReason(frame, 'current', current.reason) : '';
   const link = photoLink(
     current.photoId,
     `Photo details: current photo on ${frame.name}`,
@@ -429,7 +430,7 @@ function frameCard(
   );
   return `<article>
     <div class="frame-pair">
-      ${frameScreen(panel, picture(src, crop, ` data-picture-unavailable="${missing}"`), battery, link)}
+      ${frameScreen(panel, picture(src, crop, ` data-picture-unavailable="${missing}"`), battery + why, link)}
       ${previewImage(frame, next)}
     </div>
     <div>
@@ -451,13 +452,21 @@ function currentPicture(frame: Frame): CurrentPicture {
     return {
       panel: last,
       photoId: last.photo_id,
+      reason: last.reason,
       crop: last.crop,
       src: last.photo_id == null ? '' : thumbUrl(last.photo_id, last.smart_enhance),
       label: '',
       missing: 'Confirmed picture unavailable',
     };
   const src = frame.snapshot ? `/api/frames/${encodeURIComponent(frame.id)}/snapshot` : '';
-  return { panel: frame, src, photoId: null, label: 'Last known picture', missing: 'No confirmed display' };
+  return {
+    panel: frame,
+    src,
+    photoId: null,
+    reason: null,
+    label: 'Last known picture',
+    missing: 'No confirmed display',
+  };
 }
 
 function nextPicture(frame: Frame): FramePicture {
@@ -574,19 +583,22 @@ function previewImage(frame: Frame, { src, crop, photoId }: FramePicture, contex
   const { reason } = frame.preview;
   if (!src)
     return `<div class="frame-screen"><p class="help">${html(reason || 'No photo is predicted yet.')}</p></div>`;
-  const help = helpButton(
-    `${context}-reason-${encodeURIComponent(frame.id)}`,
-    '<span aria-hidden="true">?</span>',
-    'Why this photo?',
-    reason,
-  );
   const link = photoLink(
     photoId,
     `Photo details: next photo for ${frame.name}`,
     `${context}-${frame.id}`,
     context === 'detail' ? frame : '#frames/preview',
   );
-  return frameScreen(frame, picture(src, crop), help, link);
+  return frameScreen(frame, picture(src, crop), photoReason(frame, context, reason), link);
+}
+
+function photoReason(frame: Frame, context: string, reason: string) {
+  return helpButton(
+    `${context}-reason-${encodeURIComponent(frame.id)}`,
+    '<span aria-hidden="true">?</span>',
+    'Why this photo?',
+    reason,
+  );
 }
 
 type PhotoLink = { href: string; label: string; source: string };

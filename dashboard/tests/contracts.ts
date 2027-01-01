@@ -49,6 +49,7 @@ const delivery = {
   photo_id: id,
   offered_at: '2026-07-13T04:30:00Z',
   confirmed: true,
+  reason: 'The next-best photo was already picked for another frame.',
   crop: null,
   immediate: false,
 };
@@ -136,6 +137,7 @@ check(!!single && ruleScheduleLabel(single) === '09:00', 'A single day cannot re
 check(!!range && ruleScheduleLabel(range) === 'Every 2 days at 09:00', 'Missing repeat interval');
 check(workspace.frames[0]?.preview.crop?.h === 0.75, 'Scheduled crop lost');
 check(workspace.frames[0]?.history[0]?.crop === null, 'Legacy delivery rejected');
+check(workspace.frames[0]?.history[0]?.reason === delivery.reason, 'Delivered explanation lost');
 check(
   frameDialogHash(`#frames/preview?frame=1&photo=${id}&region=a`) === '#frames/preview?frame=1',
   'Return from a photo editor to the same frame and view',

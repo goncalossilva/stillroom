@@ -21,7 +21,8 @@ pub(super) fn list(c: &Connection, planner: &mut Planner<'_>) -> StoreResult<Vec
     )?;
     let mut history = c.prepare(
         "SELECT CASE WHEN p.available THEN d.photo_id END, d.offered_at, d.confirmed, d.crop,
-                d.immediate,d.width,d.height,d.orientation,d.smart_enhance
+                d.immediate,d.width,d.height,d.orientation,d.smart_enhance,
+                CASE WHEN p.available AND d.confirmed=1 THEN d.reason END
          FROM deliveries d JOIN photos p ON p.id=d.photo_id
          WHERE d.rowid IN (SELECT rowid FROM deliveries WHERE frame_id=?1 AND photo_id IS NOT NULL
                          ORDER BY offered_at DESC,rowid DESC LIMIT 8)
@@ -47,7 +48,7 @@ pub(super) fn list(c: &Connection, planner: &mut Planner<'_>) -> StoreResult<Vec
             "confirmed": entry.get::<_,Option<bool>>(2)?, "crop": catalog::read_json(entry, 3)?,
             "immediate": entry.get::<_,bool>(4)?, "width": entry.get::<_,u32>(5)?,
             "height": entry.get::<_,u32>(6)?, "orientation": entry.get::<_,String>(7)?,
-            "smart_enhance": entry.get::<_,bool>(8)?
+            "smart_enhance": entry.get::<_,bool>(8)?, "reason": entry.get::<_,Option<String>>(9)?
         })))?.collect::<rusqlite::Result<Vec<_>>>()?;
         frames.push(json!({
             "id": id, "name": r.get::<_,String>(1)?, "host": r.get::<_,String>(2)?,

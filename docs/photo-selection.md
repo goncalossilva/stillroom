@@ -2,7 +2,7 @@
 
 Stillroom chooses **photos, not people**. It first finds the photos allowed by the Calendar, then picks the highest-scoring one for each frame. It favors variety without trying to give everyone equal time.
 
-In **Frames → Preview**, use **?** to see what gave the photo its biggest advantage over the next-best match. For example, if both photos are from 2026 but only one features a favorite, the explanation can point to your preference rather than the year. If the top photos tied or only one qualified, Stillroom says so.
+In **Frames**, use **?** on a current or upcoming photo to see what gave it the biggest advantage over the next-best match. For example, if both photos are from 2026 but only one features a favorite, the explanation can point to your preference rather than the year. If the top photos tied or only one qualified, Stillroom says so.
 
 ## Which photos can win?
 

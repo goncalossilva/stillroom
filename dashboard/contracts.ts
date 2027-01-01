@@ -297,6 +297,7 @@ function frame(input: unknown) {
         photo_id: nullable(entry['photo_id'], text),
         offered_at: text(entry['offered_at']),
         confirmed: nullable(entry['confirmed'], bool),
+        reason: nullable(entry['reason'] ?? null, text),
         immediate: bool(entry['immediate']),
         // Deliveries made before crop tracking have no stored rectangle.
         crop: nullable(entry['crop'], crop),
